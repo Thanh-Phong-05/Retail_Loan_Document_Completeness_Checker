@@ -1,0 +1,181 @@
+{
+  "dataset_info": {
+    "project": "BANK-AI-07: Retail Loan Document Completeness Checker",
+    "productType": "UNSECURED_SALARIED_LOAN",
+    "createdBy": "Nguyễn Thanh Phong (PO) - SUB-103.1 & SUB-103.2",
+    "submissionDate": "2026-11-08"
+  },
+  "test_cases": [
+    {
+      "folder": "Dataset_Bo1_Chuan",
+      "applicationId": "APP-2026-001",
+      "applicantName": "Nguyễn Văn A",
+      "documents": [
+        {
+          "fileId": "FILE-01",
+          "docType": "NATIONAL_ID",
+          "fileName": "1_CCCD_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 1
+        },
+        {
+          "fileId": "FILE-02",
+          "docType": "LABOR_CONTRACT",
+          "fileName": "2_HopDongLaoDong_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 2
+        },
+        {
+          "fileId": "FILE-03",
+          "docType": "BANK_STATEMENT",
+          "fileName": "3_SaoKeLuong_3Thang_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 3,
+          "pageAnchor": 1
+        },
+        {
+          "fileId": "FILE-04",
+          "docType": "LOAN_APPLICATION",
+          "fileName": "4_DonDangKyVay_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 2
+        }
+      ],
+      "completenessStatus": "READY_FOR_CREDIT_REVIEW",
+      "missingItems": []
+    },
+    {
+      "folder": "Dataset_Bo2_Thieu_CCCD",
+      "applicationId": "APP-2026-002",
+      "applicantName": "Nguyễn Văn A",
+      "documents": [
+        {
+          "fileId": "FILE-01",
+          "docType": "NATIONAL_ID",
+          "fileName": "1_CCCD_ThieuMatSau_NguyenVanA.pdf",
+          "status": "MISSING_BACK_SIDE",
+          "pageCount": 1,
+          "pageAnchor": 1
+        },
+        {
+          "fileId": "FILE-02",
+          "docType": "LABOR_CONTRACT",
+          "fileName": "2_HopDongLaoDong_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 2
+        },
+        {
+          "fileId": "FILE-03",
+          "docType": "BANK_STATEMENT",
+          "fileName": "3_SaoKeLuong_3Thang_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 3,
+          "pageAnchor": 1
+        },
+        {
+          "fileId": "FILE-04",
+          "docType": "LOAN_APPLICATION",
+          "fileName": "4_DonDangKyVay_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 2
+        }
+      ],
+      "completenessStatus": "INCOMPLETE",
+      "missingItems": [
+        "Mặt sau CCCD/CMND"
+      ]
+    },
+    {
+      "folder": "Dataset_Bo3_Thieu_Sao_Ke",
+      "applicationId": "APP-2026-003",
+      "applicantName": "Nguyễn Văn A",
+      "documents": [
+        {
+          "fileId": "FILE-01",
+          "docType": "NATIONAL_ID",
+          "fileName": "1_CCCD_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 1
+        },
+        {
+          "fileId": "FILE-02",
+          "docType": "LABOR_CONTRACT",
+          "fileName": "2_HopDongLaoDong_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 2
+        },
+        {
+          "fileId": "FILE-03",
+          "docType": "BANK_STATEMENT",
+          "fileName": "3_SaoKeLuong_ThieuThang8_NguyenVanA.pdf",
+          "status": "PERIOD_GAP",
+          "missingPeriod": "2026-08",
+          "pageCount": 2,
+          "pageAnchor": 2
+        },
+        {
+          "fileId": "FILE-04",
+          "docType": "LOAN_APPLICATION",
+          "fileName": "4_DonDangKyVay_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 2
+        }
+      ],
+      "completenessStatus": "REVIEW_NEEDED",
+      "missingItems": [
+        "Sao kê lương tháng 08/2026"
+      ]
+    },
+    {
+      "folder": "Dataset_Bo4_File_Mo",
+      "applicationId": "APP-2026-004",
+      "applicantName": "Nguyễn Văn A",
+      "documents": [
+        {
+          "fileId": "FILE-01",
+          "docType": "NATIONAL_ID",
+          "fileName": "1_CCCD_Mo_NguyenVanA.pdf",
+          "status": "BLURRY",
+          "pageCount": 2,
+          "pageAnchor": 1
+        },
+        {
+          "fileId": "FILE-02",
+          "docType": "LABOR_CONTRACT",
+          "fileName": "2_HopDongLaoDong_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 2
+        },
+        {
+          "fileId": "FILE-03",
+          "docType": "BANK_STATEMENT",
+          "fileName": "3_SaoKeLuong_3Thang_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 3,
+          "pageAnchor": 1
+        },
+        {
+          "fileId": "FILE-04",
+          "docType": "LOAN_APPLICATION",
+          "fileName": "4_DonDangKyVay_NguyenVanA.pdf",
+          "status": "VALID",
+          "pageCount": 2,
+          "pageAnchor": 2
+        }
+      ],
+      "completenessStatus": "REVIEW_NEEDED",
+      "missingItems": [
+        "Ảnh CCCD bị mờ nhòe không đọc được thông tin"
+      ]
+    }
+  ]
+}
