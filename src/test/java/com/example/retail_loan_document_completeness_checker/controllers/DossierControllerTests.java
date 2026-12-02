@@ -94,6 +94,37 @@ class DossierControllerTests {
                 .andExpect(jsonPath("$.code").value("DOSSIER_NOT_FOUND"));
     }
 
+    @Test
+    void returnsAllDossiersWhenApplicantNameIsNotProvided() throws Exception {
+        given(dossierService.getAllDossiers()).willReturn(List.of(dossierResponse()));
+
+        mockMvc.perform(get("/api/v1/dossiers"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].applicationId").value("APP-001"))
+                .andExpect(jsonPath("$[0].applicantName").value("Dao Quoc Thanh"))
+                .andExpect(jsonPath("$[0].version").value(1));
+    }
+
+    @Test
+    void filtersDossiersByApplicantName() throws Exception {
+        given(dossierService.getAllDossiers("Thanh")).willReturn(List.of(dossierResponse()));
+
+        mockMvc.perform(get("/api/v1/dossiers").param("applicantName", "Thanh"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].applicantName").value("Dao Quoc Thanh"));
+    }
+
+    @Test
+    void returnsEmptyListWhenNoDossiersMatch() throws Exception {
+        given(dossierService.getAllDossiers("Unknown")).willReturn(List.of());
+
+        mockMvc.perform(get("/api/v1/dossiers").param("applicantName", "Unknown"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
     private DossierResponse dossierResponse() {
         var document = new DocumentResponse(
                 "FILE-001",

@@ -49,6 +49,10 @@ public class DossierService {
         return persistenceService.getAllLatest();
     }
 
+    public List<DossierResponse> getAllDossiers(String applicantName) {
+        return persistenceService.getAllLatest(applicantName);
+    }
+
     public DocumentContent getFileContent(String applicationId, String fileId) {
         DocumentFile documentFile = persistenceService.getDocumentFile(applicationId, fileId);
         Resource resource = fileStorageService.loadAsResource(documentFile.getStoredFileName());

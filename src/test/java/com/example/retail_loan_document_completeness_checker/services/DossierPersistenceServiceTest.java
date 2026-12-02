@@ -138,4 +138,65 @@ class DossierPersistenceServiceTest {
         assertEquals(DocStatus.MISSING_BACK_SIDE, response.documents().get(0).status());
         assertEquals("Missing back side of National ID", response.documents().get(0).reason());
     }
+
+    @Test
+    void getAllLatestFiltersByApplicantNameAndReturnsOnlyLatestVersions() {
+        ApplicationRepository applicationRepository = mock(ApplicationRepository.class);
+        DossierVersionRepository dossierVersionRepository = mock(DossierVersionRepository.class);
+        AuditLogRepository auditLogRepository = mock(AuditLogRepository.class);
+        DocumentFileRepository documentFileRepository = mock(DocumentFileRepository.class);
+
+        DossierPersistenceService service = new DossierPersistenceService(
+                applicationRepository,
+                dossierVersionRepository,
+                auditLogRepository,
+                documentFileRepository
+        );
+
+        Application application = new Application();
+        application.setApplicationId("APP-200");
+        application.setProductType("UNSECURED_SALARIED_LOAN");
+        application.setApplicantName("Le Trong Phuc");
+        application.setSubmissionDate(LocalDate.of(2026, 12, 3));
+        application.setCompletenessStatus(CompletenessStatus.INCOMPLETE);
+
+        DossierVersion latestVersion = new DossierVersion();
+        latestVersion.setDossierVersionId("VER-202");
+        latestVersion.setVersionNumber(2);
+        latestVersion.setCreatedAt(Instant.parse("2026-12-03T08:00:00Z"));
+        application.addDossierVersion(latestVersion);
+
+        when(applicationRepository.findByApplicantNameContainingIgnoreCase("Phuc"))
+                .thenReturn(List.of(application));
+        when(dossierVersionRepository.findFirstByApplicationApplicationIdOrderByVersionNumberDesc("APP-200"))
+                .thenReturn(Optional.of(latestVersion));
+
+        List<DossierResponse> results = service.getAllLatest("  Phuc  ");
+
+        assertEquals(1, results.size());
+        assertEquals("APP-200", results.get(0).applicationId());
+        assertEquals("Le Trong Phuc", results.get(0).applicantName());
+        assertEquals(2, results.get(0).version());
+    }
+
+    @Test
+    void getAllLatestReturnsEmptyListWhenNoApplicationsExist() {
+        ApplicationRepository applicationRepository = mock(ApplicationRepository.class);
+        DossierVersionRepository dossierVersionRepository = mock(DossierVersionRepository.class);
+        AuditLogRepository auditLogRepository = mock(AuditLogRepository.class);
+        DocumentFileRepository documentFileRepository = mock(DocumentFileRepository.class);
+
+        DossierPersistenceService service = new DossierPersistenceService(
+                applicationRepository,
+                dossierVersionRepository,
+                auditLogRepository,
+                documentFileRepository
+        );
+
+        when(applicationRepository.findAll()).thenReturn(List.of());
+
+        List<DossierResponse> results = service.getAllLatest(null);
+
+        assertEquals(0, results.size());
+    }
 }
