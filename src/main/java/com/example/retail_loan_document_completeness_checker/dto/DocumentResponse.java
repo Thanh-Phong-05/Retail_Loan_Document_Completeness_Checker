@@ -11,6 +11,7 @@ public record DocumentResponse(
         long fileSize,
         String fileHashSha256,
         DocStatus status,
+        String reason,
         String missingPeriod,
         int pageCount,
         int pageAnchor

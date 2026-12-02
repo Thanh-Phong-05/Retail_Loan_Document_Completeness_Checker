@@ -58,6 +58,7 @@ class DossierReadControllerTests {
                         "a".repeat(64),
                         DocStatus.VALID,
                         null,
+                        null,
                         2,
                         1
                 ))
