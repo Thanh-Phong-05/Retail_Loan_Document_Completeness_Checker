@@ -156,7 +156,7 @@
     <bpmn:userTask id="Activity_1ecih59" name="Chuyển cấp rà soát hồ sơ">
       <bpmn:extensionElements>
         <zeebe:userTask />
-        <zeebe:formDefinition formId="form_escalation_review" />
+        <zeebe:formDefinition formKey="form_escalation_review" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_0y4qpin</bpmn:incoming>
       <bpmn:outgoing>Flow_1plko4d</bpmn:outgoing>
@@ -196,7 +196,7 @@
     <bpmn:userTask id="Activity_03e0s8k" name="Nhân viên có thẩm quyền xác nhận bàn giao">
       <bpmn:extensionElements>
         <zeebe:userTask />
-        <zeebe:formDefinition formId="form_handoff_confirmation" />
+        <zeebe:formDefinition formKey="form_handoff_confirmation" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_08j3wha</bpmn:incoming>
       <bpmn:outgoing>Flow_0lrc3nz</bpmn:outgoing>
@@ -248,7 +248,7 @@
     <bpmn:userTask id="Activity_1bmcpgv" name="Xử lý ngoại lệ hồ sơ chưa thể kết luận.">
       <bpmn:extensionElements>
         <zeebe:userTask />
-        <zeebe:formDefinition formId="form_unresolved_exception" />
+        <zeebe:formDefinition formKey="form_unresolved_exception" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_0tn223k</bpmn:incoming>
       <bpmn:outgoing>Flow_0puircy</bpmn:outgoing>
@@ -266,7 +266,7 @@
     <bpmn:userTask id="Activity_1iuwg6g" name="Nhân viên rà soát kết quả và bằng chứng">
       <bpmn:extensionElements>
         <zeebe:userTask />
-        <zeebe:formDefinition formId="form_human_review" />
+        <zeebe:formDefinition formKey="form_human_review" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_04j7fyu</bpmn:incoming>
       <bpmn:incoming>Flow_1doe8co</bpmn:incoming>
