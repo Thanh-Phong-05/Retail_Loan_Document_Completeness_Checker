@@ -3,26 +3,27 @@ package com.example.retail_loan_document_completeness_checker.services;
 import com.example.retail_loan_document_completeness_checker.dto.DocumentResponse;
 import com.example.retail_loan_document_completeness_checker.dto.DossierResponse;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
+import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
+import com.example.retail_loan_document_completeness_checker.models.CompletenessResult;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
+import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
+import com.example.retail_loan_document_completeness_checker.models.WorkflowCorrelation;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
-import com.example.retail_loan_document_completeness_checker.repositories.DocumentFileRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.ConfirmOperationRepository;
-import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
-import com.example.retail_loan_document_completeness_checker.models.WorkflowCorrelation;
-import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
-import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
-import org.springframework.http.HttpStatus;
-import org.springframework.beans.factory.annotation.Value;
+import com.example.retail_loan_document_completeness_checker.repositories.DocumentFileRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -96,7 +97,7 @@ public class DossierPersistenceService {
         application.setProductType(request.productType());
         application.setApplicantName(request.applicantName());
         application.setSubmissionDate(LocalDate.now());
-        application.setCompletenessStatus(CompletenessStatus.REVIEW_NEEDED);
+        application.setCompletenessStatus(CompletenessStatus.INCOMPLETE);
 
         int nextVersion = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(request.applicationId())
@@ -199,6 +200,7 @@ public class DossierPersistenceService {
                         document.getFileSize(),
                         document.getFileHashSha256(),
                         document.getStatus(),
+                        resolveReason(document),
                         document.getMissingPeriod(),
                         document.getPageCount(),
                         document.getPageAnchor()
@@ -215,5 +217,17 @@ public class DossierPersistenceService {
                 application.getCompletenessStatus(),
                 documents
         );
+    }
+
+    private String resolveReason(DocumentFile document) {
+        if (document.getCompletenessResults() == null || document.getCompletenessResults().isEmpty()) {
+            return null;
+        }
+        List<String> reasons = document.getCompletenessResults().stream()
+                .map(CompletenessResult::getReason)
+                .filter(reason -> reason != null && !reason.isBlank())
+                .distinct()
+                .toList();
+        return reasons.isEmpty() ? null : String.join("; ", reasons);
     }
 }

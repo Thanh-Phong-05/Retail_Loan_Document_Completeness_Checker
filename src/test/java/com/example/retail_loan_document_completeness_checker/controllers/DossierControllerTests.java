@@ -22,6 +22,7 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.BDDMockito.given;
@@ -68,7 +69,9 @@ class DossierControllerTests {
                 .andExpect(header().string("Location", "/api/v1/dossiers/APP-001"))
                 .andExpect(jsonPath("$.applicationId").value("APP-001"))
                 .andExpect(jsonPath("$.version").value(1))
-                .andExpect(jsonPath("$.documents[0].fileHashSha256").value("abc123"));
+                .andExpect(jsonPath("$.completenessStatus").value("INCOMPLETE"))
+                .andExpect(jsonPath("$.documents[0].fileHashSha256").value("abc123"))
+                .andExpect(jsonPath("$.documents[0].reason").value(nullValue()));
     }
 
     @Test
@@ -77,8 +80,9 @@ class DossierControllerTests {
 
         mockMvc.perform(get("/api/v1/dossiers/APP-001"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.completenessStatus").value("REVIEW_NEEDED"))
-                .andExpect(jsonPath("$.documents[0].status").value("PENDING"));
+                .andExpect(jsonPath("$.completenessStatus").value("INCOMPLETE"))
+                .andExpect(jsonPath("$.documents[0].status").value("PENDING"))
+                .andExpect(jsonPath("$.documents[0].reason").value(nullValue()));
     }
 
     @Test
@@ -100,6 +104,7 @@ class DossierControllerTests {
                 "abc123",
                 DocStatus.PENDING,
                 null,
+                null,
                 0,
                 0
         );
@@ -110,7 +115,7 @@ class DossierControllerTests {
                 LocalDate.of(2026, 11, 11),
                 1,
                 Instant.parse("2026-11-11T10:00:00Z"),
-                CompletenessStatus.REVIEW_NEEDED,
+                CompletenessStatus.INCOMPLETE,
                 List.of(document)
         );
     }
