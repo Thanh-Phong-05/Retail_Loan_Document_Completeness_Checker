@@ -140,7 +140,16 @@ public class DossierPersistenceService {
 
     @Transactional(readOnly = true)
     public List<DossierResponse> getAllLatest() {
-        return applicationRepository.findAll().stream()
+        return getAllLatest(null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<DossierResponse> getAllLatest(String applicantName) {
+        List<Application> applications = (applicantName == null || applicantName.isBlank())
+                ? applicationRepository.findAll()
+                : applicationRepository.findByApplicantNameContainingIgnoreCase(applicantName.trim());
+
+        return applications.stream()
                 .map(application -> dossierVersionRepository
                         .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(application.getApplicationId())
                         .map(version -> toResponse(application, version)))
