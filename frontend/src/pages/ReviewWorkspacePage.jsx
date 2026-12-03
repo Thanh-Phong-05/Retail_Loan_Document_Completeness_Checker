@@ -1,3 +1,4 @@
+
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
@@ -46,7 +47,6 @@ export default function ReviewWorkspacePage() {
   const navigate = useNavigate();
   const { user } = useAuth();
   const {
-    dossiers,
     getDossier,
     fetchDossierDetail,
     fileUrlsByFileId,
@@ -55,10 +55,8 @@ export default function ReviewWorkspacePage() {
     requestSupplement,
   } = useDossiers();
 
-  const dossier =
-    getDossier(applicationId) ||
-    dossiers[0] ||
-    null;
+  // SUB-305.5: Đảm bảo hiển thị đúng hồ sơ
+  const dossier = getDossier(applicationId) || null;
 
   const [selectedFileId, setSelectedFileId] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
@@ -421,6 +419,14 @@ const handleConfirmHandoff = async (note) => {
           {/* Right PDF Viewer */}
           <section className="min-h-[736px]">
             <DocumentPreviewCanvas
+              key={JSON.stringify([
+                dossier.applicationId,
+                dossier.version,
+                activeDoc?.fileId,
+                activeDoc?.fileHashSha256,
+                useMockApi,
+                activeDoc ? fileUrlsByFileId[activeDoc.fileId] : null,
+              ])}
               applicationId={dossier.applicationId}
               applicantName={dossier.applicantName}
               document={activeDoc}

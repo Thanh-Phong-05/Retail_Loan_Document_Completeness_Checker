@@ -1,4 +1,6 @@
+
 import { useEffect, useState } from "react";
+import { Document, Page, pdfjs } from "react-pdf";
 import {
   AlertTriangle,
   ChevronLeft,
@@ -9,7 +11,12 @@ import {
   Plus,
 } from "lucide-react";
 import { normalizeDocStatus, normalizeDocType } from "../constants/statusCodes";
-import { getDocumentFileUrl } from "../services/dossierApi";
+import { getDocumentFile } from "../services/dossierApi";
+
+pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+  "pdfjs-dist/build/pdf.worker.min.mjs",
+  import.meta.url
+).toString();
 
 export default function DocumentPreviewCanvas({
   applicationId,
@@ -22,10 +29,83 @@ export default function DocumentPreviewCanvas({
   highlightPulse,
 }) {
   const [zoom, setZoom] = useState(100);
+  const [fileUrl, setFileUrl] = useState(null);
+  const [fileType, setFileType] = useState("");
+  const [loading, setLoading] = useState(!useMockApi && !!document);
+  const [error, setError] = useState("");
+  const [numPages, setNumPages] = useState(null);
 
   useEffect(() => {
     setZoom(100);
   }, [document?.fileId]);
+
+  // SUB-305.5: Load real document from Backend
+  useEffect(() => {
+    if (!document || useMockApi) return;
+
+    const controller = new AbortController();
+    let objectUrl;
+
+    setFileUrl(null);
+    setFileType("");
+    setNumPages(null);
+    setError("");
+    setLoading(true);
+
+    getDocumentFile(applicationId, document.fileId, controller.signal)
+      .then((blob) => {
+        if (controller.signal.aborted) return;
+        objectUrl = URL.createObjectURL(blob);
+        setFileUrl(objectUrl);
+        setFileType(blob.type);
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setError(
+          err.response?.status === 404
+            ? "Không tìm thấy tệp tài liệu."
+            : err.response?.status === 401 || err.response?.status === 403
+            ? "Không có quyền truy cập tài liệu."
+            : "Không thể tải tệp tài liệu."
+        );
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => {
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [applicationId, document?.fileId, useMockApi]);
+
+  const ext = document?.fileName?.split(".").pop()?.toUpperCase() || "";
+  const mime = (fileType || document?.contentType || "")
+    .split(";")[0].trim().toLowerCase();
+  const unknownMime = !mime || mime === "application/octet-stream";
+
+  const isImage =
+    ["image/png", "image/jpeg", "image/jpg"].includes(mime) ||
+    (unknownMime && ["PNG", "JPG", "JPEG"].includes(ext));
+
+  const isPdf =
+    mime === "application/pdf" || (unknownMime && ext === "PDF");
+
+  const resolvedFileUrl = useMockApi ? localFileUrl : fileUrl;
+  const mockOnly = useMockApi && !localFileUrl;
+
+  const totalPages = mockOnly
+    ? Math.max(document?.pageCount || 1, document?.pageAnchor || 1, 1)
+    : isImage ? 1 : numPages || 1;
+
+  const page = Math.max(1, Math.min(currentPage || 1, totalPages));
+  const canNavigate = !loading && !error && (mockOnly || !!numPages);
+
+  useEffect(() => {
+    if (!mockOnly && resolvedFileUrl && (isImage || numPages) && currentPage !== page) {
+      onPageChange(page);
+    }
+  }, [mockOnly, resolvedFileUrl, isImage, numPages, currentPage, page, onPageChange]);
 
   if (!document) {
     return (
@@ -35,20 +115,10 @@ export default function DocumentPreviewCanvas({
     );
   }
 
-  const totalPages = Math.max(document.pageCount || 1, document.pageAnchor || 1, 1);
   const docType = normalizeDocType(document.docType);
   const docStatus = normalizeDocStatus(document.status);
   const isErrorAtThisPage =
-    docStatus !== "VALID" && currentPage === (document.pageAnchor || 1);
-
-  const ext = document.fileName?.split(".").pop()?.toUpperCase() || "PDF";
-  const isImage =
-    document.contentType?.startsWith("image/") ||
-    ["PNG", "JPG", "JPEG"].includes(ext);
-
-  const resolvedFileUrl =
-    localFileUrl ||
-    (!useMockApi ? getDocumentFileUrl(applicationId, document.fileId) : null);
+    docStatus !== "VALID" && page === (document.pageAnchor || 1);
 
   const handleDownload = () => {
     if (resolvedFileUrl) {
@@ -58,6 +128,9 @@ export default function DocumentPreviewCanvas({
       a.click();
       return;
     }
+
+    if (!mockOnly) return;
+
     const content = [
       `MERIDIAN BANK - BAN SAO MINH HOA CHUNG TU`,
       `Ma ho so: ${applicationId}`,
@@ -97,20 +170,20 @@ export default function DocumentPreviewCanvas({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={currentPage <= 1}
-              onClick={() => onPageChange(Math.max(1, currentPage - 1))}
+              disabled={!canNavigate || page <= 1}
+              onClick={() => onPageChange(Math.max(1, page - 1))}
               className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
               title="Trang trước"
             >
               <ChevronLeft className="size-3.5" />
             </button>
             <span className="min-w-[78px] text-center font-medium text-white">
-              Trang {currentPage} / {totalPages}
+              Trang {page} / {totalPages}
             </span>
             <button
               type="button"
-              disabled={currentPage >= totalPages}
-              onClick={() => onPageChange(Math.min(totalPages, currentPage + 1))}
+              disabled={!canNavigate || page >= totalPages}
+              onClick={() => onPageChange(Math.min(totalPages, page + 1))}
               className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
               title="Trang tiếp"
             >
@@ -143,7 +216,8 @@ export default function DocumentPreviewCanvas({
           <button
             type="button"
             onClick={handleDownload}
-            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-white hover:text-[#7DD3FC] transition-colors"
+            disabled={loading || !!error || (!resolvedFileUrl && !mockOnly)}
+            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-white hover:text-[#7DD3FC] transition-colors disabled:opacity-40"
           >
             <Download className="size-3.5" />
             <span>Tải xuống</span>
@@ -161,13 +235,21 @@ export default function DocumentPreviewCanvas({
           >
             <AlertTriangle className="size-4 shrink-0" />
             <span>
-              <strong>Page Anchor (Trang {currentPage}):</strong>{" "}
+              <strong>Page Anchor (Trang {page}):</strong>{" "}
               {document.reason}
             </span>
           </div>
         )}
 
-        {resolvedFileUrl ? (
+        {loading ? (
+          <p role="status" className="p-5 text-[#64748B]">
+            Đang tải tài liệu...
+          </p>
+        ) : error ? (
+          <div role="alert" className="w-full rounded-lg border border-red-200 bg-red-50 p-5 text-red-700">
+            {error}
+          </div>
+        ) : resolvedFileUrl ? (
           isImage ? (
             <div className="bg-white p-3 rounded-lg shadow-sm border border-[#E2E8F0] overflow-auto max-w-full">
               <img
@@ -175,28 +257,50 @@ export default function DocumentPreviewCanvas({
                 alt={document.fileName}
                 style={{ width: `${(540 * zoom) / 100}px` }}
                 className="h-auto block mx-auto"
+                onError={() => setError("Tệp ảnh bị lỗi hoặc không thể đọc.")}
               />
             </div>
+          ) : isPdf ? (
+            <div className="bg-white p-3 rounded-lg shadow-sm border border-[#E2E8F0] overflow-auto max-w-full">
+              <Document
+                file={resolvedFileUrl}
+                loading="Đang đọc tài liệu PDF..."
+                onLoadSuccess={({ numPages }) => setNumPages(numPages)}
+                onLoadError={() => setError("Tệp PDF bị lỗi hoặc không thể đọc.")}
+                onPassword={() => setError("Tệp PDF được bảo vệ bằng mật khẩu.")}
+              >
+                {numPages && (
+                  <Page
+                    pageNumber={page}
+                    width={540}
+                    scale={zoom / 100}
+                    renderTextLayer={false}
+                    renderAnnotationLayer={false}
+                    onLoadError={() => setError("Không thể đọc trang PDF.")}
+                    onRenderError={() => setError("Không thể hiển thị trang PDF.")}
+                  />
+                )}
+              </Document>
+            </div>
           ) : (
-            <iframe
-              key={`${resolvedFileUrl}#page=${currentPage}`}
-              src={`${resolvedFileUrl}#page=${currentPage}&zoom=${zoom}`}
-              title={document.fileName}
-              className="w-full max-w-[760px] h-[660px] bg-white rounded-lg border border-[#E2E8F0] shadow-sm"
-            />
+            <p role="alert" className="text-[#DC2626]">
+              Định dạng tài liệu không được hỗ trợ.
+            </p>
           )
-        ) : (
+        ) : mockOnly ? (
           <IllustrativeMockDocument
             applicationId={applicationId}
             applicantName={applicantName}
             document={document}
             docType={docType}
             docStatus={docStatus}
-            currentPage={currentPage}
+            currentPage={page}
             totalPages={totalPages}
             zoom={zoom}
             highlightPulse={highlightPulse}
           />
+        ) : (
+          <p className="text-[#64748B]">Không có tài liệu để hiển thị.</p>
         )}
       </div>
     </div>

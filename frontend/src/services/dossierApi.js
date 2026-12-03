@@ -1,8 +1,9 @@
 
 import axios from "axios";
 
-export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
+export const API_BASE_URL = import.meta.env.DEV
+  ? ""
+  : (import.meta.env.VITE_API_BASE_URL || "http://localhost:8080");
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -117,6 +118,25 @@ export function getDocumentFileUrl(applicationId, fileId) {
   return `${API_BASE_URL}/api/v1/dossiers/${encodeURIComponent(
     applicationId
   )}/files/${encodeURIComponent(fileId)}/content`;
+}
+
+// SUB-305.5: Lấy nội dung PDF, PNG, JPG từ Backend
+export async function getDocumentFile(applicationId, fileId, signal) {
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(
+      applicationId
+    )}/files/${encodeURIComponent(fileId)}/content`,
+    {
+      responseType: "blob",
+      signal,
+    }
+  );
+
+  if (!response.data || response.data.size === 0) {
+    throw new Error("Tệp tài liệu không có nội dung.");
+  }
+
+  return response.data;
 }
 
 // Tính SHA-256 của file
