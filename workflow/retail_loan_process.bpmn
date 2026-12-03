@@ -38,7 +38,7 @@
       <bpmn:outgoing>Flow_1r53c3f</bpmn:outgoing>
     </bpmn:userTask>
     <bpmn:sequenceFlow id="Flow_0gcvgk9" sourceRef="Gateway_1d3m1te" targetRef="Event_17rzuno">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">== overallStatus = "READY_FOR_CREDIT_REVIEW"</bpmn:conditionExpression>
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= overallStatus = "READY_FOR_CREDIT_REVIEW"</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_1r53c3f" sourceRef="Activity_0462f5z" targetRef="Event_17rzuno" />
     <bpmn:sequenceFlow id="Flow_0s6anwx" sourceRef="Gateway_1d3m1te" targetRef="Activity_0462f5z" />
