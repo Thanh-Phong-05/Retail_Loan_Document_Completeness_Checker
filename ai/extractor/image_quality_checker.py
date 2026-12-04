@@ -1,0 +1,24 @@
+import cv2
+import numpy as np
+from typing import Dict, Any
+
+def check_image_quality(file_path: str) -> Dict[str, Any]:
+    try:
+        img = cv2.imread(file_path)
+        if img is None:
+            return {"status": "UNKNOWN", "pageAnchor": None, "reason": "Không đọc được ảnh"}
+    except Exception as e:
+        return {"status": "UNKNOWN", "pageAnchor": None, "reason": f"Lỗi: {str(e)}"}
+
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    laplacian_var = cv2.Laplacian(gray, cv2.CV_64F).var()
+    
+    BLUR_THRESHOLD = 100.0
+
+    if laplacian_var < BLUR_THRESHOLD:
+        return {
+            "status": "BLURRY", "pageAnchor": "page_1",
+            "reason": f"Ảnh mờ (Laplacian = {laplacian_var:.2f})"
+        }
+    
+    return {"status": "VALID", "pageAnchor": "page_1", "reason": "Ảnh nét"}
