@@ -65,7 +65,7 @@ public class OcrCheckWorker {
             type = "ocr-check",
             fetchVariables = {"applicationId", "dossierVersion"},
             autoComplete = false,
-            enabled = false
+            enabled = true
     )
     public void handleOcrCheck(ActivatedJob job) {
 

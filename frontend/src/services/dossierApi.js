@@ -9,6 +9,29 @@ const apiClient = axios.create({
   timeout: 30000,
 });
 
+const aiApiClient = axios.create({
+  timeout: 120000,
+});
+
+export async function analyzeUploadedFiles({
+  applicationId,
+  dossierVersion,
+  files,
+}) {
+  const formData = new FormData();
+  formData.append("applicationId", applicationId);
+  formData.append("dossierVersion", String(dossierVersion));
+  files.forEach((file) => {
+    formData.append("files", file, file.name);
+  });
+
+  const response = await aiApiClient.post(
+    "/api/ai/analyze-upload",
+    formData
+  );
+  return response.data;
+}
+
 // Upload hồ sơ
 export async function uploadDossier({
   applicationId,

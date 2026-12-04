@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -165,26 +166,16 @@ public class OcrResultPersistenceService {
             }
 
             // Determine document type from page classifications
-            Map<String, String> documentClasses = pages.stream()
+            Set<DocType> documentTypes = pages.stream()
                     .map(OcrPageResult::documentClass)
                     .filter(value -> value != null && !value.isBlank())
-                    .distinct()
-                    .collect(Collectors.toMap(
-                            value -> value,
-                            value -> value
-                    ));
+                    .map(DocType::fromValue)
+                    .filter(type -> type != DocType.UNKNOWN)
+                    .collect(Collectors.toSet());
 
-            DocType docType = DocType.UNKNOWN;
-
-            if (documentClasses.size() == 1) {
-                try {
-                    docType = DocType.valueOf(
-                            documentClasses.keySet().iterator().next()
-                    );
-                } catch (IllegalArgumentException ignored) {
-                    docType = DocType.UNKNOWN;
-                }
-            }
+            DocType docType = documentTypes.size() == 1
+                    ? documentTypes.iterator().next()
+                    : DocType.UNKNOWN;
 
             preparedResults.put(
                     fileId,

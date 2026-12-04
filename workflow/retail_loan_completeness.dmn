@@ -22,7 +22,7 @@
           <text>loanApplicationStatus</text>
         </inputExpression>
       </input>
-      <output id="Output_1" label="Trạng thái hồ sơ (overallStatus)" name="overallStatus" type="string" />
+      <output id="Output_1" label="Trạng thái hồ sơ (overallStatus)" name="overallStatus" typeRef="string" />
 
       <!-- Luật 1: Thiếu giấy tờ hoặc thiếu trang/kỳ bắt buộc -> INCOMPLETE -->
       <rule id="DecisionRule_1">

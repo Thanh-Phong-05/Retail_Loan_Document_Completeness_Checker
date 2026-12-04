@@ -1,101 +1,295 @@
-from fastapi import FastAPI, HTTPException
-from pydantic import BaseModel
-from typing import List
+from pathlib import Path
+import sys
+import tempfile
+
 import uvicorn
-from datetime import datetime
-import os
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from pydantic import AliasChoices, BaseModel, Field
 
-from statement_contract_checker import StatementContractChecker
-from classifier import process_documents 
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
 
-try:
-    from extractor.id_card_checker import IDCardChecker
-    id_checker = IDCardChecker()
-except ImportError:
-    try:
-        from ai.extractor.id_card_checker import IDCardChecker
-        id_checker = IDCardChecker()
-    except ImportError:
-        id_checker = None
+from ai.classifier.classifier import SUPPORTED, process_documents
+from ai.classifier.statement_contract_checker import StatementContractChecker
+from ai.extractor.id_card_checker import check_id_card, process_from_classifier_result
 
-app = FastAPI(title="Retail Loan AI Analyzer API")
-statement_checker = StatementContractChecker()
 
-# 1. Đã đổi thành storagePath (Dòng 17)
 class FileData(BaseModel):
     fileId: str
     fileName: str
-    storagePath: str 
+    filePath: str = Field(
+        validation_alias=AliasChoices("filePath", "storagePath")
+    )
+
 
 class AnalyzeRequest(BaseModel):
     applicationId: str
     dossierVersion: int
-    files: List[FileData]
+    files: list[FileData]
 
-@app.post("/api/ai/analyze")
-async def analyze_dossier(request: AnalyzeRequest):
+
+class OcrPageResult(BaseModel):
+    pageAnchor: int
+    documentClass: str
+    confidence: float
+    matchedKeywords: list[str]
+    ocrUsed: bool
+    needsReview: bool
+
+
+class OcrFileResult(BaseModel):
+    fileId: str
+    fileName: str
+    sha256: str | None
+    status: str
+    missingPeriod: str | None
+    pages: list[OcrPageResult]
+    error: str | None
+
+
+class AnalyzeResponse(BaseModel):
+    applicationId: str
+    dossierVersion: int
+    results: list[OcrFileResult]
+
+
+app = FastAPI(title="Retail Loan AI Analyzer API")
+statement_checker = StatementContractChecker()
+
+_SUPPORTED_STATUSES = {
+    "VALID",
+    "MISSING_BACK_SIDE",
+    "BLURRY",
+    "PERIOD_GAP",
+    "MISSING_SIGNATURE",
+    "PENDING",
+    "UNKNOWN",
+}
+_STATUS_PRIORITY = {
+    "VALID": 0,
+    "PENDING": 1,
+    "MISSING_SIGNATURE": 2,
+    "BLURRY": 3,
+    "PERIOD_GAP": 4,
+    "MISSING_BACK_SIDE": 5,
+    "UNKNOWN": 6,
+}
+_MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024
+_MAX_UPLOAD_REQUEST_BYTES = 100 * 1024 * 1024
+
+
+def _normalize_status(status: object) -> str:
+    normalized = str(status or "UNKNOWN").upper()
+    return normalized if normalized in _SUPPORTED_STATUSES else "UNKNOWN"
+
+
+def _normalize_id_status(result: dict) -> str:
+    status = _normalize_status(result.get("status"))
+    return status if status in {"VALID", "MISSING_BACK_SIDE", "BLURRY"} else "UNKNOWN"
+
+
+def _page_result(page: dict) -> OcrPageResult:
+    return OcrPageResult(
+        pageAnchor=int(page["pageAnchor"]),
+        documentClass=str(page.get("documentClass") or "UNKNOWN"),
+        confidence=float(page.get("confidence") or 0.0),
+        matchedKeywords=list(page.get("matchedKeywords") or []),
+        ocrUsed=bool(page.get("ocrUsed", False)),
+        needsReview=bool(page.get("needsReview", False)),
+    )
+
+
+def _analyze_file(
+    file: FileData,
+    analysis: dict,
+    statement_check: dict | None = None,
+    grouped_id_status: str | None = None,
+) -> OcrFileResult:
+    pages = analysis["pages"]
+    response_pages = [_page_result(page) for page in pages]
+
+    if analysis.get("error"):
+        return OcrFileResult(
+            fileId=file.fileId,
+            fileName=file.fileName,
+            sha256=analysis.get("sha256"),
+            status="UNKNOWN",
+            missingPeriod=None,
+            pages=response_pages,
+            error=analysis["error"],
+        )
+
+    pages_by_class = {}
+    for page in pages:
+        document_class = page.get("documentClass", "UNKNOWN")
+        if document_class != "UNKNOWN":
+            pages_by_class.setdefault(document_class, []).append(page)
+
+    statuses = []
+    missing_months = []
+    for document_class, classified_pages in pages_by_class.items():
+        if document_class == "BANK_STATEMENT":
+            check = statement_check or statement_checker.check_statement(
+                classified_pages
+            )
+            statuses.append(_normalize_status(check.get("status")))
+            missing_months.extend(check.get("missing_months") or [])
+        elif document_class in {"LABOR_CONTRACT", "LOAN_APPLICATION"}:
+            check = statement_checker.check_contract(classified_pages)
+            statuses.append(_normalize_status(check.get("status")))
+        elif document_class == "NATIONAL_ID":
+            if grouped_id_status is None:
+                check = process_from_classifier_result(
+                    file.filePath,
+                    {"pages": pages},
+                    include_ocr_text=False,
+                )
+                id_status = _normalize_id_status(check)
+            else:
+                id_status = grouped_id_status
+            statuses.append(id_status)
+
+    status = max(statuses, key=_STATUS_PRIORITY.get) if statuses else "UNKNOWN"
+    return OcrFileResult(
+        fileId=file.fileId,
+        fileName=file.fileName,
+        sha256=analysis.get("sha256"),
+        status=status,
+        missingPeriod=", ".join(dict.fromkeys(missing_months)) or None,
+        pages=response_pages,
+        error=None,
+    )
+
+
+def _analyze_files(files: list[FileData], analyses: list[dict]) -> list[OcrFileResult]:
+    if len(analyses) != len(files):
+        raise RuntimeError("Classifier result count does not match request file count")
+
+    statement_pages = [
+        page
+        for analysis in analyses
+        if not analysis.get("error")
+        for page in analysis["pages"]
+        if page.get("documentClass") == "BANK_STATEMENT"
+    ]
+    statement_check = (
+        statement_checker.check_statement(statement_pages)
+        if statement_pages
+        else None
+    )
+
+    pure_id_indices = [
+        index
+        for index, analysis in enumerate(analyses)
+        if not analysis.get("error")
+        and analysis["pages"]
+        and all(page.get("documentClass") == "NATIONAL_ID" for page in analysis["pages"])
+    ]
+    grouped_id_status = None
+    if len(pure_id_indices) > 1:
+        group_result = check_id_card(
+            [files[index].filePath for index in pure_id_indices],
+            include_ocr_text=False,
+        )
+        grouped_id_status = _normalize_id_status(group_result)
+
+    return [
+        _analyze_file(
+            file,
+            analysis,
+            statement_check=statement_check,
+            grouped_id_status=(
+                grouped_id_status if index in pure_id_indices else None
+            ),
+        )
+        for index, (file, analysis) in enumerate(zip(files, analyses, strict=True))
+    ]
+
+
+@app.post("/api/ai/analyze", response_model=AnalyzeResponse)
+async def analyze_dossier(request: AnalyzeRequest) -> AnalyzeResponse:
     if not request.files:
-        raise HTTPException(status_code=400, detail="Không có file nào được cung cấp")
+        raise HTTPException(status_code=400, detail="No files were provided")
 
-    # 2. Đã đổi thành storagePath (Dòng 30)
     for file in request.files:
-        if not os.path.exists(file.storagePath):
-            raise HTTPException(status_code=404, detail=f"Không tìm thấy file: {file.storagePath}")
+        if not Path(file.filePath).is_file():
+            raise HTTPException(
+                status_code=404,
+                detail=f"File not found: {file.fileName}",
+            )
 
-    pages_data = process_documents(request.files)
-    if not pages_data:
-         raise HTTPException(status_code=400, detail="Không đọc được nội dung file")
+    analyses = process_documents(request.files)
 
-    grouped_pages = {}
-    for p in pages_data:
-        doc_class = p.get("documentClass")
-        if doc_class not in grouped_pages:
-            grouped_pages[doc_class] = []
-        grouped_pages[doc_class].append(p)
+    return AnalyzeResponse(
+        applicationId=request.applicationId,
+        dossierVersion=request.dossierVersion,
+        results=_analyze_files(request.files, analyses),
+    )
 
-    results = []
 
-    # Trả về cấu trúc pages: [{"documentClass": ...}]
-    if "BANK_STATEMENT" in grouped_pages:
-        res = statement_checker.check_statement(grouped_pages["BANK_STATEMENT"])
-        results.append({
-            "status": res["status"],
-            "pages": [{"documentClass": "BANK_STATEMENT", **p} for p in grouped_pages["BANK_STATEMENT"]],
-            "details": res.get("details", ""),
-            "missingMonths": res.get("missing_months", [])
-        })
+@app.post("/api/ai/analyze-upload", response_model=AnalyzeResponse)
+async def analyze_uploaded_files(
+    applicationId: str = Form(...),
+    dossierVersion: int = Form(...),
+    files: list[UploadFile] = File(...),
+) -> AnalyzeResponse:
+    if not files:
+        raise HTTPException(status_code=400, detail="No files were provided")
 
-    for contract_type in ["LABOR_CONTRACT", "LOAN_APPLICATION"]:
-        if contract_type in grouped_pages:
-            res = statement_checker.check_contract(grouped_pages[contract_type])
-            results.append({
-                "status": res["status"],
-                "pages": [{"documentClass": contract_type, **p} for p in grouped_pages[contract_type]],
-                "details": res.get("details", "")
-            })
+    total_bytes = 0
+    request_files = []
+    with tempfile.TemporaryDirectory(prefix="retail-loan-ai-") as temp_dir:
+        for index, upload in enumerate(files):
+            file_name = Path(upload.filename or "").name
+            suffix = Path(file_name).suffix.lower()
+            if suffix not in SUPPORTED:
+                raise HTTPException(
+                    status_code=415,
+                    detail=f"Unsupported file type: {file_name or index + 1}",
+                )
 
-    # 3. Đã xóa Mock, gọi hàm thật của Tín (Dòng 51-57)
-    if "NATIONAL_ID" in grouped_pages:
-        if id_checker:
-            cccd_res = id_checker.check_pages(grouped_pages["NATIONAL_ID"])
-            results.append({
-                "status": cccd_res.status,
-                "pages": [{"documentClass": "NATIONAL_ID", **p} for p in grouped_pages["NATIONAL_ID"]],
-                "details": getattr(cccd_res, 'details', "Đã check CCCD")
-            })
-        else:
-            results.append({
-                "status": "UNKNOWN",
-                "pages": [{"documentClass": "NATIONAL_ID", **p} for p in grouped_pages["NATIONAL_ID"]],
-                "details": "Chưa tìm thấy module id_card_checker của Tín"
-            })
+            destination = Path(temp_dir) / f"upload-{index + 1}{suffix}"
+            file_bytes = 0
+            with destination.open("wb") as output:
+                while chunk := await upload.read(1024 * 1024):
+                    file_bytes += len(chunk)
+                    total_bytes += len(chunk)
+                    if file_bytes > _MAX_UPLOAD_FILE_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail=f"File exceeds 10 MB: {file_name}",
+                        )
+                    if total_bytes > _MAX_UPLOAD_REQUEST_BYTES:
+                        raise HTTPException(
+                            status_code=413,
+                            detail="Upload exceeds 100 MB total",
+                        )
+                    output.write(chunk)
 
-    # 4. Đã sửa format JSON trả về theo đúng OcrCheckWorker.java (Dòng 59-64)
-    return {
-        "applicationId": request.applicationId,
-        "dossierVersion": request.dossierVersion,
-        "results": results
-    }
+            if file_bytes == 0:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"File is empty: {file_name}",
+                )
+
+            request_files.append(
+                FileData(
+                    fileId=f"upload-{index + 1}",
+                    fileName=file_name or f"upload-{index + 1}{suffix}",
+                    filePath=str(destination),
+                )
+            )
+
+        analyses = process_documents(request_files)
+        results = _analyze_files(request_files, analyses)
+
+    return AnalyzeResponse(
+        applicationId=applicationId,
+        dossierVersion=dossierVersion,
+        results=results,
+    )
+
 
 if __name__ == "__main__":
-    uvicorn.run("app:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("ai.classifier.app:app", host="0.0.0.0", port=8000, reload=True)

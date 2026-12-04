@@ -13,6 +13,7 @@ import re
 import sys
 import unicodedata
 from pathlib import Path
+from typing import Sequence
 
 CONFIG_PATH = Path(__file__).parent / "config" / "keywords.json"
 SUPPORTED = {".pdf", ".jpg", ".jpeg", ".png"}
@@ -143,26 +144,45 @@ def main():
         print(out)
 
 
+def process_documents(files: Sequence[object]) -> list[dict]:
+    """Classify every page in each backend file and retain text for checkers."""
+    cfg = load_config()
+    results = []
+
+    for file in files:
+        pages = []
+        sha256 = None
+        error = None
+        path = Path(file.filePath)
+
+        try:
+            sha256 = sha256_of(path)
+            for page_no, text, used_ocr in read_pages(path):
+                classification = classify_text(text, cfg)
+                pages.append({
+                    "pageAnchor": page_no,
+                    "documentClass": classification["documentClass"],
+                    "confidence": classification["confidence"],
+                    "matchedKeywords": classification["matchedKeywords"],
+                    "ocrUsed": used_ocr,
+                    "needsReview": classification["documentClass"] == UNKNOWN,
+                    "text": text,
+                })
+            if not pages:
+                error = "ValueError: No pages were extracted from the file."
+        except Exception as exc:  # Keep a failed file visible to the caller.
+            error = f"{type(exc).__name__}: {exc}"
+
+        results.append({
+            "fileId": file.fileId,
+            "fileName": file.fileName,
+            "sha256": sha256,
+            "pages": pages,
+            "error": error,
+        })
+
+    return results
+
+
 if __name__ == "__main__":
     sys.exit(main())
-def process_documents(files):
-    pages_data = []
-    for file in files:
-        filename = file.fileName.lower()
-        
-        # Giả lập file Sao kê thiếu tháng 10
-        if "sao_ke" in filename or "statement" in filename:
-            pages_data.extend([
-                {"pageAnchor": "page_st_1", "documentClass": "BANK_STATEMENT", "text": "Sao kê tháng 08/2023"},
-                {"pageAnchor": "page_st_2", "documentClass": "BANK_STATEMENT", "text": "Sao kê tháng 09/2023"},
-                {"pageAnchor": "page_st_3", "documentClass": "BANK_STATEMENT", "text": "Sao kê tháng 11/2023"},
-            ])
-            
-        # Giả lập file Hợp đồng thiếu chữ ký ở trang cuối
-        elif "hop_dong" in filename or "contract" in filename:
-            pages_data.extend([
-                {"pageAnchor": "page_ct_1", "documentClass": "LABOR_CONTRACT", "text": "Điều 1: Nội dung..."},
-                {"pageAnchor": "page_ct_2", "documentClass": "LABOR_CONTRACT", "text": "Trang cuối cùng. (Không có chữ ký)"},
-            ])
-            
-    return pages_data

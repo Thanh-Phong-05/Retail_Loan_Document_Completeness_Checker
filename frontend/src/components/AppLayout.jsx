@@ -263,7 +263,7 @@ export default function AppLayout({ children }) {
                         }`}
                       />
                       <span>
-                        {useMockApi ? "Chế độ Mock JSON" : "Kết nối API thật"}
+                        {useMockApi ? "Local + AI OCR" : "Kết nối API thật"}
                       </span>
                     </span>
                     <span className="text-[10px] font-medium text-[#64748B]">
@@ -313,7 +313,7 @@ export default function AppLayout({ children }) {
                 onClick={() => setUseMockApi(true)}
                 className="font-semibold underline shrink-0"
               >
-                Chuyển về Mock JSON
+                Chuyển về Local + AI OCR
               </button>
             </div>
           </div>
