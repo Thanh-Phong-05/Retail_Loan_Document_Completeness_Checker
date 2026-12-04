@@ -23,12 +23,21 @@ UNKNOWN = "UNKNOWN"
 
 
 def normalize(text: str) -> str:
-    """Thuong hoa, bo dau tieng Viet, gop khoang trang."""
+    """Normalize Vietnamese text and common OCR character confusions."""
     text = text.replace("đ", "d").replace("Đ", "D")
     text = unicodedata.normalize("NFD", text)
     text = "".join(c for c in text if unicodedata.category(c) != "Mn")
     text = re.sub(r"[^a-z0-9\s]", " ", text.lower())
-    return re.sub(r"\s+", " ", text).strip()
+    tokens = re.sub(r"\s+", " ", text).strip().split()
+    confusables = str.maketrans({"0": "o", "1": "i", "5": "s"})
+    normalized_tokens = []
+    for token in tokens:
+        has_letters = any(char.isalpha() for char in token)
+        has_digits = any(char.isdigit() for char in token)
+        if has_letters and has_digits:
+            token = token.translate(confusables)
+        normalized_tokens.append(token)
+    return " ".join(normalized_tokens)
 
 
 def load_config(path=CONFIG_PATH) -> dict:
@@ -42,11 +51,18 @@ def classify_text(text: str, cfg: dict) -> dict:
     scores, matched = {}, {}
     for cls, kw in cfg["classes"].items():
         hits, score = [], 0
+        seen_keywords = set()
         for words, weight in ((kw["strong"], STRONG_W), (kw["weak"], WEAK_W)):
             for w in words:
-                if re.search(rf"\b{re.escape(w)}\b", norm):
+                normalized_keyword = normalize(w)
+                if (
+                    normalized_keyword
+                    and normalized_keyword not in seen_keywords
+                    and re.search(rf"\b{re.escape(normalized_keyword)}\b", norm)
+                ):
                     hits.append(w)
                     score += weight
+                seen_keywords.add(normalized_keyword)
         scores[cls], matched[cls] = score, hits
     ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
     (best, top), (_, second) = ranked[0], ranked[1]

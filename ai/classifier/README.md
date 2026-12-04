@@ -43,4 +43,11 @@ FastAPI doc lap van co the kiem tra tai `/docs`.
 - Phan loai TUNG TRANG; moi trang tra ve pageAnchor, documentClass, confidence, matchedKeywords, needsReview.
 - Khong du bang chung hoac nhap nhang -> UNKNOWN (needsReview = true), khong ep vao 1 trong 4 loai.
 - File hong/ma hoa -> `error` duoc ghi lai, khong bi bo qua.
-- Tu khoa nam o config/keywords.json (viet khong dau), sua khi doi chieu voi bo mau cua QA.
+- Tu khoa nam o `config/keywords.json` va duoc ghi bang tieng Viet co dau de de bao tri.
+  Classifier chuan hoa ca tu khoa va OCR nen van khop duoc van ban co dau/khong dau.
+- Cac nham lan OCR `0/O`, `1/I`, `5/S` chi duoc sua trong token co ca chu va so;
+  token chi co chu so (vi du so CCCD/tai khoan) duoc giu nguyen.
+- Tu khoa `strong` co trong so 3, `weak` co trong so 1. `min_score` va
+  `min_margin` giu cac van ban chi co dau hieu chung o trang thai `UNKNOWN`.
+- Bo vi du co dau, khong dau, OCR nham ky tu va van ban giao dich de tranh nham
+  duoc kiem tra bang `python -m pytest -q tests`.
