@@ -215,9 +215,13 @@ const handleConfirmHandoff = async (note) => {
 
 
   const handleRequestSupplement = async (reason) => {
+    const missingDocuments = checklistItems
+      .filter((i) => i.status !== "VALID")
+      .map((i) => i.docType);
     await requestSupplement(dossier.applicationId, {
       reviewerName: user?.fullName || "Alex Morgan",
       reason,
+      missingDocuments,
     });
     setActionSuccessMsg(
       `Đã gửi yêu cầu bổ sung cho hồ sơ ${dossier.applicationId} (INCOMPLETE).`

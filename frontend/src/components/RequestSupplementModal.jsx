@@ -11,17 +11,29 @@ export default function RequestSupplementModal({
     dossier?.summaryNote ||
       "Vui lòng bổ sung đầy đủ chứng từ còn thiếu / chụp rõ nét hơn và nộp lại phiên bản mới."
   );
+  const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   if (!isOpen || !dossier) return null;
 
   const handleConfirm = async (e) => {
     e.preventDefault();
-    if (!reason.trim()) return;
+    if (!reason.trim()) {
+      setError("Vui lòng nhập lý do yêu cầu bổ sung.");
+      return;
+    }
     setSubmitting(true);
+    setError("");
     try {
       await onSubmit(reason.trim());
       onClose();
+    } catch (err) {
+      setError(
+        err?.response?.data?.detail ||
+          err?.response?.data?.message ||
+          err?.message ||
+          "Không thể gửi yêu cầu bổ sung. Vui lòng thử lại."
+      );
     } finally {
       setSubmitting(false);
     }
@@ -66,6 +78,9 @@ export default function RequestSupplementModal({
             className="w-full rounded-[8px] border border-[#CBD5E1] px-3.5 py-2.5 text-[13px] text-[#0F172A] focus:outline-none focus:border-[#0284C7]"
             placeholder="Nhập lý do yêu cầu bổ sung..."
           />
+          {error && (
+            <p className="text-[12px] text-[#DC2626] font-medium">{error}</p>
+          )}
         </div>
 
         <div className="px-6 py-4 bg-[#F8FAFC] border-t border-[#E2E8F0] flex justify-end gap-3">
