@@ -41,7 +41,8 @@ public class OcrCheckWorker {
             "BLURRY",
             "MISSING_SIGNATURE",
             "VALID",
-            "PENDING"
+            "PENDING",
+            "UNKNOWN"
     );
 
     private final DossierVersionRepository dossierVersionRepository;
@@ -185,7 +186,7 @@ public class OcrCheckWorker {
                 continue;
             }
 
-            String fileStatus = normalizeStatus(fileResult.status());
+            String fileStatus = normalizeStatus(fileResult.fileStatus());
 
             for (var page : fileResult.pages()) {
 

@@ -22,9 +22,12 @@ Cai Tesseract OCR rieng tren Windows va dam bao co ngon ngu Vietnamese. Sau do c
 
 FastAPI docs: http://localhost:8000/docs. Endpoint `/api/ai/analyze` nhan `filePath`
 theo request cua Spring backend (van chap nhan `storagePath` cu), va tra mot ket qua
-co cung schema cho moi file: `fileId`, `fileName`, `sha256`, `status`,
-`missingPeriod`, `pages`, `error`. Trang khong nhan dien duoc duoc tra ve la
-`documentClass: UNKNOWN`, `needsReview: true`; khong bi bo qua.
+co cung schema cho moi file: `fileId`, `fileName`, `sha256`, `fileStatus`,
+`missingPeriod`, `pageAnchor`, `reason`, `pages`, `error`. `fileStatus` va
+`documentClass` chi dung cac ma trong `docs/System_Status_Codes.md`; gia tri khong
+ho tro duoc chuan hoa thanh `UNKNOWN`. Trang khong nhan dien duoc duoc tra ve la
+`documentClass: UNKNOWN`, `needsReview: true`; khong bi bo qua. Cac truong hop
+khong co `missingPeriod` tra ve `null`, va `pageAnchor` la so trang bat dau tu 1.
 
 Che do `Local + AI OCR` cua frontend gui truc tiep cac file den
 `/api/ai/analyze-upload` qua Vite proxy. Phan loai dua tren noi dung PDF/anh, khong

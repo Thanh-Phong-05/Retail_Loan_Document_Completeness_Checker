@@ -35,7 +35,8 @@ class OcrResultPersistenceServiceTest {
 
         OcrFileResult fileResult = new OcrFileResult(
                 "FILE001", "application.pdf", "abc123",
-                "MISSING_SIGNATURE", null,
+                "MISSING_SIGNATURE", null, 2,
+                "Không tìm thấy chữ ký ở trang cuối.",
                 List.of(
                         new OcrPageResult(1, "LOAN_APPLICATION", 0.51, List.of("don dang ky vay"), false, false),
                         new OcrPageResult(2, "UNKNOWN", 0.0, List.of(), false, true)
@@ -48,6 +49,11 @@ class OcrResultPersistenceServiceTest {
         assertEquals(DocType.LOAN_APPLICATION, document.getDocType());
         assertEquals(DocStatus.MISSING_SIGNATURE, document.getStatus());
         assertEquals(2, document.getPageCount());
+        assertEquals(2, document.getPageAnchor());
+        assertEquals(
+                "Không tìm thấy chữ ký ở trang cuối.",
+                document.getCompletenessResults().get(0).getReason()
+        );
     }
 
     @Test

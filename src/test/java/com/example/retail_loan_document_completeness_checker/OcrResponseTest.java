@@ -1,6 +1,7 @@
 package com.example.retail_loan_document_completeness_checker;
 
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeResponse;
+import com.example.retail_loan_document_completeness_checker.dto.OcrFileResult;
 import com.example.retail_loan_document_completeness_checker.dto.OcrPageResult;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
@@ -21,8 +22,10 @@ class OcrResponseTest {
                             "fileId": "FILE001",
                             "fileName": "cccd.pdf",
                             "sha256": "abc123",
-                            "status": "PENDING",
+                            "fileStatus": "MISSING_BACK_SIDE",
                             "missingPeriod": null,
+                            "pageAnchor": 2,
+                            "reason": "Thiếu mặt sau CCCD/CMND.",
                             "pages": [
                                 {
                                     "pageAnchor": 1,
@@ -57,8 +60,10 @@ class OcrResponseTest {
         assertEquals("FILE001", fileResult.fileId());
         assertEquals("cccd.pdf", fileResult.fileName());
         assertEquals("abc123", fileResult.sha256());
-        assertEquals("PENDING", fileResult.status());
+        assertEquals("MISSING_BACK_SIDE", fileResult.fileStatus());
         assertNull(fileResult.missingPeriod());
+        assertEquals(2, fileResult.pageAnchor());
+        assertEquals("Thiếu mặt sau CCCD/CMND.", fileResult.reason());
         assertNull(fileResult.error());
 
         assertNotNull(fileResult.pages());
@@ -78,5 +83,26 @@ class OcrResponseTest {
 
         System.out.println("OCR Response JSON converted successfully!");
         System.out.println(response);
+    }
+
+    @Test
+    void shouldAcceptLegacyStatusFieldFromOlderAiService() throws Exception {
+        String json = """
+                {
+                    "fileId": "FILE001",
+                    "fileName": "cccd.pdf",
+                    "sha256": "abc123",
+                    "status": "PENDING",
+                    "missingPeriod": null,
+                    "pages": [],
+                    "error": null
+                }
+                """;
+
+        OcrFileResult result = new ObjectMapper().readValue(json, OcrFileResult.class);
+
+        assertEquals("PENDING", result.fileStatus());
+        assertNull(result.pageAnchor());
+        assertNull(result.reason());
     }
 }

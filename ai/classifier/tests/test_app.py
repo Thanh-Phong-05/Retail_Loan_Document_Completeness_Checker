@@ -51,12 +51,12 @@ def test_unknown_document_returns_normalized_backend_result(tmp_path, monkeypatc
             "sha256": "abc123",
             "error": None,
             "pages": [{
-                "pageAnchor": 1,
-                "documentClass": "UNKNOWN",
+                "pageAnchor": "not-a-page",
+                "documentClass": "unexpected_document",
                 "confidence": 0.0,
                 "matchedKeywords": [],
                 "ocrUsed": False,
-                "needsReview": True,
+                "needsReview": False,
                 "text": "unrecognized content",
             }],
         }],
@@ -79,8 +79,10 @@ def test_unknown_document_returns_normalized_backend_result(tmp_path, monkeypatc
         "fileId": "file-1",
         "fileName": "unknown.pdf",
         "sha256": "abc123",
-        "status": "UNKNOWN",
+        "fileStatus": "UNKNOWN",
         "missingPeriod": None,
+        "pageAnchor": 1,
+        "reason": "Không nhận diện được tài liệu; cần rà soát thủ công.",
         "pages": [{
             "pageAnchor": 1,
             "documentClass": "UNKNOWN",
@@ -133,16 +135,29 @@ def test_all_checker_modules_are_called_and_share_file_result_schema(
 
     def check_statement(_pages):
         calls["statement"] += 1
-        return {"status": "PERIOD_GAP", "missing_months": ["08/2026"]}
+        return {
+            "status": "PERIOD_GAP",
+            "missing_months": ["08/2026"],
+            "page_anchor": 3,
+            "details": "Thiếu kỳ sao kê 08/2026.",
+        }
 
     def check_contract(_pages):
         calls["contract"] += 1
-        return {"status": "MISSING_SIGNATURE"}
+        return {
+            "status": "MISSING_SIGNATURE",
+            "page_anchor": 4,
+            "details": "Thiếu chữ ký.",
+        }
 
     def check_id(_path, _classifier_result, include_ocr_text):
         assert include_ocr_text is False
         calls["id"] += 1
-        return {"status": "MISSING_BACK_SIDE"}
+        return {
+            "status": "MISSING_BACK_SIDE",
+            "pageAnchor": "2",
+            "details": "Thiếu mặt sau CCCD.",
+        }
 
     monkeypatch.setattr(
         analyzer_app.statement_checker, "check_statement", check_statement
@@ -165,15 +180,19 @@ def test_all_checker_modules_are_called_and_share_file_result_schema(
     result = response.results[0]
 
     assert calls == {"statement": 1, "contract": 2, "id": 1}
-    assert result.status == "MISSING_BACK_SIDE"
+    assert result.fileStatus == "MISSING_BACK_SIDE"
     assert result.missingPeriod == "08/2026"
+    assert result.pageAnchor == 2
+    assert result.reason == "Thiếu mặt sau CCCD."
     assert len(result.pages) == 4
     assert set(result.model_dump()) == {
         "fileId",
         "fileName",
         "sha256",
-        "status",
+        "fileStatus",
         "missingPeriod",
+        "pageAnchor",
+        "reason",
         "pages",
         "error",
     }
@@ -216,8 +235,44 @@ def test_upload_endpoint_classifies_by_contents_not_filename():
 
     assert response.results[0].fileName == "scan_001.pdf"
     assert response.results[0].pages[0].documentClass == "BANK_STATEMENT"
-    assert response.results[0].status == "PERIOD_GAP"
+    assert response.results[0].fileStatus == "PERIOD_GAP"
     assert response.results[0].error is None
+
+
+def test_invalid_checker_values_are_normalized_to_unknown(monkeypatch):
+    file = analyzer_app.FileData(
+        fileId="file-1",
+        fileName="scan.pdf",
+        filePath="D:\\uploads\\scan.pdf",
+    )
+    analysis = {
+        "error": None,
+        "sha256": "abc123",
+        "pages": [{
+            "pageAnchor": "not-a-page",
+            "documentClass": "bank_statement",
+            "confidence": 0.9,
+            "matchedKeywords": [],
+            "ocrUsed": False,
+            "needsReview": False,
+        }],
+    }
+    monkeypatch.setattr(
+        analyzer_app.statement_checker,
+        "check_statement",
+        lambda _pages: {
+            "status": "UNSUPPORTED_STATUS",
+            "page_anchor": "page_end",
+        },
+    )
+
+    [result] = analyzer_app._analyze_files([file], [analysis])
+
+    assert result.fileStatus == "UNKNOWN"
+    assert result.pageAnchor == 1
+    assert result.reason == "Không nhận diện được tài liệu; cần rà soát thủ công."
+    assert result.pages[0].documentClass == "BANK_STATEMENT"
+    assert result.pages[0].needsReview is False
 
 
 def test_separate_national_id_files_are_checked_as_one_card(monkeypatch):
@@ -257,7 +312,70 @@ def test_separate_national_id_files_are_checked_as_one_card(monkeypatch):
     assert calls == [
         ([file.filePath for file in files], False)
     ]
-    assert [result.status for result in results] == ["VALID", "VALID"]
+    assert [result.fileStatus for result in results] == ["VALID", "VALID"]
+
+
+def test_unknown_image_is_promoted_when_id_checker_detects_back_side(monkeypatch):
+    files = [
+        analyzer_app.FileData(
+            fileId="front",
+            fileName="cccd_front.jpg",
+            filePath="D:\\uploads\\cccd_front.jpg",
+        ),
+        analyzer_app.FileData(
+            fileId="back",
+            fileName="tin2.jpg",
+            filePath="D:\\uploads\\tin2.jpg",
+        ),
+    ]
+    analyses = [
+        {
+            "error": None,
+            "sha256": "front-hash",
+            "pages": [{
+                "pageAnchor": 1,
+                "documentClass": "NATIONAL_ID",
+                "confidence": 0.9,
+                "matchedKeywords": ["cccd"],
+                "ocrUsed": True,
+                "needsReview": False,
+            }],
+        },
+        {
+            "error": None,
+            "sha256": "back-hash",
+            "pages": [{
+                "pageAnchor": 1,
+                "documentClass": "UNKNOWN",
+                "confidence": 0.0,
+                "matchedKeywords": [],
+                "ocrUsed": True,
+                "needsReview": True,
+            }],
+        },
+    ]
+    calls = []
+
+    def check_group(paths, include_ocr_text):
+        calls.append((paths, include_ocr_text))
+        return {
+            "status": "VALID",
+            "pageAnchor": {"front": [0], "back": [1]},
+        }
+
+    monkeypatch.setattr(analyzer_app, "check_id_card", check_group)
+
+    results = analyzer_app._analyze_files(files, analyses)
+
+    assert calls == [
+        ([file.filePath for file in files], False)
+    ]
+    assert [result.pages[0].documentClass for result in results] == [
+        "NATIONAL_ID",
+        "NATIONAL_ID",
+    ]
+    assert [result.pages[0].needsReview for result in results] == [False, False]
+    assert [result.fileStatus for result in results] == ["VALID", "VALID"]
 
 
 def test_statement_periods_are_checked_across_separate_files():
@@ -288,4 +406,4 @@ def test_statement_periods_are_checked_across_separate_files():
 
     results = analyzer_app._analyze_files(files, analyses)
 
-    assert [result.status for result in results] == ["VALID"] * 3
+    assert [result.fileStatus for result in results] == ["VALID"] * 3

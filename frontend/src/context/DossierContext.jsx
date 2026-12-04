@@ -263,8 +263,11 @@ export function DossierProvider({ children }) {
           ),
         ];
         const docType = pageClasses.length === 1 ? pageClasses[0] : "UNKNOWN";
-        const status = normalizeDocStatus(analyzedFile.status);
+        const status = normalizeDocStatus(
+          analyzedFile.fileStatus ?? analyzedFile.status
+        );
         const pageAnchor =
+          analyzedFile.pageAnchor ||
           analyzedFile.pages?.find((page) => page.needsReview)?.pageAnchor ||
           analyzedFile.pages?.[0]?.pageAnchor ||
           1;
@@ -278,7 +281,7 @@ export function DossierProvider({ children }) {
           fileHashSha256:
             analyzedFile.sha256 || (await dossierApi.computeSha256(file)),
           status,
-          reason: getAnalysisReason(analyzedFile, status),
+          reason: analyzedFile.reason || getAnalysisReason(analyzedFile, status),
           missingPeriod: analyzedFile.missingPeriod || null,
           pageCount: analyzedFile.pages?.length || 0,
           pageAnchor,
