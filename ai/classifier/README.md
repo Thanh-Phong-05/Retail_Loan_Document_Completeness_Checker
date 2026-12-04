@@ -52,3 +52,30 @@ FastAPI doc lap van co the kiem tra tai `/docs`.
   bang chung lan lon giua cac loai tai lieu se giu trang thai `UNKNOWN`.
 - Bo vi du co dau, khong dau, OCR nham ky tu va van ban giao dich de tranh nham
   duoc kiem tra bang `python -m pytest -q tests`.
+
+## Danh gia va xuat minh chung
+
+Tao `labels.csv` voi mot dong cho moi trang da duoc nguoi kiem tra thu cong:
+
+    file,page,label
+    bo_ho_so.pdf,1,NATIONAL_ID
+    bo_ho_so.pdf,2,LABOR_CONTRACT
+
+Nhan phai la mot trong `NATIONAL_ID`, `LABOR_CONTRACT`, `BANK_STATEMENT`,
+`LOAN_APPLICATION`; dung `UNKNOWN` cho trang ngoai pham vi ho so. Tap nhan
+phai co it nhat mot trang cua moi loai giay to bat buoc. Khong sao chep nhan
+doan tu classifier vao cot `label`; nhan phai doc tu tai lieu goc. De bao cao
+dai dien cho kha nang tong quat, hay dung tap test doc lap voi tap da dung de
+dieu chinh tu khoa/nguong. Macro F1 tinh tren bon loai giay to; `UNKNOWN` van
+duoc tinh vao confusion matrix va Precision cua cac lop khi tao false positive.
+
+Chay tu thu muc goc repo tren PowerShell:
+
+    .\.venv\Scripts\python.exe ai\classifier\evaluate.py ai\classifier\sample ai\classifier\sample\labels.csv --report-json ai\classifier\evaluation_report.json --predictions-csv ai\classifier\predictions.csv --min-macro-f1 0.90
+
+Lenh in Precision, Recall, F1 tung lop, Macro F1 va trang phan loai sai; JSON
+luu metrics/confusion matrix/chi tiet tung trang, CSV luu nhan that va nhan du
+doan. Exit code la `0` khi dat muc tieu Macro F1, `1` neu khong dat. Bo
+`ai\classifier\sample\labels.csv` hien chi co 5 trang trong mot PDF mau, nen
+ket qua tren bo nay la smoke test, khong thay the danh gia tren tap du lieu
+thuc te doc lap.

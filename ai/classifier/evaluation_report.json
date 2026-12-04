@@ -1,0 +1,265 @@
+{
+  "generatedAt": "2026-12-04T06:48:55.528697+00:00",
+  "evaluation": "page-level document classification",
+  "dataset": {
+    "folder": "ai\\classifier\\sample",
+    "labelsFile": "ai\\classifier\\sample\\labels.csv",
+    "fileCount": 4,
+    "labeledPages": 9
+  },
+  "thresholds": {
+    "minScore": 4,
+    "minMargin": 3,
+    "targetMacroF1": 0.9
+  },
+  "metrics": {
+    "precisionRecallF1Averaging": "per-class; Macro F1 averages the four required document classes. UNKNOWN is reported separately.",
+    "macroF1": 1.0,
+    "targetMet": true,
+    "perClass": {
+      "NATIONAL_ID": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 2
+      },
+      "LABOR_CONTRACT": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 2
+      },
+      "BANK_STATEMENT": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 3
+      },
+      "LOAN_APPLICATION": {
+        "precision": 1.0,
+        "recall": 1.0,
+        "f1": 1.0,
+        "support": 2
+      },
+      "UNKNOWN": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 0
+      }
+    }
+  },
+  "confusionMatrix": {
+    "NATIONAL_ID": {
+      "NATIONAL_ID": 2,
+      "LABOR_CONTRACT": 0,
+      "BANK_STATEMENT": 0,
+      "LOAN_APPLICATION": 0,
+      "UNKNOWN": 0,
+      "MISSING": 0
+    },
+    "LABOR_CONTRACT": {
+      "NATIONAL_ID": 0,
+      "LABOR_CONTRACT": 2,
+      "BANK_STATEMENT": 0,
+      "LOAN_APPLICATION": 0,
+      "UNKNOWN": 0,
+      "MISSING": 0
+    },
+    "BANK_STATEMENT": {
+      "NATIONAL_ID": 0,
+      "LABOR_CONTRACT": 0,
+      "BANK_STATEMENT": 3,
+      "LOAN_APPLICATION": 0,
+      "UNKNOWN": 0,
+      "MISSING": 0
+    },
+    "LOAN_APPLICATION": {
+      "NATIONAL_ID": 0,
+      "LABOR_CONTRACT": 0,
+      "BANK_STATEMENT": 0,
+      "LOAN_APPLICATION": 2,
+      "UNKNOWN": 0,
+      "MISSING": 0
+    },
+    "UNKNOWN": {
+      "NATIONAL_ID": 0,
+      "LABOR_CONTRACT": 0,
+      "BANK_STATEMENT": 0,
+      "LOAN_APPLICATION": 0,
+      "UNKNOWN": 0,
+      "MISSING": 0
+    }
+  },
+  "predictions": [
+    {
+      "file": "1.pdf",
+      "page": 1,
+      "expected": "NATIONAL_ID",
+      "predicted": "NATIONAL_ID",
+      "confidence": 0.929,
+      "matchedKeywords": [
+        "citizen identity card",
+        "căn cước",
+        "place of residence",
+        "nơi thường trú",
+        "có giá trị đến",
+        "ngày sinh",
+        "giới tính",
+        "quốc tịch",
+        "quê quán"
+      ],
+      "ocrUsed": true,
+      "fileError": null
+    },
+    {
+      "file": "1.pdf",
+      "page": 2,
+      "expected": "NATIONAL_ID",
+      "predicted": "NATIONAL_ID",
+      "confidence": 0.9,
+      "matchedKeywords": [
+        "đặc điểm nhận dạng",
+        "căn cước",
+        "CCCD"
+      ],
+      "ocrUsed": true,
+      "fileError": null
+    },
+    {
+      "file": "2.pdf",
+      "page": 1,
+      "expected": "LABOR_CONTRACT",
+      "predicted": "LABOR_CONTRACT",
+      "confidence": 0.667,
+      "matchedKeywords": [
+        "người sử dụng lao động",
+        "hợp đồng lao động",
+        "người lao động",
+        "địa điểm làm việc",
+        "thời giờ làm việc",
+        "loại hợp đồng",
+        "mức lương",
+        "chức danh"
+      ],
+      "ocrUsed": false,
+      "fileError": null
+    },
+    {
+      "file": "2.pdf",
+      "page": 2,
+      "expected": "LABOR_CONTRACT",
+      "predicted": "LABOR_CONTRACT",
+      "confidence": 0.833,
+      "matchedKeywords": [
+        "người sử dụng lao động",
+        "hợp đồng lao động",
+        "người lao động",
+        "bảo hiểm xã hội"
+      ],
+      "ocrUsed": false,
+      "fileError": null
+    },
+    {
+      "file": "3.pdf",
+      "page": 1,
+      "expected": "BANK_STATEMENT",
+      "predicted": "BANK_STATEMENT",
+      "confidence": 0.84,
+      "matchedKeywords": [
+        "số dư cuối kỳ",
+        "số dư đầu kỳ",
+        "sao kê",
+        "ghi có",
+        "ghi nợ",
+        "tài khoản thanh toán",
+        "số tài khoản",
+        "ngân hàng",
+        "giao dịch",
+        "số dư",
+        "lương"
+      ],
+      "ocrUsed": false,
+      "fileError": null
+    },
+    {
+      "file": "3.pdf",
+      "page": 2,
+      "expected": "BANK_STATEMENT",
+      "predicted": "BANK_STATEMENT",
+      "confidence": 0.84,
+      "matchedKeywords": [
+        "số dư cuối kỳ",
+        "số dư đầu kỳ",
+        "sao kê",
+        "ghi có",
+        "ghi nợ",
+        "tài khoản thanh toán",
+        "số tài khoản",
+        "ngân hàng",
+        "giao dịch",
+        "số dư",
+        "lương"
+      ],
+      "ocrUsed": false,
+      "fileError": null
+    },
+    {
+      "file": "3.pdf",
+      "page": 3,
+      "expected": "BANK_STATEMENT",
+      "predicted": "BANK_STATEMENT",
+      "confidence": 0.84,
+      "matchedKeywords": [
+        "số dư cuối kỳ",
+        "số dư đầu kỳ",
+        "sao kê",
+        "ghi có",
+        "ghi nợ",
+        "tài khoản thanh toán",
+        "số tài khoản",
+        "ngân hàng",
+        "giao dịch",
+        "số dư",
+        "lương"
+      ],
+      "ocrUsed": false,
+      "fileError": null
+    },
+    {
+      "file": "4.pdf",
+      "page": 1,
+      "expected": "LOAN_APPLICATION",
+      "predicted": "LOAN_APPLICATION",
+      "confidence": 0.611,
+      "matchedKeywords": [
+        "đề nghị cấp tín dụng",
+        "giấy đề nghị vay",
+        "đơn đăng ký vay",
+        "phương thức trả nợ",
+        "số tiền đề nghị"
+      ],
+      "ocrUsed": false,
+      "fileError": null
+    },
+    {
+      "file": "4.pdf",
+      "page": 2,
+      "expected": "LOAN_APPLICATION",
+      "predicted": "LOAN_APPLICATION",
+      "confidence": 0.557,
+      "matchedKeywords": [
+        "giấy đề nghị vay",
+        "đơn đăng ký vay",
+        "cam kết"
+      ],
+      "ocrUsed": false,
+      "fileError": null
+    }
+  ],
+  "misclassifications": [],
+  "limitations": [
+    "This run covers 9 labeled pages from 4 file(s); verify that the set is representative before using its score as real-world evidence.",
+    "Metrics are only representative when labels are manually verified and the test set is independent of keyword/threshold tuning."
+  ]
+}

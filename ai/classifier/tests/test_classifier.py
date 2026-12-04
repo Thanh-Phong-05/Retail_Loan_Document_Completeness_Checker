@@ -2,7 +2,8 @@ import sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 import pytest
-from classifier import classify_text, load_config, normalize, classify_file
+import classifier
+from classifier import classify_text, load_config, normalize, classify_file, read_pages
 
 CFG = load_config()
 
@@ -57,6 +58,36 @@ def test_ambiguous_transaction_text_is_not_misclassified_as_statement():
         "Giao dịch chuyển tiền và số dư cuối ngày",
         CFG,
     )["documentClass"] == "UNKNOWN"
+
+
+def test_loan_attachment_list_does_not_count_as_bank_statement():
+    text = (
+        "Giấy đề nghị vay vốn. Đơn đăng ký vay. Cam kết hồ sơ đính kèm "
+        "CCCD, Hợp đồng lao động, Sao kê lương."
+    )
+
+    result = classify_text(text, CFG)
+
+    assert result["documentClass"] == "LOAN_APPLICATION"
+    assert result["scores"]["BANK_STATEMENT"] == 1
+
+
+def test_sparse_pdf_text_uses_ocr_fallback(tmp_path, monkeypatch):
+    import fitz
+
+    pdf_path = tmp_path / "sparse.pdf"
+    embedded_text = "Căn cước " + "Thông tin cá nhân " * 4
+    with fitz.open() as document:
+        document.new_page().insert_text((72, 72), embedded_text)
+        document.save(pdf_path)
+
+    monkeypatch.setattr(
+        classifier, "_ocr_image", lambda _image: "OCR extracted full ID content"
+    )
+
+    assert list(read_pages(pdf_path)) == [
+        (1, "OCR extracted full ID content", True)
+    ]
 
 
 def test_empty_page_is_unknown():

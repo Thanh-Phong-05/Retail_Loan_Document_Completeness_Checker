@@ -17,7 +17,7 @@ from typing import Sequence
 
 CONFIG_PATH = Path(__file__).parent / "config" / "keywords.json"
 SUPPORTED = {".pdf", ".jpg", ".jpeg", ".png"}
-MIN_TEXT_CHARS = 30          # it hon so ky tu nay -> coi la trang scan, dung OCR
+MIN_TEXT_CHARS = 120  # OCR short PDF text layers instead of trusting partial extraction
 STRONG_W, WEAK_W = 3, 1
 UNKNOWN = "UNKNOWN"
 
@@ -43,6 +43,21 @@ def normalize(text: str) -> str:
 def load_config(path=CONFIG_PATH) -> dict:
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def _is_referenced_attachment(
+    text: str, keyword: str, match: re.Match[str]
+) -> bool:
+    if keyword != "sao ke":
+        return False
+
+    marker = "dinh kem"
+    marker_start = text.rfind(marker, 0, match.start())
+    if marker_start < 0:
+        return False
+
+    words_after_marker = text[marker_start + len(marker):match.start()].split()
+    return len(words_after_marker) <= 12
 
 
 def classify_text(text: str, cfg: dict) -> dict:
@@ -73,7 +88,10 @@ def classify_text(text: str, cfg: dict) -> dict:
                 (
                     candidate
                     for candidate in matches
-                    if all(
+                    if not _is_referenced_attachment(
+                        norm, normalize(keyword), candidate
+                    )
+                    and all(
                         candidate.end() <= start or candidate.start() >= end
                         for start, end in matched_spans
                     )

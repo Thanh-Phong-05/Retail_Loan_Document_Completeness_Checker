@@ -1,0 +1,10 @@
+﻿file,page,expected,predicted,correct,confidence,matchedKeywords,ocrUsed,fileError
+1.pdf,1,NATIONAL_ID,NATIONAL_ID,True,0.929,citizen identity card | căn cước | place of residence | nơi thường trú | có giá trị đến | ngày sinh | giới tính | quốc tịch | quê quán,True,
+1.pdf,2,NATIONAL_ID,NATIONAL_ID,True,0.9,đặc điểm nhận dạng | căn cước | CCCD,True,
+2.pdf,1,LABOR_CONTRACT,LABOR_CONTRACT,True,0.667,người sử dụng lao động | hợp đồng lao động | người lao động | địa điểm làm việc | thời giờ làm việc | loại hợp đồng | mức lương | chức danh,False,
+2.pdf,2,LABOR_CONTRACT,LABOR_CONTRACT,True,0.833,người sử dụng lao động | hợp đồng lao động | người lao động | bảo hiểm xã hội,False,
+3.pdf,1,BANK_STATEMENT,BANK_STATEMENT,True,0.84,số dư cuối kỳ | số dư đầu kỳ | sao kê | ghi có | ghi nợ | tài khoản thanh toán | số tài khoản | ngân hàng | giao dịch | số dư | lương,False,
+3.pdf,2,BANK_STATEMENT,BANK_STATEMENT,True,0.84,số dư cuối kỳ | số dư đầu kỳ | sao kê | ghi có | ghi nợ | tài khoản thanh toán | số tài khoản | ngân hàng | giao dịch | số dư | lương,False,
+3.pdf,3,BANK_STATEMENT,BANK_STATEMENT,True,0.84,số dư cuối kỳ | số dư đầu kỳ | sao kê | ghi có | ghi nợ | tài khoản thanh toán | số tài khoản | ngân hàng | giao dịch | số dư | lương,False,
+4.pdf,1,LOAN_APPLICATION,LOAN_APPLICATION,True,0.611,đề nghị cấp tín dụng | giấy đề nghị vay | đơn đăng ký vay | phương thức trả nợ | số tiền đề nghị,False,
+4.pdf,2,LOAN_APPLICATION,LOAN_APPLICATION,True,0.557,giấy đề nghị vay | đơn đăng ký vay | cam kết,False,
