@@ -1,7 +1,7 @@
 {
-  "_note": "Store Vietnamese keywords in readable accented form. The classifier normalizes both configured keywords and OCR text, including unaccented text and common 0/O, 1/I, 5/S OCR errors. strong=3, weak=1; ambiguous evidence stays UNKNOWN.",
-  "min_score": 3,
-  "min_margin": 2,
+  "_note": "Store Vietnamese keywords in readable accented form. The classifier normalizes both configured keywords and OCR text, including unaccented text and common 0/O, 1/I, 5/S OCR errors. strong=3, weak=1; require score >= 4 and margin >= 3 so one keyword alone or mixed evidence stays UNKNOWN.",
+  "min_score": 4,
+  "min_margin": 3,
   "classes": {
     "NATIONAL_ID": {
       "strong": [

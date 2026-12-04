@@ -50,19 +50,40 @@ def classify_text(text: str, cfg: dict) -> dict:
     norm = normalize(text)
     scores, matched = {}, {}
     for cls, kw in cfg["classes"].items():
-        hits, score = [], 0
+        candidates = []
         seen_keywords = set()
         for words, weight in ((kw["strong"], STRONG_W), (kw["weak"], WEAK_W)):
             for w in words:
                 normalized_keyword = normalize(w)
-                if (
-                    normalized_keyword
-                    and normalized_keyword not in seen_keywords
-                    and re.search(rf"\b{re.escape(normalized_keyword)}\b", norm)
-                ):
-                    hits.append(w)
-                    score += weight
+                if not normalized_keyword or normalized_keyword in seen_keywords:
+                    continue
                 seen_keywords.add(normalized_keyword)
+                matches = list(
+                    re.finditer(rf"\b{re.escape(normalized_keyword)}\b", norm)
+                )
+                if matches:
+                    candidates.append(
+                        (weight, len(normalized_keyword), w, matches)
+                    )
+
+        candidates.sort(key=lambda item: (-item[0], -item[1]))
+        hits, score, matched_spans = [], 0, []
+        for weight, _, keyword, matches in candidates:
+            match = next(
+                (
+                    candidate
+                    for candidate in matches
+                    if all(
+                        candidate.end() <= start or candidate.start() >= end
+                        for start, end in matched_spans
+                    )
+                ),
+                None,
+            )
+            if match:
+                hits.append(keyword)
+                score += weight
+                matched_spans.append((match.start(), match.end()))
         scores[cls], matched[cls] = score, hits
     ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
     (best, top), (_, second) = ranked[0], ranked[1]

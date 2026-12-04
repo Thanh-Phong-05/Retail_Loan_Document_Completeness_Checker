@@ -29,6 +29,25 @@ def test_normalize_preserves_numeric_tokens():
     assert normalize("CCCD 079099001234") == "cccd 079099001234"
 
 
+@pytest.mark.parametrize(
+    "text",
+    ["Căn cước", "Sao kê", "Hợp đồng lao động", "Đơn đề nghị vay vốn"],
+)
+def test_single_strong_keyword_is_not_enough_evidence(text):
+    assert classify_text(text, CFG)["documentClass"] == "UNKNOWN"
+
+
+def test_competing_document_evidence_stays_unknown():
+    result = classify_text(
+        "CCCD ngày sinh số tài khoản ngày giao dịch",
+        CFG,
+    )
+
+    assert result["scores"]["NATIONAL_ID"] == 4
+    assert result["scores"]["BANK_STATEMENT"] == 2
+    assert result["documentClass"] == "UNKNOWN"
+
+
 def test_unrelated_page_is_unknown():
     assert classify_text("Thực đơn nhà hàng phở bò", CFG)["documentClass"] == "UNKNOWN"
 

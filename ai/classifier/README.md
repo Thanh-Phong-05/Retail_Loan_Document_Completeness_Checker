@@ -47,7 +47,8 @@ FastAPI doc lap van co the kiem tra tai `/docs`.
   Classifier chuan hoa ca tu khoa va OCR nen van khop duoc van ban co dau/khong dau.
 - Cac nham lan OCR `0/O`, `1/I`, `5/S` chi duoc sua trong token co ca chu va so;
   token chi co chu so (vi du so CCCD/tai khoan) duoc giu nguyen.
-- Tu khoa `strong` co trong so 3, `weak` co trong so 1. `min_score` va
-  `min_margin` giu cac van ban chi co dau hieu chung o trang thai `UNKNOWN`.
+- Tu khoa `strong` co trong so 3, `weak` co trong so 1. `min_score=4` va
+  `min_margin=3` yeu cau co them dau hieu xac nhan; mot tu khoa don le hoac
+  bang chung lan lon giua cac loai tai lieu se giu trang thai `UNKNOWN`.
 - Bo vi du co dau, khong dau, OCR nham ky tu va van ban giao dich de tranh nham
   duoc kiem tra bang `python -m pytest -q tests`.
