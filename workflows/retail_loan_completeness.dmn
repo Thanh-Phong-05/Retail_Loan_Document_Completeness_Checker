@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/" xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/" xmlns:modeler="http://camunda.org/schema/modeler/1.0" id="Definitions_RetailLoan" name="DRD" namespace="http://camunda.org/schema/1.0/dmn" exporter="Camunda Modeler" exporterVersion="5.28.0" modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.6.0">
-  <decision id="retail_loan_completeness" name="Đánh giá tính đầy đủ hồ sơ vay">
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/" xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/" xmlns:modeler="http://camunda.org/schema/modeler/1.0" id="Definitions_RetailLoan" name="DRD" namespace="http://camunda.org/schema/1.0/dmn" exporter="Camunda Modeler" exporterVersion="5.52.0" modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.6.0">
+  <decision id="loan_completeness_decision" name="Đánh giá tính đầy đủ hồ sơ vay">
     <decisionTable id="DecisionTable_1" hitPolicy="FIRST">
       <input id="Input_1" label="CCCD / CMND (nationalIdStatus)">
         <inputExpression id="InputExpression_1" typeRef="string">
@@ -23,8 +23,6 @@
         </inputExpression>
       </input>
       <output id="Output_1" label="Trạng thái hồ sơ (overallStatus)" name="overallStatus" typeRef="string" />
-      
-      <!-- Luật 1: Thiếu giấy tờ hoặc thiếu trang bắt buộc -> INCOMPLETE -->
       <rule id="DecisionRule_1">
         <description>Thiếu bất kỳ nhóm chứng từ nào hoặc CCCD thiếu mặt sau / Sao kê khuyết kỳ hạn</description>
         <inputEntry id="UnaryTests_1a">
@@ -94,8 +92,6 @@
           <text>"INCOMPLETE"</text>
         </outputEntry>
       </rule>
-
-      <!-- Luật 2: Đủ 4 nhóm nhưng có ảnh mờ hoặc thiếu chữ ký/mộc -> REVIEW_NEEDED -->
       <rule id="DecisionRule_5">
         <description>Có ít nhất 1 chứng từ bị mờ (BLURRY) hoặc thiếu chữ ký/dấu mộc (MISSING_SIGNATURE)</description>
         <inputEntry id="UnaryTests_5a">
@@ -165,8 +161,6 @@
           <text>"REVIEW_NEEDED"</text>
         </outputEntry>
       </rule>
-
-      <!-- Luật 3: Cả 4 loại giấy tờ đều VALID -> READY_FOR_CREDIT_REVIEW -->
       <rule id="DecisionRule_9">
         <description>Toàn bộ 4 nhóm giấy tờ đạt chuẩn VALID</description>
         <inputEntry id="UnaryTests_9a">
