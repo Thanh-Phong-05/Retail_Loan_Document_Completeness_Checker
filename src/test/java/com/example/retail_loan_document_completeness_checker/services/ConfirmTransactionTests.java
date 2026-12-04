@@ -2,6 +2,7 @@ package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.dto.ConfirmDossierRequest;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
+import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
@@ -36,7 +37,6 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.Mockito.doThrow;
-import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 
 @SpringBootTest(properties = {
         "debug=false",
@@ -151,7 +151,7 @@ class ConfirmTransactionTests {
             executor.shutdownNow();
         }
         assertThat(applications.findById("APP-UPLOAD-RACE").orElseThrow().getCompletenessStatus())
-                .isEqualTo(CompletenessStatus.REVIEW_NEEDED);
+                .isEqualTo(CompletenessStatus.INCOMPLETE);
         assertThat(audits.countByApplicationApplicationIdAndAction("APP-UPLOAD-RACE", "DOSSIER_CONFIRMED"))
                 .isZero();
     }

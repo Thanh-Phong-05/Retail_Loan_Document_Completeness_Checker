@@ -26,7 +26,7 @@
       
       <!-- Luật 1: Thiếu giấy tờ hoặc thiếu trang bắt buộc -> INCOMPLETE -->
       <rule id="DecisionRule_1">
-        <description>Thiếu bất kỳ nhóm chứng từ nào hoặc CCCD thiếu mặt sau / Sao kê khuyết kỳ hạn</description>
+        <description>CCCD thiếu hồ sơ hoặc thiếu mặt sau</description>
         <inputEntry id="UnaryTests_1a">
           <text>"MISSING", "MISSING_BACK_SIDE"</text>
         </inputEntry>
@@ -44,6 +44,7 @@
         </outputEntry>
       </rule>
       <rule id="DecisionRule_2">
+        <description>Hợp đồng lao động thiếu hồ sơ</description>
         <inputEntry id="UnaryTests_2a">
           <text></text>
         </inputEntry>
@@ -61,6 +62,7 @@
         </outputEntry>
       </rule>
       <rule id="DecisionRule_3">
+        <description>Sao kê lương thiếu hồ sơ hoặc khuyết kỳ hạn</description>
         <inputEntry id="UnaryTests_3a">
           <text></text>
         </inputEntry>
@@ -78,6 +80,7 @@
         </outputEntry>
       </rule>
       <rule id="DecisionRule_4">
+        <description>Đơn đề nghị vay vốn thiếu hồ sơ</description>
         <inputEntry id="UnaryTests_4a">
           <text></text>
         </inputEntry>
@@ -95,9 +98,9 @@
         </outputEntry>
       </rule>
 
-      <!-- Luật 2: Đủ 4 nhóm nhưng có ảnh mờ hoặc thiếu chữ ký/mộc -> REVIEW_NEEDED -->
+      <!-- Luật 2: Đủ điều kiện thiếu cơ bản nhưng có ảnh mờ hoặc thiếu chữ ký -> REVIEW_NEEDED -->
       <rule id="DecisionRule_5">
-        <description>Có ít nhất 1 chứng từ bị mờ (BLURRY) hoặc thiếu chữ ký/dấu mộc (MISSING_SIGNATURE)</description>
+        <description>CCCD mờ hoặc thiếu chữ ký</description>
         <inputEntry id="UnaryTests_5a">
           <text>"BLURRY", "MISSING_SIGNATURE"</text>
         </inputEntry>
@@ -115,6 +118,7 @@
         </outputEntry>
       </rule>
       <rule id="DecisionRule_6">
+        <description>Hợp đồng lao động mờ hoặc thiếu chữ ký</description>
         <inputEntry id="UnaryTests_6a">
           <text></text>
         </inputEntry>
@@ -132,6 +136,7 @@
         </outputEntry>
       </rule>
       <rule id="DecisionRule_7">
+        <description>Sao kê lương mờ hoặc thiếu chữ ký</description>
         <inputEntry id="UnaryTests_7a">
           <text></text>
         </inputEntry>
@@ -149,6 +154,7 @@
         </outputEntry>
       </rule>
       <rule id="DecisionRule_8">
+        <description>Đơn đề nghị vay vốn mờ hoặc thiếu chữ ký</description>
         <inputEntry id="UnaryTests_8a">
           <text></text>
         </inputEntry>
@@ -183,6 +189,26 @@
         </inputEntry>
         <outputEntry id="LiteralExpression_9">
           <text>"READY_FOR_CREDIT_REVIEW"</text>
+        </outputEntry>
+      </rule>
+
+      <!-- Luật 4 (Fallback): Còn trạng thái PENDING / UNKNOWN hoặc trường hợp còn lại -> REVIEW_NEEDED -->
+      <rule id="DecisionRule_10">
+        <description>Nhánh dự phòng khi còn trạng thái PENDING, UNKNOWN hoặc chưa đủ điều kiện READY</description>
+        <inputEntry id="UnaryTests_10a">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_10b">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_10c">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_10d">
+          <text></text>
+        </inputEntry>
+        <outputEntry id="LiteralExpression_10">
+          <text>"REVIEW_NEEDED"</text>
         </outputEntry>
       </rule>
     </decisionTable>

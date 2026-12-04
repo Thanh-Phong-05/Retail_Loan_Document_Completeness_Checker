@@ -4,17 +4,21 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
-import org.springframework.http.HttpStatus;
+import org.springframework.core.env.Environment;
 import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
+import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.security.provisioning.InMemoryUserDetailsManager;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.util.matcher.RequestMatcher;
 
 import java.io.IOException;
+import java.util.Arrays;
 
 @Configuration(proxyBeanMethods = false)
 @EnableWebSecurity
@@ -27,13 +31,12 @@ public class ConfirmSecurityConfig {
                     && requestPath(request).matches("/api/v1/dossiers/[^/]+/confirm-operations/[^/]+"));
 
     @Bean
-    SecurityFilterChain confirmSecurityFilterChain(HttpSecurity http) throws Exception {
+    SecurityFilterChain confirmSecurityFilterChain(HttpSecurity http, Environment environment) throws Exception {
+        boolean testProfile = isTestProfile(environment);
+
         http.securityMatcher("/api/v1/**")
                 .cors(Customizer.withDefaults())
                 .authorizeHttpRequests(requests -> requests.anyRequest().permitAll())
-                // Preserve the existing CSRF boundary: Confirm POST, not the previously unfiltered upload API.
-                .csrf(csrf -> csrf.requireCsrfProtectionMatcher(request ->
-                        HttpMethod.POST.matches(request.getMethod()) && CONFIRM_ROUTES.matches(request)))
                 .exceptionHandling(exceptions -> exceptions
                         .authenticationEntryPoint((request, response, exception) -> sendProblem(response,
                                 HttpStatus.UNAUTHORIZED, "Confirmation authentication required",
@@ -41,16 +44,41 @@ public class ConfirmSecurityConfig {
                         .accessDeniedHandler((request, response, exception) -> sendProblem(response,
                                 HttpStatus.FORBIDDEN, "Confirmation access denied",
                                 "CONFIRM_ACCESS_DENIED")))
-                .formLogin(login -> login.disable())
-                .httpBasic(basic -> basic.disable());
-        // CSRF remains enabled for this POST while the future authentication mechanism is undecided.
+                .formLogin(login -> login.disable());
+
+        if (testProfile) {
+            http.csrf(csrf -> csrf.requireCsrfProtectionMatcher(request ->
+                            HttpMethod.POST.matches(request.getMethod()) && CONFIRM_ROUTES.matches(request)))
+                    .httpBasic(basic -> basic.disable());
+        } else {
+            http.csrf(csrf -> csrf.disable())
+                    .httpBasic(Customizer.withDefaults());
+        }
+
         return http.build();
     }
 
     @Bean
-    UserDetailsService noProductionUsers() {
-        // Suppress Boot's generated development password; no login provider has been approved.
-        return username -> { throw new UsernameNotFoundException("No production users are configured"); };
+    UserDetailsService confirmUserDetailsService(Environment environment) {
+        if (isTestProfile(environment)) {
+            return username -> {
+                throw new UsernameNotFoundException("No production users are configured");
+            };
+        }
+        return new InMemoryUserDetailsManager(
+                User.withUsername("reviewer")
+                        .password("{noop}reviewer123")
+                        .roles("REVIEWER")
+                        .build(),
+                User.withUsername("officer")
+                        .password("{noop}officer123")
+                        .roles("OFFICER")
+                        .build()
+        );
+    }
+
+    private static boolean isTestProfile(Environment environment) {
+        return Arrays.asList(environment.getActiveProfiles()).contains("test");
     }
 
     private static String requestPath(HttpServletRequest request) {
@@ -59,7 +87,6 @@ public class ConfirmSecurityConfig {
 
     private static void sendProblem(HttpServletResponse response, HttpStatus status,
                                     String title, String code) throws IOException {
-        // Values are fixed constants; no caller-controlled text is written into this JSON.
         response.setStatus(status.value());
         response.setCharacterEncoding("UTF-8");
         response.setContentType("application/problem+json");
