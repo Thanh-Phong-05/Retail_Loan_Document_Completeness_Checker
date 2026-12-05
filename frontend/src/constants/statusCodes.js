@@ -215,3 +215,30 @@ export function getLoanProductTitle(productType) {
 
 export const DISCLAIMER_TEXT =
   "Lưu ý: Kết quả chỉ hỗ trợ rà soát, không thay thế quyết định phê duyệt tín dụng.";
+
+// SUB-305.6: Validate document page anchor
+export function normalizePageAnchor(rawAnchor, rawPageCount) {
+  if (
+    typeof rawAnchor !== "number" &&
+    typeof rawAnchor !== "string"
+  ) {
+    return null;
+  }
+
+  const anchor = Number(rawAnchor);
+  const pageCount = Number(rawPageCount);
+
+  if (!Number.isSafeInteger(anchor) || anchor < 1) {
+    return null;
+  }
+
+  if (
+    Number.isSafeInteger(pageCount) &&
+    pageCount > 0 &&
+    anchor > pageCount
+  ) {
+    return null;
+  }
+
+  return anchor;
+}
