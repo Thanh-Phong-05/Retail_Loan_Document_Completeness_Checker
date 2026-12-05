@@ -1,8 +1,9 @@
 
 import axios from "axios";
 
-export const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:8080";
+export const API_BASE_URL = import.meta.env.DEV
+  ? ""
+  : (import.meta.env.VITE_API_BASE_URL || "http://localhost:8080");
 
 const apiClient = axios.create({
   baseURL: API_BASE_URL,
@@ -66,9 +67,13 @@ export async function uploadDossier({
   return response.data;
 }
 
-// Lấy danh sách hồ sơ từ Backend
-export async function getDossiers() {
-  const response = await apiClient.get("/api/v1/dossiers");
+// Lấy danh sách hồ sơ từ Backend (tùy chọn lọc theo applicantName)
+export async function getDossiers(applicantName) {
+  const params =
+    applicantName && applicantName.trim()
+      ? { applicantName: applicantName.trim() }
+      : undefined;
+  const response = await apiClient.get("/api/v1/dossiers", { params });
   return response.data;
 }
 
@@ -116,19 +121,19 @@ export async function getConfirmOperationStatus(
   return response.data;
 }
 
-// Yêu cầu bổ sung hồ sơ
-// Giữ nguyên chức năng có sẵn của nhóm
+// Yêu cầu bổ sung hồ sơ (khớp DTO RequestSupplementRequest của Backend)
 export async function requestSupplementDossier(
   applicationId,
-  { reviewerName, reason }
+  { reason, requestedBy, missingDocuments }
 ) {
   const response = await apiClient.post(
     `/api/v1/dossiers/${encodeURIComponent(
       applicationId
     )}/request-supplement`,
     {
-      reviewerName,
       reason,
+      requestedBy,
+      missingDocuments: missingDocuments || [],
     }
   );
 
@@ -140,6 +145,25 @@ export function getDocumentFileUrl(applicationId, fileId) {
   return `${API_BASE_URL}/api/v1/dossiers/${encodeURIComponent(
     applicationId
   )}/files/${encodeURIComponent(fileId)}/content`;
+}
+
+// SUB-305.5: Lấy nội dung PDF, PNG, JPG từ Backend
+export async function getDocumentFile(applicationId, fileId, signal) {
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(
+      applicationId
+    )}/files/${encodeURIComponent(fileId)}/content`,
+    {
+      responseType: "blob",
+      signal,
+    }
+  );
+
+  if (!response.data || response.data.size === 0) {
+    throw new Error("Tệp tài liệu không có nội dung.");
+  }
+
+  return response.data;
 }
 
 // Tính SHA-256 của file

@@ -15,7 +15,7 @@
     <bpmn:sequenceFlow id="Flow_19mflbo" sourceRef="Activity_1cuecnk" targetRef="Activity_1isyyu3" />
     <bpmn:businessRuleTask id="Activity_1isyyu3" name="Evaluate DMN">
       <bpmn:extensionElements>
-        <zeebe:calledDecision decisionId="retail_loan_completeness" resultVariable="overallStatus" />
+        <zeebe:calledDecision decisionId="loan_completeness_decision" resultVariable="overallStatus" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_19mflbo</bpmn:incoming>
       <bpmn:outgoing>Flow_03ns8i2</bpmn:outgoing>

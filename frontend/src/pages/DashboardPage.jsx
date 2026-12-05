@@ -24,7 +24,7 @@ function formatDateVi(dateStr) {
 const PAGE_SIZE = 5;
 
 export default function DashboardPage({ queueOnly = false }) {
-  const { dossiers } = useDossiers();
+  const { dossiers, isLoading, useMockApi, refreshFromBackend } = useDossiers();
   const navigate = useNavigate();
 
   const [search, setSearch] = useState("");
@@ -194,9 +194,21 @@ export default function DashboardPage({ queueOnly = false }) {
                 className="w-full text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none bg-transparent"
               />
             </div>
-            <span className="text-[12px] text-[#64748B]">
-              {filtered.length} hồ sơ
-            </span>
+            <div className="flex items-center gap-3 text-[12px] text-[#64748B]">
+              <span>
+                {isLoading ? "Đang tải từ Backend..." : `${filtered.length} hồ sơ`}
+              </span>
+              {!useMockApi && (
+                <button
+                  type="button"
+                  onClick={() => refreshFromBackend().catch(() => {})}
+                  disabled={isLoading}
+                  className="px-2.5 py-1 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#475569] font-medium disabled:opacity-50"
+                >
+                  Làm mới
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Status Tabs */}
