@@ -1,7 +1,38 @@
+import os
 import re
+import fitz  # PyMuPDF
+import pytesseract
+from PIL import Image
+import io
 from typing import List, Dict, Any
 
+pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
+
 MONTH_YEAR_REGEX = re.compile(r"(?:tháng\s*)?(\d{1,2})[\s/\-\.](\d{4})", re.IGNORECASE)
+
+def extract_text(file_path: str) -> str:
+    if not os.path.exists(file_path):
+        return ""
+    text = ""
+    try:
+        if file_path.lower().endswith(".pdf"):
+            doc = fitz.open(file_path)
+            for page in doc:
+                text += page.get_text()
+            if len(text.strip()) < 50:
+                text = ""
+                for page in doc:
+                    pix = page.get_pixmap(dpi=150)
+                    img = Image.open(io.BytesIO(pix.tobytes("png")))
+                    text += pytesseract.image_to_string(img, lang="vie+eng")
+            doc.close()
+        elif file_path.lower().endswith((".png", ".jpg", ".jpeg")):
+            img = Image.open(file_path)
+            text = pytesseract.image_to_string(img, lang="vie+eng")
+    except Exception as e:
+        print(f"Lỗi trích xuất text: {e}")
+        return ""
+    return text.strip()
 
 def extract_months(text: str) -> List[tuple]:
     months = set()
@@ -28,12 +59,9 @@ def find_missing_months(months: List[tuple]) -> List[str]:
                 missing.append(f"{gap_month:02d}/{gap_year}")
     return missing
 
-def check_statement(file_path: str) -> Dict[str, Any]:
-    try:
-        with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
-            text = f.read()
-    except Exception as e:
-        return {"status": "UNKNOWN", "pageAnchor": None, "reason": f"Lỗi đọc file: {str(e)}"}
+def check_statement(text: str) -> Dict[str, Any]:
+    if not text:
+        return {"status": "UNKNOWN", "pageAnchor": None, "reason": "File không có chữ hoặc không đọc được"}
 
     months = extract_months(text)
     if len(months) < 3:

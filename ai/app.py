@@ -4,17 +4,11 @@ from typing import List, Optional
 import os
 import uvicorn
 
-# Xử lý import linh hoạt tùy theo thư mục chạy
-try:
-    from ai.extractor.statement_checker import check_statement
-    from ai.extractor.image_quality_checker import check_image_quality
-except ImportError:
-    from extractor.statement_checker import check_statement
-    from extractor.image_quality_checker import check_image_quality
+from ai.extractor.statement_checker import extract_text, check_statement
+from ai.extractor.image_quality_checker import check_image_quality
 
 app = FastAPI(title="Retail Loan AI Analyzer API")
 
-# ==== 1. ĐỊNH NGHĨA SCHEMA THEO API CONTRACT ====
 class FileData(BaseModel):
     fileId: str
     fileName: str
@@ -37,7 +31,6 @@ class AnalyzeResponse(BaseModel):
     dossierVersion: int
     results: List[AnalyzeResultItem]
 
-# ==== 2. ENDPOINT XỬ LÝ CHÍNH ====
 @app.post("/api/ai/analyze", response_model=AnalyzeResponse)
 async def analyze_dossier(request: AnalyzeRequest):
     if not request.files:
@@ -54,10 +47,12 @@ async def analyze_dossier(request: AnalyzeRequest):
             ))
             continue
 
-        file_name_lower = file.fileName.lower()
-        
-        if "sao_ke" in file_name_lower or "statement" in file_name_lower:
-            period_result = check_statement(file.storagePath)
+        # Bóc chữ từ file
+        raw_text = extract_text(file.storagePath)
+        text_lower = raw_text.lower()
+
+        if "sao kê" in text_lower or "sao ke" in text_lower or "statement" in text_lower:
+            period_result = check_statement(raw_text)
             results.append(AnalyzeResultItem(
                 documentClass="BANK_STATEMENT",
                 fileStatus=period_result["status"],
@@ -65,8 +60,7 @@ async def analyze_dossier(request: AnalyzeRequest):
                 missingPeriod=period_result.get("missingPeriod"),
                 reason=period_result.get("reason")
             ))
-
-        elif "cccd" in file_name_lower or "id_card" in file_name_lower or "img" in file_name_lower:
+        elif "căn cước" in text_lower or "cccd" in text_lower or "id card" in text_lower:
             quality_result = check_image_quality(file.storagePath)
             results.append(AnalyzeResultItem(
                 documentClass="NATIONAL_ID",
@@ -74,20 +68,19 @@ async def analyze_dossier(request: AnalyzeRequest):
                 pageAnchor=quality_result.get("pageAnchor"),
                 reason=quality_result.get("reason")
             ))
-
-        elif "hop_dong" in file_name_lower or "contract" in file_name_lower:
+        elif "hợp đồng" in text_lower or "hop dong" in text_lower or "contract" in text_lower:
             results.append(AnalyzeResultItem(
                 documentClass="LABOR_CONTRACT",
                 fileStatus="VALID",
                 pageAnchor="page_1",
                 reason="Hợp đồng hợp lệ (Tạm thời)"
             ))
-
         else:
+            debug_text = raw_text[:50].replace("\n", " ") if raw_text else "Không đọc được chữ nào"
             results.append(AnalyzeResultItem(
                 documentClass="UNKNOWN",
                 fileStatus="UNKNOWN",
-                reason="Không nhận diện được loại tài liệu"
+                reason=f"Không nhận diện được. Text đọc được: {debug_text}..."
             ))
 
     return AnalyzeResponse(
