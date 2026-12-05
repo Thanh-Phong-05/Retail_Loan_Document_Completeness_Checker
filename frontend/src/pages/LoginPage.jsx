@@ -30,6 +30,7 @@ export default function LoginPage() {
 
   const [activeTab, setActiveTab] = useState("CUSTOMER");
   const [identifier, setIdentifier] = useState(DEMO_USERS.CUSTOMER.identifier);
+  const [customerName, setCustomerName] = useState(DEMO_USERS.CUSTOMER.fullName);
   const [password, setPassword] = useState("Unit123!");
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
@@ -40,6 +41,7 @@ export default function LoginPage() {
     setError("");
     if (role === "CUSTOMER") {
       setIdentifier(DEMO_USERS.CUSTOMER.identifier);
+      setCustomerName(DEMO_USERS.CUSTOMER.fullName);
     } else {
       setIdentifier(DEMO_USERS.OFFICER.identifier);
     }
@@ -52,7 +54,11 @@ export default function LoginPage() {
       return;
     }
     if (activeTab === "CUSTOMER") {
-      loginAsCustomer(identifier);
+      if (!customerName.trim()) {
+        setError("Vui lòng nhập Họ và tên khách hàng.");
+        return;
+      }
+      loginAsCustomer(identifier, customerName);
       navigate("/customer/select-package");
     } else {
       loginAsOfficer(identifier);
@@ -208,6 +214,26 @@ export default function LoginPage() {
                 bộ (<span className="font-medium">@meridianbank.vn</span>).
               </p>
             </div>
+
+            {activeTab === "CUSTOMER" && (
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="login-customer-name"
+                  className="text-[13px] font-medium text-[#0F172A]"
+                >
+                  Họ và tên khách hàng (dùng lọc hồ sơ){" "}
+                  <span className="text-[#0284C7]">*</span>
+                </label>
+                <input
+                  id="login-customer-name"
+                  type="text"
+                  value={customerName}
+                  onChange={(e) => setCustomerName(e.target.value)}
+                  placeholder="Nguyễn Văn A"
+                  className="h-[46px] rounded-[8px] border border-[#CBD5E1] bg-white px-3.5 text-[14px] text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/15"
+                />
+              </div>
+            )}
 
             <div className="flex flex-col gap-1.5">
               <label

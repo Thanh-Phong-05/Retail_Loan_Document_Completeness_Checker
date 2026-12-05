@@ -100,32 +100,64 @@ function inferDocTypeFromFileName(fileName = "") {
   return "UNKNOWN";
 }
 
+function computeSummaryNote(docs = [], completenessStatus) {
+  const issueDoc = docs.find(
+    (doc) => doc.status && doc.status !== "VALID" && doc.status !== "PENDING"
+  );
+  if (issueDoc) {
+    if (issueDoc.missingPeriod) {
+      return `Thiếu sao kê kỳ ${issueDoc.missingPeriod}${
+        issueDoc.pageAnchor ? ` (Trang ${issueDoc.pageAnchor})` : ""
+      }`;
+    }
+    if (issueDoc.reason) return issueDoc.reason;
+    return `Cảnh báo ${issueDoc.status}${
+      issueDoc.pageAnchor ? ` (Trang ${issueDoc.pageAnchor})` : ""
+    }`;
+  }
+  const pendingDoc = docs.find((doc) => doc.status === "PENDING");
+  if (pendingDoc) {
+    return "Đang chờ AI/OCR phân tích";
+  }
+  if (completenessStatus === "READY_FOR_CREDIT_REVIEW") {
+    return `Đủ ${docs.length}/${docs.length} chứng từ hợp lệ`;
+  }
+  return docs.length > 0 ? `${docs.length} tệp chứng từ` : "Chưa có tài liệu";
+}
+
 function normalizeBackendDossier(d) {
+  const docs = (d.documents || []).map((doc) => ({
+    ...doc,
+    docType: normalizeDocType(doc.docType),
+    status: normalizeDocStatus(doc.status),
+  }));
   return {
     ...d,
     loanAmount: d.loanAmount || "100.000.000 VNĐ",
     branch: d.branch || "TP. Hồ Chí Minh",
     evaluatedAt: d.evaluatedAt || d.versionCreatedAt,
-    documents: (d.documents || []).map((doc) => ({
-      ...doc,
-      docType: normalizeDocType(doc.docType),
-      status: normalizeDocStatus(doc.status),
-    })),
+    summaryNote:
+      d.summaryNote || computeSummaryNote(docs, d.completenessStatus),
+    documents: docs,
     auditLogs: d.auditLogs || [],
   };
 }
 
 export function DossierProvider({ children }) {
   const [useMockApi, setUseMockApi] = useState(
-    () => (import.meta.env.VITE_USE_MOCK_API ?? "true") !== "false"
+    () => import.meta.env.VITE_USE_MOCK_API === "true"
   );
 
-  const [dossiers, setDossiers] = useState(() => loadStoredDossiers());
+  const [dossiers, setDossiers] = useState(() =>
+    import.meta.env.VITE_USE_MOCK_API === "true" ? loadStoredDossiers() : []
+  );
+  const [isLoading, setIsLoading] = useState(false);
   const [draftLoan, setDraftLoan] = useState(() => loadStoredDraft());
   const [fileUrlsByFileId, setFileUrlsByFileId] = useState({});
   const [syncError, setSyncError] = useState(null);
 
   useEffect(() => {
+    if (!useMockApi) return;
     try {
       localStorage.setItem(
         DOSSIERS_STORAGE_KEY,
@@ -134,7 +166,7 @@ export function DossierProvider({ children }) {
     } catch {
       // Ignore
     }
-  }, [dossiers]);
+  }, [dossiers, useMockApi]);
 
   useEffect(() => {
     try {
@@ -147,11 +179,12 @@ export function DossierProvider({ children }) {
     }
   }, [draftLoan]);
 
-  const refreshFromBackend = async () => {
+  const refreshFromBackend = async (applicantName) => {
     if (useMockApi) return dossiers;
 
+    setIsLoading(true);
     try {
-      const list = await dossierApi.getDossiers();
+      const list = await dossierApi.getDossiers(applicantName);
 
       const normalized = Array.isArray(list)
         ? list.map(normalizeBackendDossier)
@@ -163,19 +196,24 @@ export function DossierProvider({ children }) {
       return normalized;
     } catch (err) {
       setSyncError(
-        err?.response?.data?.message ||
-          "Không kết nối được API Backend (kiểm tra Spring Boot & CORS)."
+        err?.response?.data?.detail ||
+          err?.response?.data?.message ||
+          "Không kết nối được API Backend tại http://localhost:8080 (vui lòng kiểm tra Spring Boot & CORS)."
       );
 
       throw err;
+    } finally {
+      setIsLoading(false);
     }
   };
 
   useEffect(() => {
     if (!useMockApi) {
+      setDossiers([]);
       refreshFromBackend().catch(() => {});
     } else {
       setSyncError(null);
+      setDossiers(loadStoredDossiers());
     }
   }, [useMockApi]);
 
@@ -485,29 +523,25 @@ export function DossierProvider({ children }) {
 
   const requestSupplement = async (
     applicationId,
-    { reviewerName, reason }
+    { reviewerName, reason, missingDocuments }
   ) => {
     if (!useMockApi) {
-      const updated =
-        await dossierApi.requestSupplementDossier(
-          applicationId,
-          {
-            reviewerName,
-            reason,
-          }
-        );
-
-      const normalized = normalizeBackendDossier(updated);
-
-      setDossiers((prev) =>
-        prev.map((d) =>
-          d.applicationId === applicationId
-            ? normalized
-            : d
-        )
+      const suppResp = await dossierApi.requestSupplementDossier(
+        applicationId,
+        {
+          reason,
+          requestedBy: reviewerName,
+          missingDocuments,
+        }
       );
 
-      return normalized;
+      // Re-fetch full dossier detail so documents/version stay intact
+      try {
+        const refreshed = await fetchDossierDetail(applicationId);
+        return { ...refreshed, supplementResponse: suppResp };
+      } catch {
+        return suppResp;
+      }
     }
 
     const nowIso = new Date().toISOString();
@@ -558,6 +592,7 @@ export function DossierProvider({ children }) {
     <DossierContext.Provider
       value={{
         dossiers,
+        isLoading,
         useMockApi,
         setUseMockApi,
         syncError,

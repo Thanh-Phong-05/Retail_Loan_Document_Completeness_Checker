@@ -48,9 +48,22 @@ export function AuthProvider({ children }) {
     }
   };
 
-  const loginAsCustomer = (identifier = DEMO_USERS.CUSTOMER.identifier) => {
+  const computeInitials = (name, fallback = "KH") => {
+    const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+    if (parts.length === 0) return fallback;
+    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+    return (parts[parts.length - 2][0] + parts[parts.length - 1][0]).toUpperCase();
+  };
+
+  const loginAsCustomer = (
+    identifier = DEMO_USERS.CUSTOMER.identifier,
+    fullName = DEMO_USERS.CUSTOMER.fullName
+  ) => {
+    const cleanName = fullName?.trim() || DEMO_USERS.CUSTOMER.fullName;
     const next = {
       ...DEMO_USERS.CUSTOMER,
+      fullName: cleanName,
+      initials: computeInitials(cleanName, "KH"),
       identifier: identifier?.trim() || DEMO_USERS.CUSTOMER.identifier,
     };
     persistUser(next);

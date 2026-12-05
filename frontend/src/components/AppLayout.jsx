@@ -26,18 +26,26 @@ function padCount(num) {
 
 export default function AppLayout({ children }) {
   const { user, switchRole, logout } = useAuth();
-  const { dossiers, useMockApi, setUseMockApi, syncError, resetDemoData } =
-    useDossiers();
+  const {
+    dossiers,
+    useMockApi,
+    setUseMockApi,
+    syncError,
+    refreshFromBackend,
+    resetDemoData,
+  } = useDossiers();
   const navigate = useNavigate();
   const [menuOpen, setMenuOpen] = useState(false);
 
   const isCustomer = user?.role === "CUSTOMER";
 
-  const customerDossiers = dossiers.filter(
-    (d) =>
-      d.applicantName?.toLowerCase() === user?.fullName?.toLowerCase() ||
-      d.applicantName === "Nguyễn Văn A"
-  );
+  const customerDossiers = dossiers.filter((d) => {
+    const targetName = (user?.fullName || "").trim().toLowerCase();
+    return (
+      Boolean(targetName) &&
+      d.applicantName?.trim().toLowerCase() === targetName
+    );
+  });
   const queueCount = dossiers.filter(
     (d) => d.completenessStatus !== "READY_FOR_CREDIT_REVIEW"
   ).length;
@@ -306,15 +314,24 @@ export default function AppLayout({ children }) {
 
         {syncError && !useMockApi && (
           <div className="px-6 lg:px-10 mt-4">
-            <div className="w-full max-w-[1600px] mx-auto rounded-[8px] border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 flex items-center justify-between gap-3 text-[12px] text-[#DC2626]">
+            <div className="w-full max-w-[1600px] mx-auto rounded-[8px] border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12px] text-[#DC2626]">
               <span>{syncError}</span>
-              <button
-                type="button"
-                onClick={() => setUseMockApi(true)}
-                className="font-semibold underline shrink-0"
-              >
-                Chuyển về Mock JSON
-              </button>
+              <div className="flex items-center gap-4 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => refreshFromBackend().catch(() => {})}
+                  className="font-semibold underline"
+                >
+                  Thử kết nối lại
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setUseMockApi(true)}
+                  className="font-medium underline text-[#475569]"
+                >
+                  Dùng tạm Mock JSON
+                </button>
+              </div>
             </div>
           </div>
         )}

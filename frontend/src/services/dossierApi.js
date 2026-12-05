@@ -43,9 +43,13 @@ export async function uploadDossier({
   return response.data;
 }
 
-// Lấy danh sách hồ sơ từ Backend
-export async function getDossiers() {
-  const response = await apiClient.get("/api/v1/dossiers");
+// Lấy danh sách hồ sơ từ Backend (tùy chọn lọc theo applicantName)
+export async function getDossiers(applicantName) {
+  const params =
+    applicantName && applicantName.trim()
+      ? { applicantName: applicantName.trim() }
+      : undefined;
+  const response = await apiClient.get("/api/v1/dossiers", { params });
   return response.data;
 }
 
@@ -93,19 +97,19 @@ export async function getConfirmOperationStatus(
   return response.data;
 }
 
-// Yêu cầu bổ sung hồ sơ
-// Giữ nguyên chức năng có sẵn của nhóm
+// Yêu cầu bổ sung hồ sơ (khớp DTO RequestSupplementRequest của Backend)
 export async function requestSupplementDossier(
   applicationId,
-  { reviewerName, reason }
+  { reason, requestedBy, missingDocuments }
 ) {
   const response = await apiClient.post(
     `/api/v1/dossiers/${encodeURIComponent(
       applicationId
     )}/request-supplement`,
     {
-      reviewerName,
       reason,
+      requestedBy,
+      missingDocuments: missingDocuments || [],
     }
   );
 
