@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 
@@ -149,42 +150,35 @@ public class OcrResultPersistenceService {
             }
 
             // Parse file-level status
-            DocStatus fileStatus = DocStatus.PENDING;
+            if (fileResult.fileStatus() == null
+                    || fileResult.fileStatus().isBlank()) {
+                throw new IllegalArgumentException(
+                        "OCR fileStatus must not be blank"
+                );
+            }
 
-            if (fileResult.status() != null
-                    && !fileResult.status().isBlank()) {
-                try {
-                    fileStatus = DocStatus.valueOf(fileResult.status());
-                } catch (IllegalArgumentException ex) {
-                    throw new IllegalArgumentException(
-                            "Unsupported OCR status: "
-                                    + fileResult.status(),
-                            ex
-                    );
-                }
+            DocStatus fileStatus;
+            try {
+                fileStatus = DocStatus.valueOf(fileResult.fileStatus());
+            } catch (IllegalArgumentException ex) {
+                throw new IllegalArgumentException(
+                        "Unsupported OCR fileStatus: "
+                                + fileResult.fileStatus(),
+                        ex
+                );
             }
 
             // Determine document type from page classifications
-            Map<String, String> documentClasses = pages.stream()
+            Set<DocType> documentTypes = pages.stream()
                     .map(OcrPageResult::documentClass)
                     .filter(value -> value != null && !value.isBlank())
-                    .distinct()
-                    .collect(Collectors.toMap(
-                            value -> value,
-                            value -> value
-                    ));
+                    .map(DocType::fromValue)
+                    .filter(type -> type != DocType.UNKNOWN)
+                    .collect(Collectors.toSet());
 
-            DocType docType = DocType.UNKNOWN;
-
-            if (documentClasses.size() == 1) {
-                try {
-                    docType = DocType.valueOf(
-                            documentClasses.keySet().iterator().next()
-                    );
-                } catch (IllegalArgumentException ignored) {
-                    docType = DocType.UNKNOWN;
-                }
-            }
+            DocType docType = documentTypes.size() == 1
+                    ? documentTypes.iterator().next()
+                    : DocType.UNKNOWN;
 
             preparedResults.put(
                     fileId,
@@ -222,6 +216,15 @@ public class OcrResultPersistenceService {
             document.setDocType(prepared.docType());
             document.setStatus(prepared.status());
             document.setMissingPeriod(fileResult.missingPeriod());
+            int filePageAnchor = fileResult.pageAnchor() != null
+                    && fileResult.pageAnchor() > 0
+                    ? fileResult.pageAnchor()
+                    : fileResult.pages().stream()
+                            .map(OcrPageResult::pageAnchor)
+                            .filter(anchor -> anchor != null && anchor > 0)
+                            .findFirst()
+                            .orElse(1);
+            document.setPageAnchor(filePageAnchor);
 
             // Remove old page results
             document.getCompletenessResults().clear();
@@ -233,6 +236,7 @@ public class OcrResultPersistenceService {
 
                 result.setResultId(UUID.randomUUID().toString());
                 result.setStatus(prepared.status());
+                result.setReason(fileResult.reason());
                 result.setMissingPeriod(fileResult.missingPeriod());
                 result.setPageAnchor(page.pageAnchor());
                 result.setDocumentClass(page.documentClass());

@@ -5,6 +5,7 @@ import com.example.retail_loan_document_completeness_checker.dto.OcrFileResult;
 import com.example.retail_loan_document_completeness_checker.dto.OcrPageResult;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessResult;
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
+import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
@@ -18,6 +19,70 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class OcrResultPersistenceServiceTest {
+
+    @Test
+    void shouldUseRecognizedTypeWhenOtherPagesAreUnknown() {
+        DossierVersionRepository repository = mock(DossierVersionRepository.class);
+        OcrResultPersistenceService service = new OcrResultPersistenceService(repository);
+
+        DossierVersion version = new DossierVersion();
+        DocumentFile document = new DocumentFile();
+        document.setFileId("FILE001");
+        version.addDocument(document);
+
+        when(repository.findByApplicationApplicationIdAndVersionNumber("APP001", 1))
+                .thenReturn(Optional.of(version));
+
+        OcrFileResult fileResult = new OcrFileResult(
+                "FILE001", "application.pdf", "abc123",
+                "MISSING_SIGNATURE", null, 2,
+                "Không tìm thấy chữ ký ở trang cuối.",
+                List.of(
+                        new OcrPageResult(1, "LOAN_APPLICATION", 0.51, List.of("don dang ky vay"), false, false),
+                        new OcrPageResult(2, "UNKNOWN", 0.0, List.of(), false, true)
+                ),
+                null
+        );
+
+        service.saveResults(new OcrAnalyzeResponse("APP001", 1, List.of(fileResult)));
+
+        assertEquals(DocType.LOAN_APPLICATION, document.getDocType());
+        assertEquals(DocStatus.MISSING_SIGNATURE, document.getStatus());
+        assertEquals(2, document.getPageCount());
+        assertEquals(2, document.getPageAnchor());
+        assertEquals(
+                "Không tìm thấy chữ ký ở trang cuối.",
+                document.getCompletenessResults().get(0).getReason()
+        );
+    }
+
+    @Test
+    void shouldKeepTypeUnknownWhenPagesHaveConflictingRecognizedTypes() {
+        DossierVersionRepository repository = mock(DossierVersionRepository.class);
+        OcrResultPersistenceService service = new OcrResultPersistenceService(repository);
+
+        DossierVersion version = new DossierVersion();
+        DocumentFile document = new DocumentFile();
+        document.setFileId("FILE001");
+        version.addDocument(document);
+
+        when(repository.findByApplicationApplicationIdAndVersionNumber("APP001", 1))
+                .thenReturn(Optional.of(version));
+
+        OcrFileResult fileResult = new OcrFileResult(
+                "FILE001", "mixed-pages.pdf", "abc123",
+                "PENDING", null,
+                List.of(
+                        new OcrPageResult(1, "LOAN_APPLICATION", 0.51, List.of(), false, false),
+                        new OcrPageResult(2, "LABOR_CONTRACT", 0.52, List.of(), false, false)
+                ),
+                null
+        );
+
+        service.saveResults(new OcrAnalyzeResponse("APP001", 1, List.of(fileResult)));
+
+        assertEquals(DocType.UNKNOWN, document.getDocType());
+    }
 
     @Test
     void shouldSaveOcrResultsForMultiplePages() {

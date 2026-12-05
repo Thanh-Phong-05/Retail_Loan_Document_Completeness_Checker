@@ -189,7 +189,8 @@ export default function UploadDossierPage() {
       setUploadedResult(created);
     } catch (err) {
       setError(
-        err?.response?.data?.message ||
+        err?.response?.data?.detail ||
+          err?.response?.data?.message ||
           err?.message ||
           "Không thể gửi hồ sơ. Vui lòng kiểm tra lại kết nối Backend."
       );
@@ -227,7 +228,8 @@ export default function UploadDossierPage() {
                 : "Tải Hồ Sơ Vay"}
             </h1>
             <p className="text-[14px] text-[#64748B]">
-              Thêm thông tin người vay và hồ sơ đính kèm để bắt đầu xác minh.
+              Thêm thông tin người vay và hồ sơ đính kèm. AI phân loại theo
+              nội dung, không cần đặt tên tệp theo loại giấy tờ.
             </p>
           </div>
           <div className="inline-flex items-center gap-2 rounded-full bg-white border border-[#E2E8F0] px-3 py-1.5 text-[12px] font-medium text-[#475569]">

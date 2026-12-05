@@ -40,6 +40,7 @@ Default values are configured in src/main/resources/application.properties and c
 | CORS_ALLOWED_ORIGINS | http://localhost:5173 | Allowed frontend CORS origin |
 | APP_STORAGE_LOCATION | uploads | Local upload storage directory |
 | CAMUNDA_ENABLED | false | Enable or disable Camunda Zeebe integration |
+| CAMUNDA_DEPLOY_WORKFLOW | false | Deploy the packaged loan BPMN and DMN at startup |
 | CAMUNDA_PROCESS_ID | retail-loan-document-completeness | Target BPMN process ID |
 | CAMUNDA_CONFIRM_ELEMENT_ID | Activity_0462f5z | BPMN User Task element ID for confirm |
 | CAMUNDA_GRPC_ADDRESS | http://127.0.0.1:26500 | Zeebe Gateway gRPC address |
@@ -64,15 +65,23 @@ Runs directly with SQL Server on port 8080 with app.camunda.enabled=false:
 
 #### Option B: Integrated Mode with Camunda 8.5
 
-Start Camunda 8.5 services:
+Start the isolated Camunda 8.5 services (do not use the legacy 8.2 root Compose stack):
 
-    docker compose -f docs/testing/confirm-camunda85.compose.yaml up -d
+    docker compose -p confirm85it -f docs/testing/confirm-camunda85.compose.yaml up -d
 
-Run Spring Boot with Camunda enabled:
+In PowerShell, enable Camunda and automatic deployment of the checked-in BPMN/DMN:
 
-    ./mvnw spring-boot:run "-Dspring-boot.run.arguments=--app.camunda.enabled=true"
+    $env:CAMUNDA_ENABLED = "true"
+    $env:CAMUNDA_DEPLOY_WORKFLOW = "true"
+    $env:CAMUNDA_GRPC_ADDRESS = "http://127.0.0.1:27500"
+    $env:CAMUNDA_REST_ADDRESS = "http://127.0.0.1:18088"
+    $env:CAMUNDA_OPERATE_ADDRESS = "http://127.0.0.1:18091"
+    $env:CAMUNDA_TASKLIST_ADDRESS = "http://127.0.0.1:18092"
+    .\mvnw.cmd spring-boot:run
 
-The server runs at http://localhost:8080.
+Start the FastAPI OCR service separately with `python -m ai.classifier.app`. To use the Spring upload path in the Vite frontend, restart Vite with `$env:VITE_USE_MOCK_API = "false"` before `npm run dev`. Without that setting, the frontend stays in Local + AI OCR mode and does not create Camunda processes.
+
+The backend runs at http://localhost:8080. Each Camunda-enabled startup with `CAMUNDA_DEPLOY_WORKFLOW=true` deploys `workflow/retail_loan_process.bpmn` and `workflow/retail_loan_completeness.dmn`.
 
 ## 5. Authentication & API Endpoints
 

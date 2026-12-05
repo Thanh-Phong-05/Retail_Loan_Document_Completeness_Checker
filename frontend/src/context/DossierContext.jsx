@@ -2,6 +2,7 @@
 import { createContext, useContext, useEffect, useState } from "react";
 import { INITIAL_MOCK_DOSSIERS } from "../data/mockDossiers";
 import {
+  DOC_TYPE_META,
   PRODUCT_TYPES,
   REQUIRED_DOC_ORDER,
   normalizeDocStatus,
@@ -45,59 +46,25 @@ function loadStoredDraft() {
   return DEFAULT_DRAFT_LOAN;
 }
 
-function inferDocTypeFromFileName(fileName = "") {
-  const normalized = fileName
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .replace(/đ/g, "d")
-    .replace(/Đ/g, "D")
-    .toLowerCase();
-
-  if (
-    normalized.includes("cccd") ||
-    normalized.includes("cmnd") ||
-    normalized.includes("can cuoc") ||
-    normalized.includes("can_cuoc") ||
-    normalized.includes("id")
-  ) {
-    return "NATIONAL_ID";
+function getAnalysisReason(analysis, status) {
+  if (analysis.error) {
+    return `Không xử lý được tệp: ${analysis.error}`;
   }
 
-  if (
-    normalized.includes("hdld") ||
-    normalized.includes("hop_dong") ||
-    normalized.includes("hop dong") ||
-    normalized.includes("lao_dong") ||
-    normalized.includes("lao dong") ||
-    normalized.includes("contract")
-  ) {
-    return "LABOR_CONTRACT";
+  switch (status) {
+    case "MISSING_BACK_SIDE":
+      return "Thiếu mặt sau CCCD/CMND.";
+    case "PERIOD_GAP":
+      return `Thiếu kỳ sao kê${analysis.missingPeriod ? `: ${analysis.missingPeriod}` : "."}`;
+    case "MISSING_SIGNATURE":
+      return "Không tìm thấy chữ ký hoặc dấu mộc ở trang cuối.";
+    case "BLURRY":
+      return "Ảnh giấy tờ bị mờ hoặc không đọc rõ.";
+    case "UNKNOWN":
+      return "AI chưa nhận diện chắc chắn loại giấy tờ; cần cán bộ rà soát.";
+    default:
+      return "AI đã nhận diện và kiểm tra theo nội dung tệp.";
   }
-
-  if (
-    normalized.includes("sao_ke") ||
-    normalized.includes("sao ke") ||
-    normalized.includes("saoke") ||
-    normalized.includes("luong") ||
-    normalized.includes("bank") ||
-    normalized.includes("statement")
-  ) {
-    return "BANK_STATEMENT";
-  }
-
-  if (
-    normalized.includes("don_vay") ||
-    normalized.includes("don vay") ||
-    normalized.includes("don_dang_ky") ||
-    normalized.includes("don dang ky") ||
-    normalized.includes("don_de_nghi") ||
-    normalized.includes("don de nghi") ||
-    normalized.includes("loan")
-  ) {
-    return "LOAN_APPLICATION";
-  }
-
-  return "UNKNOWN";
 }
 
 function computeSummaryNote(docs = [], completenessStatus) {
@@ -255,6 +222,15 @@ export function DossierProvider({ children }) {
   }) => {
     const cleanId = applicationId.trim();
     const cleanName = applicantName.trim();
+    const existingMock = useMockApi ? getDossier(cleanId) : null;
+    const nextMockVersion = existingMock ? existingMock.version + 1 : 1;
+    const mockAnalysis = useMockApi
+      ? await dossierApi.analyzeUploadedFiles({
+          applicationId: cleanId,
+          dossierVersion: nextMockVersion,
+          files,
+        })
+      : null;
 
     // Create local object URLs for preview
     const localObjectUrls = files.map((file) => ({
@@ -303,17 +279,36 @@ export function DossierProvider({ children }) {
 
     // Mock mode
     const nowIso = new Date().toISOString();
-    const existing = getDossier(cleanId);
-    const nextVersion = existing ? existing.version + 1 : 1;
+    const existing = existingMock;
+    const nextVersion = nextMockVersion;
+    const analysis = mockAnalysis;
+
+    if (!Array.isArray(analysis?.results) || analysis.results.length !== files.length) {
+      throw new Error("AI trả về số kết quả không khớp số tệp đã tải lên.");
+    }
 
     const docs = await Promise.all(
       files.map(async (file, index) => {
+        const analyzedFile = analysis.results[index];
         const fileId =
           `mock-${cleanId}-v${nextVersion}-${index + 1}-${Date.now()}`;
 
-        const sha256 = await dossierApi.computeSha256(file);
-        const docType = inferDocTypeFromFileName(file.name);
-        const isValidType = docType !== "UNKNOWN";
+        const pageClasses = [
+          ...new Set(
+            (analyzedFile.pages || [])
+              .map((page) => page.documentClass)
+              .filter((type) => type && type !== "UNKNOWN")
+          ),
+        ];
+        const docType = pageClasses.length === 1 ? pageClasses[0] : "UNKNOWN";
+        const status = normalizeDocStatus(
+          analyzedFile.fileStatus ?? analyzedFile.status
+        );
+        const pageAnchor =
+          analyzedFile.pageAnchor ||
+          analyzedFile.pages?.find((page) => page.needsReview)?.pageAnchor ||
+          analyzedFile.pages?.[0]?.pageAnchor ||
+          1;
 
         return {
           fileId,
@@ -321,16 +316,13 @@ export function DossierProvider({ children }) {
           fileName: file.name,
           contentType: file.type || "application/pdf",
           fileSize: file.size || 102400,
-          fileHashSha256: sha256,
-          status: isValidType ? "VALID" : "BLURRY",
-          reason: isValidType
-            ? "Đã nhận diện hợp lệ từ tệp tải lên."
-            : "AI chưa nhận diện chắc chắn loại giấy tờ, cần cán bộ rà soát.",
-          missingPeriod: null,
-          pageCount: file.type?.startsWith("image/")
-            ? 1
-            : 2,
-          pageAnchor: 1,
+          fileHashSha256:
+            analyzedFile.sha256 || (await dossierApi.computeSha256(file)),
+          status,
+          reason: analyzedFile.reason || getAnalysisReason(analyzedFile, status),
+          missingPeriod: analyzedFile.missingPeriod || null,
+          pageCount: analyzedFile.pages?.length || 0,
+          pageAnchor,
         };
       })
     );
@@ -356,20 +348,29 @@ export function DossierProvider({ children }) {
       (req) => !presentTypes.has(req)
     );
 
-    const hasBlurryOrUnknown = docs.some(
-      (d) => d.status !== "VALID"
+    const incompleteReasons = docs
+      .filter((doc) => ["MISSING_BACK_SIDE", "PERIOD_GAP"].includes(doc.status))
+      .map((doc) =>
+        doc.status === "MISSING_BACK_SIDE"
+          ? "mặt sau CCCD/CMND"
+          : `kỳ sao kê ${doc.missingPeriod || "còn thiếu"}`
+      );
+    const hasReviewIssues = docs.some((doc) =>
+      ["BLURRY", "MISSING_SIGNATURE", "UNKNOWN"].includes(doc.status)
     );
 
     let completenessStatus = "READY_FOR_CREDIT_REVIEW";
     let summaryNote = "Đủ 4/4 chứng từ";
 
-    if (missingTypes.length > 0) {
+    if (missingTypes.length > 0 || incompleteReasons.length > 0) {
       completenessStatus = "INCOMPLETE";
-      summaryNote =
-        `Thiếu ${missingTypes.length} nhóm giấy tờ bắt buộc`;
-    } else if (hasBlurryOrUnknown) {
+      const missingNames = missingTypes.map(
+        (type) => DOC_TYPE_META[type]?.shortTitle || type
+      );
+      summaryNote = `Thiếu: ${[...missingNames, ...incompleteReasons].join(", ")}`;
+    } else if (hasReviewIssues) {
       completenessStatus = "REVIEW_NEEDED";
-      summaryNote = "Cần cán bộ đối chiếu tài liệu";
+      summaryNote = "Có tài liệu cần cán bộ rà soát";
     }
 
     const newDossier = {

@@ -13,21 +13,31 @@ import re
 import sys
 import unicodedata
 from pathlib import Path
+from typing import Sequence
 
 CONFIG_PATH = Path(__file__).parent / "config" / "keywords.json"
 SUPPORTED = {".pdf", ".jpg", ".jpeg", ".png"}
-MIN_TEXT_CHARS = 30          # it hon so ky tu nay -> coi la trang scan, dung OCR
+MIN_TEXT_CHARS = 120  # OCR short PDF text layers instead of trusting partial extraction
 STRONG_W, WEAK_W = 3, 1
 UNKNOWN = "UNKNOWN"
 
 
 def normalize(text: str) -> str:
-    """Thuong hoa, bo dau tieng Viet, gop khoang trang."""
+    """Normalize Vietnamese text and common OCR character confusions."""
     text = text.replace("đ", "d").replace("Đ", "D")
     text = unicodedata.normalize("NFD", text)
     text = "".join(c for c in text if unicodedata.category(c) != "Mn")
     text = re.sub(r"[^a-z0-9\s]", " ", text.lower())
-    return re.sub(r"\s+", " ", text).strip()
+    tokens = re.sub(r"\s+", " ", text).strip().split()
+    confusables = str.maketrans({"0": "o", "1": "i", "5": "s"})
+    normalized_tokens = []
+    for token in tokens:
+        has_letters = any(char.isalpha() for char in token)
+        has_digits = any(char.isdigit() for char in token)
+        if has_letters and has_digits:
+            token = token.translate(confusables)
+        normalized_tokens.append(token)
+    return " ".join(normalized_tokens)
 
 
 def load_config(path=CONFIG_PATH) -> dict:
@@ -35,17 +45,63 @@ def load_config(path=CONFIG_PATH) -> dict:
         return json.load(f)
 
 
+def _is_referenced_attachment(
+    text: str, keyword: str, match: re.Match[str]
+) -> bool:
+    if keyword != "sao ke":
+        return False
+
+    marker = "dinh kem"
+    marker_start = text.rfind(marker, 0, match.start())
+    if marker_start < 0:
+        return False
+
+    words_after_marker = text[marker_start + len(marker):match.start()].split()
+    return len(words_after_marker) <= 12
+
+
 def classify_text(text: str, cfg: dict) -> dict:
     """Tra ve nhan, do tin cay, tu khoa khop. Khong du bang chung -> UNKNOWN."""
     norm = normalize(text)
     scores, matched = {}, {}
     for cls, kw in cfg["classes"].items():
-        hits, score = [], 0
+        candidates = []
+        seen_keywords = set()
         for words, weight in ((kw["strong"], STRONG_W), (kw["weak"], WEAK_W)):
             for w in words:
-                if re.search(rf"\b{re.escape(w)}\b", norm):
-                    hits.append(w)
-                    score += weight
+                normalized_keyword = normalize(w)
+                if not normalized_keyword or normalized_keyword in seen_keywords:
+                    continue
+                seen_keywords.add(normalized_keyword)
+                matches = list(
+                    re.finditer(rf"\b{re.escape(normalized_keyword)}\b", norm)
+                )
+                if matches:
+                    candidates.append(
+                        (weight, len(normalized_keyword), w, matches)
+                    )
+
+        candidates.sort(key=lambda item: (-item[0], -item[1]))
+        hits, score, matched_spans = [], 0, []
+        for weight, _, keyword, matches in candidates:
+            match = next(
+                (
+                    candidate
+                    for candidate in matches
+                    if not _is_referenced_attachment(
+                        norm, normalize(keyword), candidate
+                    )
+                    and all(
+                        candidate.end() <= start or candidate.start() >= end
+                        for start, end in matched_spans
+                    )
+                ),
+                None,
+            )
+            if match:
+                hits.append(keyword)
+                score += weight
+                matched_spans.append((match.start(), match.end()))
         scores[cls], matched[cls] = score, hits
     ranked = sorted(scores.items(), key=lambda x: x[1], reverse=True)
     (best, top), (_, second) = ranked[0], ranked[1]
@@ -143,26 +199,45 @@ def main():
         print(out)
 
 
+def process_documents(files: Sequence[object]) -> list[dict]:
+    """Classify every page in each backend file and retain text for checkers."""
+    cfg = load_config()
+    results = []
+
+    for file in files:
+        pages = []
+        sha256 = None
+        error = None
+        path = Path(file.filePath)
+
+        try:
+            sha256 = sha256_of(path)
+            for page_no, text, used_ocr in read_pages(path):
+                classification = classify_text(text, cfg)
+                pages.append({
+                    "pageAnchor": page_no,
+                    "documentClass": classification["documentClass"],
+                    "confidence": classification["confidence"],
+                    "matchedKeywords": classification["matchedKeywords"],
+                    "ocrUsed": used_ocr,
+                    "needsReview": classification["documentClass"] == UNKNOWN,
+                    "text": text,
+                })
+            if not pages:
+                error = "ValueError: No pages were extracted from the file."
+        except Exception as exc:  # Keep a failed file visible to the caller.
+            error = f"{type(exc).__name__}: {exc}"
+
+        results.append({
+            "fileId": file.fileId,
+            "fileName": file.fileName,
+            "sha256": sha256,
+            "pages": pages,
+            "error": error,
+        })
+
+    return results
+
+
 if __name__ == "__main__":
     sys.exit(main())
-def process_documents(files):
-    pages_data = []
-    for file in files:
-        filename = file.fileName.lower()
-        
-        # Giả lập file Sao kê thiếu tháng 10
-        if "sao_ke" in filename or "statement" in filename:
-            pages_data.extend([
-                {"pageAnchor": "page_st_1", "documentClass": "BANK_STATEMENT", "text": "Sao kê tháng 08/2023"},
-                {"pageAnchor": "page_st_2", "documentClass": "BANK_STATEMENT", "text": "Sao kê tháng 09/2023"},
-                {"pageAnchor": "page_st_3", "documentClass": "BANK_STATEMENT", "text": "Sao kê tháng 11/2023"},
-            ])
-            
-        # Giả lập file Hợp đồng thiếu chữ ký ở trang cuối
-        elif "hop_dong" in filename or "contract" in filename:
-            pages_data.extend([
-                {"pageAnchor": "page_ct_1", "documentClass": "LABOR_CONTRACT", "text": "Điều 1: Nội dung..."},
-                {"pageAnchor": "page_ct_2", "documentClass": "LABOR_CONTRACT", "text": "Trang cuối cùng. (Không có chữ ký)"},
-            ])
-            
-    return pages_data

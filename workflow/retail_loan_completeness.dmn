@@ -23,8 +23,8 @@
         </inputExpression>
       </input>
       <output id="Output_1" label="Trạng thái hồ sơ (overallStatus)" name="overallStatus" typeRef="string" />
-      
-      <!-- Luật 1: Thiếu giấy tờ hoặc thiếu trang bắt buộc -> INCOMPLETE -->
+
+      <!-- Luật 1: Thiếu giấy tờ hoặc thiếu trang/kỳ bắt buộc -> INCOMPLETE -->
       <rule id="DecisionRule_1">
         <description>CCCD thiếu hồ sơ hoặc thiếu mặt sau</description>
         <inputEntry id="UnaryTests_1a">

@@ -153,6 +153,15 @@ export const DOC_STATUS_META = {
     textClass: "text-[#475569]",
     dotClass: "bg-[#64748B]",
   },
+  UNKNOWN: {
+    code: "UNKNOWN",
+    label: "Chưa nhận diện",
+    severity: "warning",
+    bgClass: "bg-[#FFFBEB]",
+    borderClass: "border-[#FDE68A]",
+    textClass: "text-[#B45309]",
+    dotClass: "bg-[#B45309]",
+  },
 };
 
 export const COMPLETENESS_STATUS_META = {

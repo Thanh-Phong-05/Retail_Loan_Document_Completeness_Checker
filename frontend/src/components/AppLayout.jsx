@@ -271,7 +271,7 @@ export default function AppLayout({ children }) {
                         }`}
                       />
                       <span>
-                        {useMockApi ? "Chế độ Mock JSON" : "Kết nối API thật"}
+                        {useMockApi ? "Local + AI OCR" : "Kết nối API thật"}
                       </span>
                     </span>
                     <span className="text-[10px] font-medium text-[#64748B]">
@@ -316,22 +316,13 @@ export default function AppLayout({ children }) {
           <div className="px-6 lg:px-10 mt-4">
             <div className="w-full max-w-[1600px] mx-auto rounded-[8px] border border-[#FECACA] bg-[#FEF2F2] px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12px] text-[#DC2626]">
               <span>{syncError}</span>
-              <div className="flex items-center gap-4 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => refreshFromBackend().catch(() => {})}
-                  className="font-semibold underline"
-                >
-                  Thử kết nối lại
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setUseMockApi(true)}
-                  className="font-medium underline text-[#475569]"
-                >
-                  Dùng tạm Mock JSON
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => setUseMockApi(true)}
+                className="font-semibold underline shrink-0"
+              >
+                Chuyển về Local + AI OCR
+              </button>
             </div>
           </div>
         )}

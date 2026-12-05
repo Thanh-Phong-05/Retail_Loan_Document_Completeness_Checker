@@ -1,6 +1,10 @@
 file,page,label
-bo1_ho_so_day_du.pdf,1,NATIONAL_ID
-bo1_ho_so_day_du.pdf,2,LABOR_CONTRACT
-bo1_ho_so_day_du.pdf,3,BANK_STATEMENT
-bo1_ho_so_day_du.pdf,4,BANK_STATEMENT
-bo1_ho_so_day_du.pdf,5,LOAN_APPLICATION
+1.pdf,1,NATIONAL_ID
+1.pdf,2,NATIONAL_ID
+2.pdf,1,LABOR_CONTRACT
+2.pdf,2,LABOR_CONTRACT
+3.pdf,1,BANK_STATEMENT
+3.pdf,2,BANK_STATEMENT
+3.pdf,3,BANK_STATEMENT
+4.pdf,1,LOAN_APPLICATION
+4.pdf,2,LOAN_APPLICATION

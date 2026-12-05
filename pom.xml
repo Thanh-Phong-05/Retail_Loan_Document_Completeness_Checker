@@ -82,6 +82,19 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <resource>
+                <directory>workflow</directory>
+                <targetPath>workflow</targetPath>
+                <includes>
+                    <include>*.bpmn</include>
+                    <include>*.dmn</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>
