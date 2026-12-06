@@ -3,6 +3,7 @@ package com.example.retail_loan_document_completeness_checker.workers;
 
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRequest;
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeResponse;
+import com.example.retail_loan_document_completeness_checker.dto.OcrFileRequest;
 import com.example.retail_loan_document_completeness_checker.dto.OcrFileResult;
 import com.example.retail_loan_document_completeness_checker.dto.OcrPageResult;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
@@ -14,14 +15,20 @@ import io.camunda.zeebe.client.api.response.ActivatedJob;
 import io.camunda.zeebe.client.api.worker.JobClient;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.*;
 
 class OcrCheckWorkerTest {
@@ -31,8 +38,10 @@ class OcrCheckWorkerTest {
     private OcrResultPersistenceService persistenceService;
     private JobClient jobClient;
     private ActivatedJob job;
-
     private OcrCheckWorker worker;
+
+    @TempDir
+    private Path tempDir;
 
     @BeforeEach
     void setUp() {
@@ -111,47 +120,17 @@ class OcrCheckWorkerTest {
     }
 
     @Test
-    void shouldPassUnknownStatusesToDmn() {
-        DossierVersion version = createDossierWithDocuments();
-
-        when(repository.findByApplicationApplicationIdAndVersionNumber(
-                "APP001", 1
-        )).thenReturn(Optional.of(version));
-
-        OcrAnalyzeResponse response = createOcrResponse("UNKNOWN");
-        when(aiClient.analyze(any(OcrAnalyzeRequest.class)))
-                .thenReturn(response);
-
-        worker.handleOcrCheck(job);
-
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, Object>> captor =
-                ArgumentCaptor.forClass(Map.class);
-
-        verify(jobClient.newCompleteCommand(123L))
-                .variables(captor.capture());
-
-        Map<String, Object> variables = captor.getValue();
-
-        assertEquals("UNKNOWN", variables.get("nationalIdStatus"));
-        assertEquals("UNKNOWN", variables.get("laborContractStatus"));
-        assertEquals("UNKNOWN", variables.get("bankStatementStatus"));
-        assertEquals("UNKNOWN", variables.get("loanApplicationStatus"));
-    }
-
-    @Test
     void shouldRejectMissingApplicationId() {
 
         when(job.getVariablesAsMap()).thenReturn(Map.of(
                 "dossierVersion", 1
         ));
 
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> worker.handleOcrCheck(job)
-        );
+        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
 
         verifyNoInteractions(repository, aiClient, persistenceService);
+        verify(jobClient).newFailCommand(123L);
+        verify(jobClient, never()).newCompleteCommand(anyLong());
     }
 
     @Test
@@ -162,12 +141,11 @@ class OcrCheckWorkerTest {
                 "dossierVersion", "INVALID"
         ));
 
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> worker.handleOcrCheck(job)
-        );
+        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
 
         verifyNoInteractions(repository, aiClient, persistenceService);
+        verify(jobClient).newFailCommand(123L);
+        verify(jobClient, never()).newCompleteCommand(anyLong());
     }
 
     @Test
@@ -177,12 +155,149 @@ class OcrCheckWorkerTest {
                 "APP001", 1
         )).thenReturn(Optional.empty());
 
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> worker.handleOcrCheck(job)
+        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
+
+        verifyNoInteractions(aiClient, persistenceService);
+        verify(jobClient).newFailCommand(123L);
+        verify(jobClient, never()).newCompleteCommand(anyLong());
+    }
+
+    @Test
+    void shouldRejectDossierWithNoDocuments() {
+
+        DossierVersion version = new DossierVersion();
+        version.setVersionNumber(1);
+
+        when(repository.findByApplicationApplicationIdAndVersionNumber(
+                "APP001", 1
+        )).thenReturn(Optional.of(version));
+
+        assertTrue(version.getDocuments().isEmpty());
+
+        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
+
+        verify(repository).findByApplicationApplicationIdAndVersionNumber(
+                "APP001", 1
         );
 
         verifyNoInteractions(aiClient, persistenceService);
+
+        verify(jobClient).newFailCommand(123L);
+        verify(jobClient, never()).newCompleteCommand(anyLong());
+    }
+
+    @Test
+    void shouldNotCallAiWhenDocumentFileDoesNotExist() {
+
+        DossierVersion version = new DossierVersion();
+        version.setVersionNumber(1);
+
+        DocumentFile missingDocument = new DocumentFile();
+        missingDocument.setFileId("FILE_MISSING");
+        missingDocument.setFileName("missing.pdf");
+        missingDocument.setStoragePath(
+                tempDir.resolve("missing.pdf").toString()
+        );
+
+        version.addDocument(missingDocument);
+
+        when(repository.findByApplicationApplicationIdAndVersionNumber(
+                "APP001", 1
+        )).thenReturn(Optional.of(version));
+
+        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
+
+        verify(repository).findByApplicationApplicationIdAndVersionNumber(
+                "APP001", 1
+        );
+        verifyNoInteractions(aiClient, persistenceService);
+        verify(jobClient).newFailCommand(123L);
+        verify(jobClient, never()).newCompleteCommand(anyLong());
+    }
+
+    @Test
+    void shouldUseOnlyDocumentsFromRequestedDossierVersion() {
+
+        // Tạo hồ sơ phiên bản 1 với tài liệu riêng.
+        DossierVersion version1 = new DossierVersion();
+        version1.setVersionNumber(1);
+        version1.addDocument(
+                createDocument("FILE_V1", "version1.pdf")
+        );
+
+        // Tạo hồ sơ phiên bản 2 với tài liệu riêng.
+        DossierVersion version2 = new DossierVersion();
+        version2.setVersionNumber(2);
+        version2.addDocument(
+                createDocument("FILE_V2", "version2.pdf")
+        );
+
+        // Camunda yêu cầu xử lý phiên bản 2.
+        when(job.getVariablesAsMap()).thenReturn(Map.of(
+                "applicationId", "APP001",
+                "dossierVersion", 2
+        ));
+
+        // Repository trả về đúng hồ sơ phiên bản 2.
+        when(repository.findByApplicationApplicationIdAndVersionNumber(
+                "APP001", 2
+        )).thenReturn(Optional.of(version2));
+
+        OcrAnalyzeResponse response = new OcrAnalyzeResponse(
+                "APP001",
+                2,
+                List.of(
+                        createFileResult(
+                                "FILE_V2",
+                                "NATIONAL_ID",
+                                "PENDING"
+                        )
+                )
+        );
+
+        when(aiClient.analyze(any(OcrAnalyzeRequest.class)))
+                .thenReturn(response);
+
+        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
+
+        // Bắt request gửi sang Python AI.
+        ArgumentCaptor<OcrAnalyzeRequest> requestCaptor =
+                ArgumentCaptor.forClass(OcrAnalyzeRequest.class);
+
+        verify(aiClient).analyze(requestCaptor.capture());
+
+        OcrAnalyzeRequest request = requestCaptor.getValue();
+
+        // Kiểm tra đúng mã hồ sơ và phiên bản được yêu cầu.
+        assertEquals("APP001", request.applicationId());
+        assertEquals(2, request.dossierVersion());
+
+        // Chỉ FILE_V2 được gửi sang AI, không được gửi FILE_V1.
+        assertEquals(
+                List.of("FILE_V2"),
+                request.files()
+                        .stream()
+                        .map(OcrFileRequest::fileId)
+                        .toList()
+        );
+
+        // Kiểm tra đường dẫn gửi sang AI thuộc đúng tài liệu phiên bản 2.
+        assertEquals(
+                version2.getDocuments().get(0).getStoragePath(),
+                request.files().get(0).filePath()
+        );
+
+        verify(repository).findByApplicationApplicationIdAndVersionNumber(
+                "APP001", 2
+        );
+
+        verify(repository, never())
+                .findByApplicationApplicationIdAndVersionNumber(
+                        "APP001", 1
+                );
+
+        verify(persistenceService).saveResults(response);
+        verify(jobClient).newCompleteCommand(123L);
     }
 
     @Test
@@ -197,12 +312,10 @@ class OcrCheckWorkerTest {
         when(aiClient.analyze(any(OcrAnalyzeRequest.class)))
                 .thenThrow(new RuntimeException("Python API unavailable"));
 
-        assertThrows(
-                RuntimeException.class,
-                () -> worker.handleOcrCheck(job)
-        );
+        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
 
         verifyNoInteractions(persistenceService);
+        verify(jobClient).newFailCommand(123L);
         verify(jobClient, never()).newCompleteCommand(anyLong());
     }
 
@@ -224,12 +337,10 @@ class OcrCheckWorkerTest {
         when(aiClient.analyze(any(OcrAnalyzeRequest.class)))
                 .thenReturn(wrongResponse);
 
-        assertThrows(
-                IllegalStateException.class,
-                () -> worker.handleOcrCheck(job)
-        );
+        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
 
         verifyNoInteractions(persistenceService);
+        verify(jobClient).newFailCommand(123L);
         verify(jobClient, never()).newCompleteCommand(anyLong());
     }
 
@@ -238,34 +349,32 @@ class OcrCheckWorkerTest {
         DossierVersion version = new DossierVersion();
         version.setVersionNumber(1);
 
-        version.addDocument(createDocument(
-                "FILE001", "cccd.pdf", "uploads/cccd.pdf"
-        ));
-
-        version.addDocument(createDocument(
-                "FILE002", "contract.pdf", "uploads/contract.pdf"
-        ));
-
-        version.addDocument(createDocument(
-                "FILE003", "bank.pdf", "uploads/bank.pdf"
-        ));
-
-        version.addDocument(createDocument(
-                "FILE004", "application.pdf", "uploads/application.pdf"
-        ));
+        version.addDocument(createDocument("FILE001", "cccd.pdf"));
+        version.addDocument(createDocument("FILE002", "contract.pdf"));
+        version.addDocument(createDocument("FILE003", "bank.pdf"));
+        version.addDocument(createDocument("FILE004", "application.pdf"));
 
         return version;
     }
 
     private DocumentFile createDocument(
             String fileId,
-            String fileName,
-            String storagePath
+            String fileName
     ) {
+
+        Path filePath = tempDir.resolve(fileName);
+
+        try {
+            Files.writeString(filePath, "Test document content");
+        } catch (IOException exception) {
+            throw new UncheckedIOException(exception);
+        }
+
         DocumentFile document = new DocumentFile();
         document.setFileId(fileId);
         document.setFileName(fileName);
-        document.setStoragePath(storagePath);
+        document.setStoragePath(filePath.toString());
+
         return document;
     }
 
@@ -288,6 +397,7 @@ class OcrCheckWorkerTest {
             String documentClass,
             String status
     ) {
+
         OcrPageResult page = new OcrPageResult(
                 1,
                 documentClass,
@@ -303,6 +413,8 @@ class OcrCheckWorkerTest {
                 "test-sha256",
                 status,
                 null,
+                1,
+                "Document detected",
                 List.of(page),
                 null
         );

@@ -1,3 +1,4 @@
+
 package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRequest;
@@ -5,7 +6,9 @@ import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRespo
 import com.example.retail_loan_document_completeness_checker.dto.OcrFileRequest;
 import org.junit.jupiter.api.Test;
 
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -16,14 +19,37 @@ class OcrAiClientIntegrationTest {
 
         OcrAiClient client = new OcrAiClient("http://localhost:8000");
 
+        Path sampleDirectory = Path.of(
+                "ai", "classifier", "sample"
+        ).toAbsolutePath().normalize();
+
+        List<OcrFileRequest> files = List.of(
+                new OcrFileRequest(
+                        "FILE001",
+                        "1.pdf",
+                        sampleDirectory.resolve("1.pdf").toString()
+                ),
+                new OcrFileRequest(
+                        "FILE002",
+                        "2.pdf",
+                        sampleDirectory.resolve("2.pdf").toString()
+                ),
+                new OcrFileRequest(
+                        "FILE003",
+                        "3.pdf",
+                        sampleDirectory.resolve("3.pdf").toString()
+                ),
+                new OcrFileRequest(
+                        "FILE004",
+                        "4.pdf",
+                        sampleDirectory.resolve("4.pdf").toString()
+                )
+        );
+
         OcrAnalyzeRequest request = new OcrAnalyzeRequest(
                 "APP001",
                 1,
-                List.of(new OcrFileRequest(
-                        "FILE001",
-                        "bo1_ho_so_day_du.pdf",
-                        "F:\\Retail_Loan_Document_Completeness_Checker\\ai\\classifier\\sample\\bo1_ho_so_day_du.pdf"
-                ))
+                files
         );
 
         OcrAnalyzeResponse response = client.analyze(request);
@@ -32,13 +58,31 @@ class OcrAiClientIntegrationTest {
         assertEquals("APP001", response.applicationId());
         assertEquals(1, response.dossierVersion());
         assertNotNull(response.results());
-        assertEquals(1, response.results().size());
+        assertEquals(4, response.results().size());
 
-        assertNull(response.results().get(0).error());
-        assertEquals(5, response.results().get(0).pages().size());
-        assertEquals(
-                "NATIONAL_ID",
-                response.results().get(0).pages().get(0).documentClass()
+        Map<String, String> expectedClasses = Map.of(
+                "1.pdf", "NATIONAL_ID",
+                "2.pdf", "LABOR_CONTRACT",
+                "3.pdf", "BANK_STATEMENT",
+                "4.pdf", "LOAN_APPLICATION"
         );
+
+        for (var result : response.results()) {
+            assertNull(
+                    result.error(),
+                    "AI returned an error for " + result.fileName()
+            );
+
+            assertFalse(
+                    result.pages().isEmpty(),
+                    "No pages returned for " + result.fileName()
+            );
+
+            assertEquals(
+                    expectedClasses.get(result.fileName()),
+                    result.pages().get(0).documentClass(),
+                    "Unexpected document class for " + result.fileName()
+            );
+        }
     }
 }

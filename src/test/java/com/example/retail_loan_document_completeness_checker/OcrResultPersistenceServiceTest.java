@@ -1,3 +1,4 @@
+
 package com.example.retail_loan_document_completeness_checker;
 
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeResponse;
@@ -87,7 +88,6 @@ class OcrResultPersistenceServiceTest {
     @Test
     void shouldSaveOcrResultsForMultiplePages() {
 
-        // Arrange
         DossierVersionRepository repository =
                 mock(DossierVersionRepository.class);
 
@@ -130,6 +130,8 @@ class OcrResultPersistenceServiceTest {
                 "abc123",
                 "PENDING",
                 null,
+                1,
+                "Document detected",
                 List.of(page1, page2),
                 null
         );
@@ -160,6 +162,7 @@ class OcrResultPersistenceServiceTest {
         assertTrue(savedPage1.getOcrUsed());
         assertFalse(savedPage1.getNeedsReview());
         assertEquals(DocStatus.PENDING, savedPage1.getStatus());
+        assertEquals("Document detected", savedPage1.getReason());
 
         assertEquals(2, savedPage2.getPageAnchor());
         assertEquals("NATIONAL_ID", savedPage2.getDocumentClass());
@@ -168,6 +171,7 @@ class OcrResultPersistenceServiceTest {
         assertTrue(savedPage2.getOcrUsed());
         assertFalse(savedPage2.getNeedsReview());
         assertEquals(DocStatus.PENDING, savedPage2.getStatus());
+        assertEquals("Document detected", savedPage2.getReason());
 
         assertNotNull(savedPage1.getResultId());
         assertNotNull(savedPage1.getCreatedAt());
@@ -179,6 +183,7 @@ class OcrResultPersistenceServiceTest {
 
         assertEquals(DocStatus.PENDING, document.getStatus());
         assertNull(document.getMissingPeriod());
+        assertEquals(1, document.getPageAnchor());
 
         assertEquals(DocStatus.PENDING, savedPage1.getStatus());
         assertNull(savedPage1.getMissingPeriod());
@@ -189,8 +194,11 @@ class OcrResultPersistenceServiceTest {
 
     @Test
     void shouldRejectMissingFileResult() {
-        DossierVersionRepository repository = mock(DossierVersionRepository.class);
-        OcrResultPersistenceService service = new OcrResultPersistenceService(repository);
+        DossierVersionRepository repository =
+                mock(DossierVersionRepository.class);
+
+        OcrResultPersistenceService service =
+                new OcrResultPersistenceService(repository);
 
         DossierVersion version = new DossierVersion();
         version.setVersionNumber(1);
@@ -214,7 +222,8 @@ class OcrResultPersistenceServiceTest {
 
         OcrFileResult fileResult = new OcrFileResult(
                 "FILE001", "cccd.pdf", "abc123",
-                "PENDING", null, List.of(page), null
+                "PENDING", null, 1, "Document detected",
+                List.of(page), null
         );
 
         OcrAnalyzeResponse response = new OcrAnalyzeResponse(
@@ -232,8 +241,11 @@ class OcrResultPersistenceServiceTest {
 
     @Test
     void shouldRejectDuplicateFileResults() {
-        DossierVersionRepository repository = mock(DossierVersionRepository.class);
-        OcrResultPersistenceService service = new OcrResultPersistenceService(repository);
+        DossierVersionRepository repository =
+                mock(DossierVersionRepository.class);
+
+        OcrResultPersistenceService service =
+                new OcrResultPersistenceService(repository);
 
         DossierVersion version = new DossierVersion();
         version.setVersionNumber(1);
@@ -252,7 +264,8 @@ class OcrResultPersistenceServiceTest {
 
         OcrFileResult fileResult = new OcrFileResult(
                 "FILE001", "cccd.pdf", "abc123",
-                "PENDING", null, List.of(page), null
+                "PENDING", null, 1, "Document detected",
+                List.of(page), null
         );
 
         OcrAnalyzeResponse response = new OcrAnalyzeResponse(
@@ -269,8 +282,11 @@ class OcrResultPersistenceServiceTest {
 
     @Test
     void shouldRejectFileNotBelongingToDossier() {
-        DossierVersionRepository repository = mock(DossierVersionRepository.class);
-        OcrResultPersistenceService service = new OcrResultPersistenceService(repository);
+        DossierVersionRepository repository =
+                mock(DossierVersionRepository.class);
+
+        OcrResultPersistenceService service =
+                new OcrResultPersistenceService(repository);
 
         DossierVersion version = new DossierVersion();
         version.setVersionNumber(1);
@@ -289,7 +305,8 @@ class OcrResultPersistenceServiceTest {
 
         OcrFileResult unknownFile = new OcrFileResult(
                 "FILE999", "unknown.pdf", "abc123",
-                "PENDING", null, List.of(page), null
+                "PENDING", null, 1, "Document detected",
+                List.of(page), null
         );
 
         OcrAnalyzeResponse response = new OcrAnalyzeResponse(
@@ -306,8 +323,11 @@ class OcrResultPersistenceServiceTest {
 
     @Test
     void shouldRejectUnsupportedStatus() {
-        DossierVersionRepository repository = mock(DossierVersionRepository.class);
-        OcrResultPersistenceService service = new OcrResultPersistenceService(repository);
+        DossierVersionRepository repository =
+                mock(DossierVersionRepository.class);
+
+        OcrResultPersistenceService service =
+                new OcrResultPersistenceService(repository);
 
         DossierVersion version = new DossierVersion();
         version.setVersionNumber(1);
@@ -326,7 +346,8 @@ class OcrResultPersistenceServiceTest {
 
         OcrFileResult fileResult = new OcrFileResult(
                 "FILE001", "cccd.pdf", "abc123",
-                "INVALID_STATUS", null, List.of(page), null
+                "INVALID_STATUS", null, 1, "Document detected",
+                List.of(page), null
         );
 
         OcrAnalyzeResponse response = new OcrAnalyzeResponse(
@@ -343,8 +364,11 @@ class OcrResultPersistenceServiceTest {
 
     @Test
     void shouldRejectOcrErrorWithoutUpdatingDocument() {
-        DossierVersionRepository repository = mock(DossierVersionRepository.class);
-        OcrResultPersistenceService service = new OcrResultPersistenceService(repository);
+        DossierVersionRepository repository =
+                mock(DossierVersionRepository.class);
+
+        OcrResultPersistenceService service =
+                new OcrResultPersistenceService(repository);
 
         DossierVersion version = new DossierVersion();
         version.setVersionNumber(1);
@@ -358,8 +382,14 @@ class OcrResultPersistenceServiceTest {
         )).thenReturn(Optional.of(version));
 
         OcrFileResult fileResult = new OcrFileResult(
-                "FILE001", "cccd.pdf", null,
-                "PENDING", null, List.of(),
+                "FILE001",
+                "cccd.pdf",
+                null,
+                "PENDING",
+                null,
+                null,
+                "File not found",
+                List.of(),
                 "File not found"
         );
 
@@ -374,5 +404,4 @@ class OcrResultPersistenceServiceTest {
 
         assertEquals(0, document.getPageCount());
     }
-
 }
