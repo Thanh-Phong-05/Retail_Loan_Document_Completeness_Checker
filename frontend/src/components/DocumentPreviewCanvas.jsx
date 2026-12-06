@@ -10,7 +10,11 @@ import {
   Minus,
   Plus,
 } from "lucide-react";
-import { normalizeDocStatus, normalizeDocType } from "../constants/statusCodes";
+import {
+   normalizeDocStatus,
+   normalizeDocType,
+   normalizePageAnchor,
+} from "../constants/statusCodes";
 import { getDocumentFile } from "../services/dossierApi";
 
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -27,6 +31,7 @@ export default function DocumentPreviewCanvas({
   localFileUrl,
   useMockApi,
   highlightPulse,
+  onPageCountKnown,
 }) {
   const [zoom, setZoom] = useState(100);
   const [fileUrl, setFileUrl] = useState(null);
@@ -117,8 +122,25 @@ export default function DocumentPreviewCanvas({
 
   const docType = normalizeDocType(document.docType);
   const docStatus = normalizeDocStatus(document.status);
+  // SUB-305.6: Only highlight a valid error page
+  const isDocumentError =
+    docStatus !== "VALID" && docStatus !== "PENDING";
+
+  const isPageCountKnown =
+    mockOnly || isImage || (isPdf && numPages !== null);
+
+  const errorPageAnchor = normalizePageAnchor(
+    document.pageAnchor,
+    isPageCountKnown ? totalPages : document.pageCount
+  );
+
   const isErrorAtThisPage =
-    docStatus !== "VALID" && page === (document.pageAnchor || 1);
+     isDocumentError &&
+     isPageCountKnown &&
+     !loading &&
+     !error &&
+     errorPageAnchor !== null &&
+     page === errorPageAnchor;
 
   const handleDownload = () => {
     if (resolvedFileUrl) {
@@ -227,6 +249,22 @@ export default function DocumentPreviewCanvas({
 
       {/* Document Canvas */}
       <div className="bg-[#CBD5E1]/45 flex-1 p-5 overflow-auto flex flex-col items-center gap-4 min-h-[600px]">
+      {/* SUB-305.6: Missing or invalid error page */}
+        {isDocumentError &&
+          errorPageAnchor === null && (
+            <div
+              role="status"
+              className="w-full max-w-[760px] rounded-[8px] border border-[#FDE68A] bg-[#FFFBEB] px-3.5 py-2.5 flex items-center gap-2.5 text-[12px] text-[#B45309]"
+              >
+                <AlertTriangle className="size-4 shrink-0" />
+
+                <span>
+                  <strong>Không xác định được trang lỗi.</strong>
+                  {" "}
+                  Vui lòng kiểm tra tài liệu thủ công.
+                </span>
+              </div>
+            )}
         {isErrorAtThisPage && (
           <div
             className={`w-full max-w-[760px] rounded-[8px] border border-[#FECACA] bg-[#FEF2F2] px-3.5 py-2.5 flex items-center gap-2.5 text-[12px] text-[#DC2626] transition-all ${
@@ -265,7 +303,10 @@ export default function DocumentPreviewCanvas({
               <Document
                 file={resolvedFileUrl}
                 loading="Đang đọc tài liệu PDF..."
-                onLoadSuccess={({ numPages }) => setNumPages(numPages)}
+                onLoadSuccess={({ numPages }) =>{
+                  setNumPages(numPages);
+                  onPageCountKnown?.(numPages);
+                }}
                 onLoadError={() => setError("Tệp PDF bị lỗi hoặc không thể đọc.")}
                 onPassword={() => setError("Tệp PDF được bảo vệ bằng mật khẩu.")}
               >

@@ -25,6 +25,7 @@ import {
   REQUIRED_DOC_ORDER,
   normalizeDocStatus,
   normalizeDocType,
+  normalizePageAnchor,
 } from "../constants/statusCodes";
 import { useAuth } from "../context/AuthContext";
 import { useDossiers } from "../context/DossierContext";
@@ -40,6 +41,22 @@ function formatDateTimeVi(isoStr) {
     hour: "2-digit",
     minute: "2-digit",
   }).format(dt);
+}
+// SUB-305.6: Display reason returned by Backend
+function getDocumentReason(doc, status) {
+  if (
+    typeof doc.reason === "string" &&
+    doc.reason.trim()
+  ) {
+    return doc.reason.trim();
+  }
+  if (status === "VALID") {
+    return "Tài liệu đã được đánh giá hợp lệ.";
+  }
+  if (status === "PENDING") {
+    return "Đang chờ kết quả kiểm tra tài liệu.";
+  }
+  return "Chưa có thông tin chi tiết về lỗi.";
 }
 
 export default function ReviewWorkspacePage() {
@@ -60,6 +77,7 @@ export default function ReviewWorkspacePage() {
 
   const [selectedFileId, setSelectedFileId] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
+  const [actualPageCounts, setActualPageCounts] = useState({});
   const [highlightPulse, setHighlightPulse] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [supplementOpen, setSupplementOpen] = useState(false);
@@ -73,12 +91,27 @@ export default function ReviewWorkspacePage() {
 
   const checklistItems = useMemo(() => {
     if (!dossier) return [];
+
     const docs = dossier.documents || [];
+    const getPageCount = (doc) => {
+      const key = JSON.stringify([
+        dossier.applicationId,
+        dossier.version,
+        doc.fileId,
+        doc.fileHashSha256,
+      ]);
+      return actualPageCounts[key] ?? doc.pageCount;
+    };
     const byType = new Map();
     const extras = [];
 
+    const hasUnclassifiedDocuments = docs.some(
+      (doc) => normalizeDocType(doc.docType) === "UNKNOWN"
+    );
+
     docs.forEach((doc) => {
       const normalizedType = normalizeDocType(doc.docType);
+
       if (
         REQUIRED_DOC_ORDER.includes(normalizedType) &&
         !byType.has(normalizedType)
@@ -92,60 +125,81 @@ export default function ReviewWorkspacePage() {
     const ordered = REQUIRED_DOC_ORDER.map((typeCode) => {
       const doc = byType.get(typeCode);
       const meta = DOC_TYPE_META[typeCode];
-      if (!doc) {
-        return {
-          key: typeCode,
-          title: meta.title,
-          docType: typeCode,
-          status: "MISSING_DOCUMENT",
-          reason: `Khách hàng chưa tải lên tệp ${meta.shortTitle}.`,
-          pageAnchor: 1,
-          document: null,
-        };
-      }
-      const status = normalizeDocStatus(doc.status);
+
+    if (!doc) {
       return {
-        key: doc.fileId,
+        key: typeCode,
         title: meta.title,
         docType: typeCode,
-        status,
-        reason:
-          doc.reason ||
-          (status === "VALID"
-            ? meta.validReason
-            : `Phát hiện cảnh báo ${status}.`),
-        pageAnchor: doc.pageAnchor || 1,
-        document: doc,
+        status: hasUnclassifiedDocuments
+          ? "PENDING"
+          : "MISSING_DOCUMENT",
+        reason: hasUnclassifiedDocuments
+          ? `Chưa xác định được tài liệu ${meta.shortTitle}.`
+          : `Khách hàng chưa tải lên tệp ${meta.shortTitle}.`,
+        pageAnchor: null,
+        document: null,
       };
-    });
+    }
 
-    extras.forEach((doc, idx) => {
-      const status = normalizeDocStatus(doc.status);
-      ordered.push({
-        key: doc.fileId || `extra-${idx}`,
-        title: `Tài liệu bổ sung: ${doc.fileName}`,
-        docType: normalizeDocType(doc.docType),
-        status,
-        reason: doc.reason || "Tài liệu đính kèm thêm.",
-        pageAnchor: doc.pageAnchor || 1,
-        document: doc,
-      });
+    const status = normalizeDocStatus(doc.status);
+
+    return {
+      key: doc.fileId,
+      title: meta.title,
+      docType: typeCode,
+      status,
+      reason: getDocumentReason(doc, status),
+      pageAnchor: normalizePageAnchor(
+        doc.pageAnchor,
+        getPageCount(doc)
+      ),
+      document: doc,
+    };
+  });
+  extras.forEach((doc, idx) => {
+    const status = normalizeDocStatus(doc.status);
+    const docType = normalizeDocType(doc.docType);
+
+    ordered.push({
+      key: doc.fileId || `extra-${idx}`,
+      title:
+        docType === "UNKNOWN"
+          ? `Chưa phân loại: ${doc.fileName}`
+          : `Tài liệu bổ sung: ${doc.fileName}`,
+      docType,
+      status,
+      reason: getDocumentReason(doc, status),
+      pageAnchor: normalizePageAnchor(
+        doc.pageAnchor,
+        doc.pageCount
+      ),
+      document: doc,
     });
+  });
 
     return ordered;
-  }, [dossier]);
+  }, [dossier,actualPageCounts]);
 
   // Select default document (prefer first error doc if any, else first doc)
   useEffect(() => {
     if (!checklistItems.length) return;
     const errorItem = checklistItems.find(
-      (i) => i.document && i.status !== "VALID"
+      (i) =>
+        i.document &&
+        i.status !== "VALID" &&
+        i.status !== "PENDING"
     );
     const initial =
       errorItem || checklistItems.find((i) => i.document) || null;
     if (initial?.document) {
       setSelectedFileId(initial.document.fileId);
-      setCurrentPage(initial.pageAnchor || 1);
+      setCurrentPage(
+        initial.status !== "VALID" &&
+        initial.status !== "PENDING"
+          ? initial.pageAnchor ?? 1
+          : 1
+      );
     }
   }, [dossier?.applicationId, dossier?.version]);
 
@@ -173,15 +227,42 @@ export default function ReviewWorkspacePage() {
     dossier.documents?.[0] ||
     null;
 
-  const validCount = checklistItems.filter((i) => i.status === "VALID").length;
-  const issueCount = checklistItems.length - validCount;
+  const validCount = checklistItems.filter(
+    (i) => i.status === "VALID"
+  ).length;
+  const pendingCount = checklistItems.filter(
+    (i) => i.status === "PENDING"
+  ).length;
 
+  const issueCount = checklistItems.filter(
+    (i) =>
+      i.status !== "VALID" &&
+      i.status !== "PENDING"
+  ).length;
+
+  // SUB-305.6: Navigate to the document error page
   const handleJumpToPage = (item) => {
     if (!item.document) return;
+
+    const hasError =
+      item.status !== "VALID" &&
+      item.status !== "PENDING";
+
+    const targetPage = hasError
+      ? item.pageAnchor
+      : null;
+
     setSelectedFileId(item.document.fileId);
-    setCurrentPage(item.pageAnchor || 1);
-    setHighlightPulse(true);
-    window.setTimeout(() => setHighlightPulse(false), 1400);
+    setCurrentPage(targetPage ?? 1);
+
+    setHighlightPulse(targetPage !== null);
+
+    if (targetPage !== null) {
+      window.setTimeout(
+        () => setHighlightPulse(false),
+        1400
+      );
+    }
   };
 
 
@@ -301,7 +382,7 @@ const handleConfirmHandoff = async (note) => {
               {/* Checklist Heading */}
               <div className="px-[22px] pt-[18px] pb-4 border-b border-[#E2E8F0] flex flex-col gap-2">
                 <h2 className="text-[16px] font-semibold text-[#0F172A]">
-                  Checklist Rà soát Hồ sơ ({checklistItems.length}/4)
+                  Checklist Rà soát Hồ sơ ({REQUIRED_DOC_ORDER.length} mục bắt buộc)
                 </h2>
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
@@ -316,8 +397,14 @@ const handleConfirmHandoff = async (note) => {
                   >
                     {issueCount} {issueCount > 0 ? "cần xử lý" : "lỗi"}
                   </span>
+                  <span className="text-[#94A3B8]">·</span>
+
+                  <span className="font-semibold text-[#B45309]">
+                    {pendingCount} chờ kiểm tra
+                  </span>
+
                   <span className="text-[#64748B] text-[11px]">
-                    — Đã rà soát {checklistItems.length} mục
+                    — {dossier.documents?.length || 0} file đã tải lên
                   </span>
                 </div>
 
@@ -390,20 +477,38 @@ const handleConfirmHandoff = async (note) => {
                       >
                         {item.reason}
                       </p>
+                      {/* SUB-305.6: Error page navigation */}
+                      {item.document && (
+                        <>
+                          {!isValid &&
+                            item.status !== "PENDING" &&
+                            item.pageAnchor === null && (
+                              <p className="text-[12px] text-[#B45309]">
+                                Không xác định được trang lỗi.
+                              </p>
+                            )}
 
-                      {!isValid && item.document && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleJumpToPage(item);
-                          }}
-                          className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0284C7] hover:underline w-fit"
-                        >
-                          <Eye className="size-[15px]" />
-                          <span>Xem lỗi tại Trang {item.pageAnchor} →</span>
-                        </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleJumpToPage(item);
+                            }}
+                            className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0284C7] hover:underline w-fit"
+                          >
+                            <Eye className="size-[15px]" />
+
+                            <span>
+                              {!isValid &&
+                              item.status !== "PENDING" &&
+                              item.pageAnchor !== null
+                                ? `Xem lỗi tại Trang ${item.pageAnchor} →`
+                                : "Xem tài liệu →"}
+                            </span>
+                          </button>
+                        </>
                       )}
+
                     </div>
                   );
                 })}
@@ -441,6 +546,21 @@ const handleConfirmHandoff = async (note) => {
               }
               useMockApi={useMockApi}
               highlightPulse={highlightPulse}
+              onPageCountKnown={(count) => {
+                if (!activeDoc) return;
+
+                const key = JSON.stringify([
+                  dossier.applicationId,
+                  dossier.version,
+                  activeDoc.fileId,
+                  activeDoc.fileHashSha256,
+                ]);
+                setActualPageCounts((prev) =>
+                  prev[key] === count
+                  ? prev
+                  : { ...prev, [key]: count }
+                );
+              }}
             />
           </section>
         </div>
