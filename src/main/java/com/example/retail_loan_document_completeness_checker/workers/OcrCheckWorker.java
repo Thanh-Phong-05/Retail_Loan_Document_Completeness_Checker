@@ -1,4 +1,3 @@
-
 package com.example.retail_loan_document_completeness_checker.workers;
 
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRequest;
@@ -16,6 +15,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -69,6 +70,31 @@ public class OcrCheckWorker {
             enabled = true
     )
     public void handleOcrCheck(ActivatedJob job) {
+        try {
+            processOcrCheck(job);
+        } catch (Exception e) {
+            int remainingRetries = Math.max(0, job.getRetries() - 1);
+
+            String errorMessage = e.getMessage() != null
+                    ? e.getMessage()
+                    : e.getClass().getSimpleName();
+
+            log.error(
+                    "OCR job failed: jobKey={}, remainingRetries={}",
+                    job.getKey(),
+                    remainingRetries,
+                    e
+            );
+
+            jobClient.newFailCommand(job.getKey())
+                    .retries(remainingRetries)
+                    .errorMessage(errorMessage)
+                    .send()
+                    .join();
+        }
+    }
+
+    private void processOcrCheck(ActivatedJob job) {
 
         Map<String, Object> variables = job.getVariablesAsMap();
 
@@ -126,7 +152,7 @@ public class OcrCheckWorker {
                 .map(document -> new OcrFileRequest(
                         document.getFileId(),
                         document.getFileName(),
-                        document.getStoragePath()
+                        validateAndGetFilePath(document)
                 ))
                 .toList();
 
@@ -173,6 +199,29 @@ public class OcrCheckWorker {
                 .join();
 
         log.info("Camunda job completed: jobKey={}", job.getKey());
+    }
+
+    private String validateAndGetFilePath(DocumentFile document) {
+        String storagePath = document.getStoragePath();
+
+        if (storagePath == null || storagePath.isBlank()) {
+            throw new IllegalArgumentException(
+                    "Missing storage path for file: " + document.getFileId()
+            );
+        }
+
+        Path filePath = Path.of(storagePath)
+                .toAbsolutePath()
+                .normalize();
+
+        if (!Files.isRegularFile(filePath) || !Files.isReadable(filePath)) {
+            throw new IllegalArgumentException(
+                    "Document file does not exist or is not readable: "
+                            + document.getFileId()
+            );
+        }
+
+        return filePath.toString();
     }
 
     private Map<String, Object> buildDmnVariables(
