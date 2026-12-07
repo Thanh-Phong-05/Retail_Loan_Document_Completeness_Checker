@@ -127,3 +127,9 @@ Production process/task defaults now match Linh's workflow/retail_loan_process.b
 Team workflow deployment blocker verified November 26: the unchanged Linh BPMN from develop cf008abc is rejected by the real 8.5 engine with INVALID_ARGUMENT at Flow_0gcvgk9. Its condition starts with == rather than one FEEL-expression prefix =. The team resource remains unchanged; its owner must review the correction and validate the full workflow. See the [deployment evidence](docs/testing/confirm-camunda-it.md#separate-team-bpmn-deployment-check). The final ordinary Maven regression after the live run passed 139/139 (0 failures/errors/skips).
 
 PR delivery validation on November 26: a fresh source export containing only the selected commit files passed 138/138 tests with ./mvnw.cmd -o -Daether.syncContext.named.factory=noop test. The workspace's 139-test result above also includes one local manual-demo HTTP test that is not part of this commit. This export had no previous build output or untracked demo fixtures; it validates the feature changes independently of those local files. It does not establish successful integration with the latest develop.
+
+## Hướng dẫn cài đặt AI Service (Windows)
+1. Cài đặt Tesseract OCR: Tải tại https://github.com/UB-Mannheim/tesseract/wiki (Nhớ tick chọn Vietnamese).
+2. Cài đặt thư viện: `pip install -r ai/requirements.txt`
+3. Khởi chạy Server: `python -m uvicorn ai.app:app --reload`
+4. Truy cập Swagger UI: `http://127.0.0.1:8000/docs`
