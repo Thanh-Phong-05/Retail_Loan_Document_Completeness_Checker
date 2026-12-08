@@ -1,5 +1,7 @@
 # Retail Loan Document Completeness Checker
 
+UNIT02-87 file access integration: see the [PO policy, ownership migration and viewer handoff](docs/testing/UNIT02-87-po-handoff.md). CUSTOMER file ownership is enforced at the backend; the group's shared CUSTOMER account provider remains an integration prerequisite.
+
 A backend service for organizing retail loan application documents, validating dossier completeness, identifying missing or invalid files, and determining credit review readiness. Supports standalone REST API execution and workflow orchestration with Camunda 8.
 
 ## 1. Tech Stack

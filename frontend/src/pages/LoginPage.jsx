@@ -31,7 +31,7 @@ export default function LoginPage() {
   const [activeTab, setActiveTab] = useState("CUSTOMER");
   const [identifier, setIdentifier] = useState(DEMO_USERS.CUSTOMER.identifier);
   const [customerName, setCustomerName] = useState(DEMO_USERS.CUSTOMER.fullName);
-  const [password, setPassword] = useState("Unit123!");
+  const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
   const [error, setError] = useState("");
@@ -58,10 +58,20 @@ export default function LoginPage() {
         setError("Vui lòng nhập Họ và tên khách hàng.");
         return;
       }
-      loginAsCustomer(identifier, customerName);
+      try {
+        loginAsCustomer(identifier, customerName, password);
+      } catch (err) {
+        setError(err.message);
+        return;
+      }
       navigate("/customer/select-package");
     } else {
-      loginAsOfficer(identifier);
+      try {
+        loginAsOfficer(identifier, password);
+      } catch (err) {
+        setError(err.message);
+        return;
+      }
       navigate("/admin/dashboard");
     }
   };

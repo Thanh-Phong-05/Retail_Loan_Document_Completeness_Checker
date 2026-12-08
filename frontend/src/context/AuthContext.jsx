@@ -1,4 +1,5 @@
 import { createContext, useContext, useState } from "react";
+import { clearApiCredentials, setApiCredentials } from "../services/apiAuthentication";
 
 const STORAGE_KEY = "meridian_mock_auth_user_v1";
 
@@ -24,6 +25,8 @@ export const DEMO_USERS = {
 const AuthContext = createContext(null);
 
 function readStoredUser() {
+  // A stored demo profile cannot restore the in-memory Basic credentials.
+  if (import.meta.env.VITE_USE_MOCK_API !== "true") return null;
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     return raw ? JSON.parse(raw) : null;
@@ -57,8 +60,13 @@ export function AuthProvider({ children }) {
 
   const loginAsCustomer = (
     identifier = DEMO_USERS.CUSTOMER.identifier,
-    fullName = DEMO_USERS.CUSTOMER.fullName
+    fullName = DEMO_USERS.CUSTOMER.fullName,
+    password
   ) => {
+    clearApiCredentials();
+    if (import.meta.env.VITE_USE_MOCK_API !== "true") {
+      setApiCredentials(identifier, password);
+    }
     const cleanName = fullName?.trim() || DEMO_USERS.CUSTOMER.fullName;
     const next = {
       ...DEMO_USERS.CUSTOMER,
@@ -70,7 +78,11 @@ export function AuthProvider({ children }) {
     return next;
   };
 
-  const loginAsOfficer = (identifier = DEMO_USERS.OFFICER.identifier) => {
+  const loginAsOfficer = (identifier = DEMO_USERS.OFFICER.identifier, password) => {
+    clearApiCredentials();
+    if (import.meta.env.VITE_USE_MOCK_API !== "true") {
+      setApiCredentials(identifier, password);
+    }
     const next = {
       ...DEMO_USERS.OFFICER,
       identifier: identifier?.trim() || DEMO_USERS.OFFICER.identifier,
@@ -80,6 +92,11 @@ export function AuthProvider({ children }) {
   };
 
   const switchRole = () => {
+    if (import.meta.env.VITE_USE_MOCK_API !== "true") {
+      clearApiCredentials();
+      persistUser(null);
+      return;
+    }
     if (!user || user.role === "OFFICER") {
       return loginAsCustomer();
     }
@@ -87,6 +104,7 @@ export function AuthProvider({ children }) {
   };
 
   const logout = () => {
+    clearApiCredentials();
     persistUser(null);
   };
 

@@ -1,6 +1,7 @@
 package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.exceptions.FileValidationException;
+import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.mock.web.MockMultipartFile;
@@ -19,6 +20,20 @@ class FileStorageServiceTests {
 
     @TempDir
     Path temporaryDirectory;
+
+    @Test
+    void rejectsStoredPathOutsideStorageRoot() {
+        var storage = new FileStorageService(temporaryDirectory.toString());
+        assertThatThrownBy(() -> storage.loadAsResource("../other.pdf"))
+                .isInstanceOf(FileValidationException.class);
+    }
+
+    @Test
+    void missingStoredFileDoesNotExposeAResource() {
+        var storage = new FileStorageService(temporaryDirectory.toString());
+        assertThatThrownBy(() -> storage.loadAsResource("missing.pdf"))
+                .isInstanceOf(FileStorageException.class);
+    }
 
     @Test
     void storesDocumentWithGeneratedNameAndSha256() throws Exception {

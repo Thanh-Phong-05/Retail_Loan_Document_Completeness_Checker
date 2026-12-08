@@ -8,6 +8,7 @@ import com.example.retail_loan_document_completeness_checker.models.Completeness
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
+import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.InjectMocks;
@@ -35,6 +36,9 @@ class DossierReadControllerTests {
 
     @Mock
     private DossierService dossierService;
+
+    @Mock
+    private DossierFileAuthorizationService fileAuthorization;
 
     @InjectMocks
     private DossierController dossierController;
@@ -79,7 +83,7 @@ class DossierReadControllerTests {
         when(dossierService.getFileContent("APP-2026-001", "file-001"))
                 .thenReturn(new DocumentContent(resource, "ho_so_vay.pdf", "application/pdf"));
 
-        ResponseEntity<Resource> response = dossierController.getFileContent("APP-2026-001", "file-001");
+        ResponseEntity<Resource> response = dossierController.getFileContent("APP-2026-001", "file-001", null);
 
         assertEquals(HttpStatus.OK, response.getStatusCode());
         assertEquals(MediaType.APPLICATION_PDF, response.getHeaders().getContentType());
@@ -96,7 +100,7 @@ class DossierReadControllerTests {
 
         assertThrows(
                 DossierNotFoundException.class,
-                () -> dossierController.getFileContent("APP-2026-001", "wrong-file")
+                () -> dossierController.getFileContent("APP-2026-001", "wrong-file", null)
         );
     }
 }

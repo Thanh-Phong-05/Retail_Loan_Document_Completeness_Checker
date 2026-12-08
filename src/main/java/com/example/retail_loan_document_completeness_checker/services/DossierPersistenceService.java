@@ -5,6 +5,10 @@ import com.example.retail_loan_document_completeness_checker.dto.DossierResponse
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
 import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
+import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessResult;
@@ -85,8 +89,9 @@ public class DossierPersistenceService {
 
     @Transactional
     public DossierResponse saveUpload(UploadDossierRequest request, List<StoredFile> storedFiles) {
-        Application application = applicationRepository.findByIdForUpdate(request.applicationId())
-                .orElseGet(() -> newApplication(request));
+        Optional<Application> existing = applicationRepository.findByIdForUpdate(request.applicationId());
+        Application application = existing.orElseGet(() -> newApplication(request));
+        bindUploadOwner(application, existing.isEmpty());
         if (confirmOperations != null && confirmOperations.existsByApplicationIdAndStateIn(
                 request.applicationId(), List.of(ConfirmOperation.State.PENDING,
                         ConfirmOperation.State.COMPLETING, ConfirmOperation.State.RECONCILING,
@@ -172,6 +177,26 @@ public class DossierPersistenceService {
         Application application = new Application();
         application.setApplicationId(request.applicationId());
         return application;
+    }
+
+    private void bindUploadOwner(Application application, boolean isNew) {
+        Authentication actor = SecurityContextHolder.getContext().getAuthentication();
+        boolean customer = PersistedDossierFileScope.isIdentified(actor)
+                && PersistedDossierFileScope.hasRole(actor, "CUSTOMER");
+        String subject = customer ? actor.getName() : null;
+        if (subject != null && subject.length() > 200) {
+            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "FILE_ACCESS_DENIED");
+        }
+        if (isNew) {
+            // Preserve legacy upload behavior for callers without a customer principal,
+            // but their files remain unassigned and inaccessible to all customers.
+            application.setOwnerSubject(subject);
+        } else if ((application.getOwnerSubject() != null || customer)
+                && (subject == null || !subject.equals(application.getOwnerSubject()))) {
+            // Runs under the existing write lock, before mutating metadata/version/audit.
+            // Neither an anonymous caller nor a staff role can replace a customer's upload.
+            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "FILE_ACCESS_DENIED");
+        }
     }
 
     private DocumentFile toDocument(StoredFile storedFile) {

@@ -7,6 +7,7 @@ import com.example.retail_loan_document_completeness_checker.models.Completeness
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
+import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmSecurityConfig;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
 import org.junit.jupiter.api.Test;
@@ -33,7 +34,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(value = DossierController.class, properties = "debug=false")
-@Import({ConfirmSecurityConfig.class, ConfirmAuthorizationService.class})
+@Import({ConfirmSecurityConfig.class, ConfirmAuthorizationService.class, DossierFileAuthorizationService.class})
 class DossierControllerTests {
 
     @Autowired

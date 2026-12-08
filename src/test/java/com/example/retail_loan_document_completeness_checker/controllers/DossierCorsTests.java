@@ -2,6 +2,7 @@ package com.example.retail_loan_document_completeness_checker.controllers;
 
 import com.example.retail_loan_document_completeness_checker.config.DevCorsConfig;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
+import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmSecurityConfig;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
 import org.junit.jupiter.api.Test;
@@ -28,7 +29,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 @WebMvcTest(value = DossierController.class, properties = "debug=false")
 @Import({DevCorsConfig.class, DossierCorsTests.OtherController.class,
-        ConfirmSecurityConfig.class, ConfirmAuthorizationService.class})
+        ConfirmSecurityConfig.class, ConfirmAuthorizationService.class, DossierFileAuthorizationService.class})
 @ActiveProfiles("dev")
 class DossierCorsTests {
 
@@ -87,6 +88,17 @@ class DossierCorsTests {
                         .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "GET"))
                 .andExpect(status().isOk())
                 .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"));
+    }
+
+    @Test
+    void acceptsGetPreflightOnNewFilePathWithAuthorizationHeader() throws Exception {
+        mockMvc.perform(options("/api/v1/dossiers/APP-001/files/FILE-001")
+                        .header(HttpHeaders.ORIGIN, "http://localhost:5173")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "GET")
+                        .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "authorization"))
+                .andExpect(status().isOk())
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://localhost:5173"))
+                .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS, "authorization"));
     }
 
     @Test
@@ -155,7 +167,7 @@ class DossierCorsTests {
 }
 
 @WebMvcTest(value = DossierController.class, properties = "debug=false")
-@Import({DevCorsConfig.class, ConfirmSecurityConfig.class, ConfirmAuthorizationService.class})
+@Import({DevCorsConfig.class, ConfirmSecurityConfig.class, ConfirmAuthorizationService.class, DossierFileAuthorizationService.class})
 @ActiveProfiles("test")
 class DossierCorsWithoutDevProfileTests {
 
