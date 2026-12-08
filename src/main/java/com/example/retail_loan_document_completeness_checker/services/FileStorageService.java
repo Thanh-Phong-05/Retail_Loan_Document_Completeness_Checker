@@ -60,6 +60,9 @@ public class FileStorageService {
             if (!filePath.startsWith(storageRoot)) {
                 throw new FileValidationException("Invalid document file path");
             }
+            if (Files.isSymbolicLink(filePath)) {
+                throw new FileStorageException("Symbolic links are not valid stored documents", null);
+            }
             Resource resource = new UrlResource(filePath.toUri());
             if (!resource.exists() || !resource.isReadable()) {
                 throw new FileStorageException("Could not read document file: " + storedFileName, null);

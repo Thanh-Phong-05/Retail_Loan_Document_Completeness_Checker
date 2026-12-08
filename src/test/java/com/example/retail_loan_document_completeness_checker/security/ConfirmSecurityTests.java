@@ -127,6 +127,15 @@ class ConfirmSecurityTests {
     }
 
     @Test
+    void fileReadFailsClosedWithoutTrustedScopeProvider() throws Exception {
+        mockMvc.perform(get("/api/v1/dossiers/APP-001/files/FILE-001")
+                        .with(user("officer").roles("OFFICER")))
+                .andExpect(status().isForbidden())
+                .andExpect(jsonPath("$.code").value("FILE_ACCESS_DENIED"));
+        verifyNoInteractions(dossierService);
+    }
+
+    @Test
     void dossierUploadRetainsItsExistingPublicCsrfBoundary() throws Exception {
         given(dossierService.upload(any(), anyList())).willReturn(new DossierResponse(
                 "APP-001", "LOAN", "Sample Applicant", LocalDate.of(2026, 11, 20),

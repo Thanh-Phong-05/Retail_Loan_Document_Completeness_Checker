@@ -1,5 +1,11 @@
 # Dossier REST API contract
 
+## UNIT02-87 file read/download policy
+
+`GET /api/v1/dossiers/{applicationId}/files/{fileId}` and its `/content` alias return a Resource with PDF/PNG/JPEG MIME, inline disposition and no-store caching. Verified CUSTOMER principals may access only files of applications whose persisted `owner_subject` exactly matches their identity; OFFICER may access every application; REVIEWER/other roles are denied. Missing authentication returns 401, denied access 403, and a missing/mismatched file returns 404 after authorization. Use an authenticated Blob request for the viewer.
+
+CUSTOMER ownership is recorded from the authenticated principal during the first upload, is retained across versions and cannot be supplied in metadata. Legacy unassigned rows remain inaccessible to customers; they are not assigned by applicant name. Apply the additive migration before Hibernate validate. See the [complete file handoff](testing/UNIT02-87-po-handoff.md) for rollout, legacy upload compatibility and the boundary with the shared login/list/detail APIs.
+
 ## Upload a dossier
 
 `POST /api/v1/dossiers/upload` uses `multipart/form-data` with:
@@ -94,9 +100,9 @@ The API returns `201 Created`, a `Location` header, the created dossier version,
 
 ## Get original document file content
 
-`GET /api/v1/dossiers/{applicationId}/files/{fileId}/content` streams the stored original binary file (`application/pdf`, `image/png`, or `image/jpeg`) with `Content-Disposition: inline; filename*=UTF-8''<fileName>` for in-browser PDF/image viewing.
+`GET /api/v1/dossiers/{applicationId}/files/{fileId}` (also `/content`) streams the stored original binary file (`application/pdf`, `image/png`, or `image/jpeg`) with inline disposition and `Cache-Control: no-store`. It requires the verified identity and file-read grant described above; use an authenticated Blob request for the browser viewer.
 
-Returns `404 Not Found` if the `applicationId` does not exist or `fileId` does not belong to that application.
+After authorization, returns `404 Not Found` if the dossier/file is missing or the file does not belong to that application. An unowned/foreign application is denied to CUSTOMER with 403 instead of disclosing file existence.
 
 ## Runtime configuration
 
@@ -122,7 +128,7 @@ The Java starter is pinned to `io.camunda.spring:spring-boot-starter-camunda:8.5
 {"reviewerName":"Nguyen Van A","note":"Reviewed dossier","expectedVersion":3}
 ```
 
-`applicationId` is 1–50 ASCII letters, digits, `_` or `-`. `reviewerName` is required, at most 200 characters, and **display data only**. `note` is optional and at most 1000 characters. `expectedVersion` must be positive and match the current persisted version. The actor, role, and case scope must come from trusted server-side authentication/authorization; the request body cannot establish them. CSRF protection remains enabled for this POST. Per the PO-authorized HTTP policy, `/api/v1/**` is `permitAll()` in every profile; Confirm authorization is enforced in the service, including operation status reads. Missing or untrusted identity still fails closed. Existing upload/read endpoints remain public, with no new authentication requirement.
+`applicationId` is 1–50 ASCII letters, digits, `_` or `-`. `reviewerName` is required, at most 200 characters, and **display data only**. `note` is optional and at most 1000 characters. `expectedVersion` must be positive and match the current persisted version. The actor, role, and case scope must come from trusted server-side authentication/authorization; the request body cannot establish them. CSRF protection remains enabled for this POST. Per the PO-authorized HTTP policy, `/api/v1/**` is `permitAll()` in every profile; Confirm authorization is enforced in the service, including operation status reads. Missing or untrusted identity still fails closed. Collection/detail endpoints retain their prior access behavior. File reads now enforce the separate UNIT02-87 PO policy above; upload also preserves trusted ownership and refuses replacement of an owned application by another caller.
 
 With `CAMUNDA_ENABLED=true`, the backend requires authoritative version-bound review facts and a persisted engine-returned process correlation. A successful admission writes a unique `ConfirmOperations` row before the remote command. It searches the Camunda 8.5 native User Task through Tasklist by process key and element ID, re-reads task and Operate root variables, and uses a Zeebe command to complete the OPEN task with `confirmOperationId` and `handoffDecision=CONFIRMED`. READY and one `DOSSIER_CONFIRMED` audit are written in one later transaction **only after** the completed task and operation marker can be verified and the dossier/review facts are rechecked. The HTTP coordinator writes READY/audit in the verified isolated User Task flow. The team's workflow may have a downstream finalize worker and is **not** interchangeable without an ownership/integration decision.
 

@@ -1,0 +1,376 @@
+{
+  "info": {
+    "name": "UNIT02-87 - PO file policy",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Run after trusted CUSTOMER identities and the ownership migration are integrated. Enter credentials only in private local values; never export/share them. All IDs must be real files from separate dossiers."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "applicationId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "otherApplicationId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "pdfFileId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "pngFileId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "jpegFileId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "foreignFileId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "customerUser",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "customerPassword",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "otherCustomerUser",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "otherCustomerPassword",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "officerUser",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "officerPassword",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reviewerUser",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reviewerPassword",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "CUSTOMER reads own PDF",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "{{customerUser}}",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{customerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"No storage/cache leak\", () => { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\"); pm.expect(pm.response.headers.get(\"Content-Disposition\")).to.match(/^inline/); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CUSTOMER reads own PDF alias",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "{{customerUser}}",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{customerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}/content"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"No storage/cache leak\", () => { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\"); pm.expect(pm.response.headers.get(\"Content-Disposition\")).to.match(/^inline/); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CUSTOMER reads own PNG",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "{{customerUser}}",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{customerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pngFileId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"No storage/cache leak\", () => { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\"); pm.expect(pm.response.headers.get(\"Content-Disposition\")).to.match(/^inline/); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "CUSTOMER reads own JPEG",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "{{customerUser}}",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{customerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{jpegFileId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"No storage/cache leak\", () => { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\"); pm.expect(pm.response.headers.get(\"Content-Disposition\")).to.match(/^inline/); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Other CUSTOMER denied",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "{{otherCustomerUser}}",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{otherCustomerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "OFFICER reads dossier",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "{{officerUser}}",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{officerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 200\", () => pm.response.to.have.status(200));",
+              "pm.test(\"No storage/cache leak\", () => { pm.expect(pm.response.headers.get(\"Cache-Control\")).to.eql(\"no-store\"); pm.expect(pm.response.headers.get(\"Content-Disposition\")).to.match(/^inline/); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "REVIEWER denied",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "{{reviewerUser}}",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{reviewerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 403\", () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Anonymous denied",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "noauth"
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 401\", () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "OFFICER wrong file membership",
+      "request": {
+        "method": "GET",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "{{officerUser}}",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{officerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{foreignFileId}}"
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP 404\", () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

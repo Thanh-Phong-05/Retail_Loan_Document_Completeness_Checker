@@ -2,6 +2,7 @@ package com.example.retail_loan_document_completeness_checker.controllers;
 
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmSecurityConfig;
+import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -24,7 +25,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(value = DossierController.class, properties = "debug=false")
-@Import(ConfirmSecurityConfig.class)
+@Import({ConfirmSecurityConfig.class, DossierFileAuthorizationService.class})
 class DossierConfirmControllerTests {
 
     private static final String CONFIRM_PATH = "/api/v1/dossiers/APP-001/confirm";

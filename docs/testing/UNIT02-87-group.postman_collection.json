@@ -1,0 +1,358 @@
+{
+  "info": {
+    "name": "UNIT02-87 - Group file API acceptance",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+    "description": "Nine file API requests using the group Basic Auth provider. Set real application/file IDs and local password values before running. foreignFileId must belong to a separate dossier. Never export filled passwords. CUSTOMER acceptance is in the separate PO policy collection."
+  },
+  "variable": [
+    {
+      "key": "baseUrl",
+      "value": "http://localhost:8080",
+      "type": "string"
+    },
+    {
+      "key": "applicationId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "pdfFileId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "pngFileId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "jpegFileId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "foreignFileId",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "officerPassword",
+      "value": "",
+      "type": "string"
+    },
+    {
+      "key": "reviewerPassword",
+      "value": "",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "OFFICER PDF",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "officer",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{officerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Correct MIME', () => pm.expect(pm.response.headers.get('Content-Type')).to.eql('application/pdf'));",
+              "pm.test('Inline disposition', () => pm.expect(pm.response.headers.get('Content-Disposition')).to.match(/^inline/));",
+              "pm.test('No store', () => pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store'));",
+              "pm.test('Nonempty body', () => pm.expect(pm.response.stream.length).to.be.above(0));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "OFFICER PDF alias",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}/content",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "officer",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{officerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Correct MIME', () => pm.expect(pm.response.headers.get('Content-Type')).to.eql('application/pdf'));",
+              "pm.test('Inline disposition', () => pm.expect(pm.response.headers.get('Content-Disposition')).to.match(/^inline/));",
+              "pm.test('No store', () => pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store'));",
+              "pm.test('Nonempty body', () => pm.expect(pm.response.stream.length).to.be.above(0));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "OFFICER PNG",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pngFileId}}",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "officer",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{officerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Correct MIME', () => pm.expect(pm.response.headers.get('Content-Type')).to.eql('image/png'));",
+              "pm.test('Inline disposition', () => pm.expect(pm.response.headers.get('Content-Disposition')).to.match(/^inline/));",
+              "pm.test('No store', () => pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store'));",
+              "pm.test('Nonempty body', () => pm.expect(pm.response.stream.length).to.be.above(0));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "OFFICER JPEG",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{jpegFileId}}",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "officer",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{officerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 200', () => pm.response.to.have.status(200));",
+              "pm.test('Correct MIME', () => pm.expect(pm.response.headers.get('Content-Type')).to.eql('image/jpeg'));",
+              "pm.test('Inline disposition', () => pm.expect(pm.response.headers.get('Content-Disposition')).to.match(/^inline/));",
+              "pm.test('No store', () => pm.expect(pm.response.headers.get('Cache-Control')).to.eql('no-store'));",
+              "pm.test('Nonempty body', () => pm.expect(pm.response.stream.length).to.be.above(0));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "REVIEWER denied",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "reviewer",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{reviewerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 403', () => pm.response.to.have.status(403));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Anonymous denied",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 401', () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Forged identity denied",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{pdfFileId}}",
+        "auth": {
+          "type": "noauth"
+        },
+        "header": [
+          {
+            "key": "X-User",
+            "value": "officer"
+          },
+          {
+            "key": "X-Role",
+            "value": "OFFICER"
+          }
+        ]
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 401', () => pm.response.to.have.status(401));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Wrong dossier file membership",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/{{foreignFileId}}",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "officer",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{officerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 404', () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Missing file",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/api/v1/dossiers/{{applicationId}}/files/does-not-exist",
+        "auth": {
+          "type": "basic",
+          "basic": [
+            {
+              "key": "username",
+              "value": "officer",
+              "type": "string"
+            },
+            {
+              "key": "password",
+              "value": "{{officerPassword}}",
+              "type": "string"
+            }
+          ]
+        },
+        "header": []
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test('HTTP 404', () => pm.response.to.have.status(404));"
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

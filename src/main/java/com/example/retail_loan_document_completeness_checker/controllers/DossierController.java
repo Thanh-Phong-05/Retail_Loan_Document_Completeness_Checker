@@ -4,6 +4,8 @@ import com.example.retail_loan_document_completeness_checker.dto.ConfirmDossierR
 import com.example.retail_loan_document_completeness_checker.dto.DocumentContent;
 import com.example.retail_loan_document_completeness_checker.dto.DossierResponse;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
+import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
+import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
 import com.example.retail_loan_document_completeness_checker.services.ConfirmService;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
@@ -45,14 +47,17 @@ public class DossierController {
     private final Validator validator;
     private final ObjectProvider<ConfirmService> confirmServices;
     private final ObjectProvider<DurableConfirmCoordinator> durableConfirm;
+    private final DossierFileAuthorizationService fileAuthorization;
 
     public DossierController(DossierService dossierService, Validator validator,
                              ObjectProvider<ConfirmService> confirmServices,
-                             ObjectProvider<DurableConfirmCoordinator> durableConfirm) {
+                             ObjectProvider<DurableConfirmCoordinator> durableConfirm,
+                             DossierFileAuthorizationService fileAuthorization) {
         this.dossierService = dossierService;
         this.validator = validator;
         this.confirmServices = confirmServices;
         this.durableConfirm = durableConfirm;
+        this.fileAuthorization = fileAuthorization;
     }
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -136,7 +141,7 @@ public class DossierController {
         return dossierService.getLatest(applicationId);
     }
 
-    @GetMapping("/{applicationId}/files/{fileId}/content")
+    @GetMapping({"/{applicationId}/files/{fileId}", "/{applicationId}/files/{fileId}/content"})
     public ResponseEntity<Resource> getFileContent(
             @PathVariable
             @Size(max = 50)
@@ -145,16 +150,24 @@ public class DossierController {
             @PathVariable
             @Size(max = 50)
             @Pattern(regexp = "[A-Za-z0-9_-]+")
-            String fileId
+            String fileId,
+            Authentication authentication
     ) {
+        fileAuthorization.requireRead(authentication, applicationId);
         DocumentContent content = dossierService.getFileContent(applicationId, fileId);
-        MediaType mediaType = MediaType.parseMediaType(content.contentType());
+        MediaType mediaType = switch (content.contentType()) {
+            case MediaType.APPLICATION_PDF_VALUE -> MediaType.APPLICATION_PDF;
+            case MediaType.IMAGE_PNG_VALUE -> MediaType.IMAGE_PNG;
+            case MediaType.IMAGE_JPEG_VALUE -> MediaType.IMAGE_JPEG;
+            default -> throw new FileStorageException("Unsupported stored document type", null);
+        };
         ContentDisposition contentDisposition = ContentDisposition.inline()
                 .filename(content.fileName(), StandardCharsets.UTF_8)
                 .build();
 
         return ResponseEntity.ok()
                 .contentType(mediaType)
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
                 .body(content.resource());
     }

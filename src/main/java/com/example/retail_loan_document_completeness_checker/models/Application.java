@@ -20,6 +20,12 @@ public class Application {
     @Column(name = "applicant_name", nullable = false, length = 200)
     private String applicantName;
 
+    // Trusted identity subject, independent of the editable applicant/display name.
+    // NULL means legacy/unassigned: a customer must never claim it by matching a name.
+    @org.hibernate.annotations.Nationalized
+    @Column(name = "owner_subject", length = 200)
+    private String ownerSubject;
+
     @Column(name = "submission_date")
     private LocalDate submissionDate;
 
@@ -40,6 +46,9 @@ public class Application {
 
     public String getApplicantName() { return applicantName; }
     public void setApplicantName(String applicantName) { this.applicantName = applicantName; }
+
+    public String getOwnerSubject() { return ownerSubject; }
+    public void setOwnerSubject(String ownerSubject) { this.ownerSubject = ownerSubject; }
 
     public LocalDate getSubmissionDate() { return submissionDate; }
     public void setSubmissionDate(LocalDate submissionDate) { this.submissionDate = submissionDate; }

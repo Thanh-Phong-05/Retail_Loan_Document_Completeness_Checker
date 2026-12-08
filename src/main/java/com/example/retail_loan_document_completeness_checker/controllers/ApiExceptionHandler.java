@@ -2,6 +2,7 @@ package com.example.retail_loan_document_completeness_checker.controllers;
 
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
 import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileValidationException;
 import com.example.retail_loan_document_completeness_checker.exceptions.ProcessStartException;
@@ -18,6 +19,11 @@ public class ApiExceptionHandler {
     @ExceptionHandler(ConfirmException.class)
     ProblemDetail confirmFailure(ConfirmException exception) {
         return problem(exception.status(), exception.title(), exception.getMessage(), exception.code());
+    }
+
+    @ExceptionHandler(DossierFileAccessException.class)
+    ProblemDetail fileAccessFailure(DossierFileAccessException exception) {
+        return problem(exception.status(), "File access denied", exception.getMessage(), exception.code());
     }
 
     @ExceptionHandler(DossierNotFoundException.class)

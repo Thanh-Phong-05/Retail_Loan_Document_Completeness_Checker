@@ -1,5 +1,6 @@
 
 import axios from "axios";
+import { applyApiCredentials } from "./apiAuthentication";
 
 export const API_BASE_URL = import.meta.env.DEV
   ? ""
@@ -9,6 +10,8 @@ const apiClient = axios.create({
   baseURL: API_BASE_URL,
   timeout: 30000,
 });
+
+apiClient.interceptors.request.use((config) => applyApiCredentials(config, API_BASE_URL));
 
 const aiApiClient = axios.create({
   timeout: 120000,
