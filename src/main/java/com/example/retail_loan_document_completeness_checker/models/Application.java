@@ -4,6 +4,7 @@ import jakarta.persistence.*;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
+import org.hibernate.annotations.Nationalized;
 
 // [SUB-104.2] Bảng Applications lưu hồ sơ
 @Entity
@@ -17,6 +18,7 @@ public class Application {
     @Column(name = "product_type", nullable = false, length = 100)
     private String productType;
 
+    @Nationalized
     @Column(name = "applicant_name", nullable = false, length = 200)
     private String applicantName;
 

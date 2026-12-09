@@ -1,0 +1,77 @@
+﻿PS C:\Users\Admin\Desktop\Retail_Loan_Document_Completeness_Checker> Invoke-RestMethod -Uri "http://localhost:8080/api/v1/dossiers/APP-TEST-004" | ConvertTo-Json -Depth 10
+{
+    "applicationId":  "APP-TEST-004",
+    "productType":  "UNSECURED_SALARIED_LOAN",
+    "applicantName":  "NguyÃ¡Â»\u0085n Giang NhÃ¡Âºt Duy",
+    "submissionDate":  "2026-12-06",
+    "version":  1,
+    "versionCreatedAt":  "2026-12-06T15:41:41.079955800Z",
+    "completenessStatus":  "INCOMPLETE",
+    "documents":  [
+                      {
+                          "fileId":  "0939665c-58f8-4921-ba8b-502e19dfa988",
+                          "docType":  "UNKNOWN",
+                          "fileName":  "CCCD_mat_truoc.jpg",
+                          "contentType":  "image/jpeg",
+                          "fileSize":  790900,
+                          "fileHashSha256":  "f0a8758f0e53b04ceced7fc2ab4adde67f2f07f3cdcda78081418dff1300f1ed",
+                          "status":  "PENDING",
+                          "reason":  null,
+                          "missingPeriod":  null,
+                          "pageCount":  0,
+                          "pageAnchor":  0
+                      },
+                      {
+                          "fileId":  "78fbc21c-da19-4d4b-a890-5e7bb6b42e92",
+                          "docType":  "UNKNOWN",
+                          "fileName":  "CCCD_mat_sau.png",
+                          "contentType":  "image/png",
+                          "fileSize":  2417686,
+                          "fileHashSha256":  "3c62c5bc51de52d06c97a4a0526e910f596129e98f7955e713b793ff6dce7fba",
+                          "status":  "PENDING",
+                          "reason":  null,
+                          "missingPeriod":  null,
+                          "pageCount":  0,
+                          "pageAnchor":  0
+                      },
+                      {
+                          "fileId":  "adfe0c86-fe44-456d-95c4-bc3757c7d142",
+                          "docType":  "UNKNOWN",
+                          "fileName":  "Don_dang_ky_vay.pdf",
+                          "contentType":  "application/pdf",
+                          "fileSize":  60732,
+                          "fileHashSha256":  "7084a8a8a44df036288cbbdffb9763c7b4ff07a1f0aedbe33136279763b75d0f",
+                          "status":  "PENDING",
+                          "reason":  null,
+                          "missingPeriod":  null,
+                          "pageCount":  0,
+                          "pageAnchor":  0
+                      },
+                      {
+                          "fileId":  "bf0bec53-d27d-40ed-b423-d14183e4100a",
+                          "docType":  "UNKNOWN",
+                          "fileName":  "Hop_dong_lao_dong_3_trang.pdf",
+                          "contentType":  "application/pdf",
+                          "fileSize":  69640,
+                          "fileHashSha256":  "d46dd310c6835fcdb1a02f85517004b5280fa0fe49ae900894ff35b8a732ab04",
+                          "status":  "PENDING",
+                          "reason":  null,
+                          "missingPeriod":  null,
+                          "pageCount":  0,
+                          "pageAnchor":  0
+                      },
+                      {
+                          "fileId":  "dafd2702-3742-4cea-9d72-0c3f7d7ffdac",
+                          "docType":  "UNKNOWN",
+                          "fileName":  "Mau_sao_ke_luong.pdf",
+                          "contentType":  "application/pdf",
+                          "fileSize":  60194,
+                          "fileHashSha256":  "74b7b82842afe62b4fb5cdeea99636053a0e359abc65e45fc887eff97481672b",
+                          "status":  "PENDING",
+                          "reason":  null,
+                          "missingPeriod":  null,
+                          "pageCount":  0,
+                          "pageAnchor":  0
+                      }
+                  ]
+}
