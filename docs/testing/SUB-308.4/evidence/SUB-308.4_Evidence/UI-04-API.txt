@@ -1,0 +1,122 @@
+﻿===== APP-001 =====
+
+
+fileName   : test-cccd.pdf
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+
+
+
+===== APP-TEST-002 =====
+
+
+fileName   : test-image.png
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : test-document.pdf
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : test-image.jpg
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+
+
+
+===== APP-TEST-003 =====
+
+
+fileName   : Hop_dong_lao_dong_3_trang.pdf
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : Mau_sao_ke_luong.pdf
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : Don_dang_ky_vay.pdf
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : CCCD_mat_sau.png
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : CCCD_mat_truoc.jpg
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+
+
+
+===== APP-TEST-004 =====
+
+
+fileName   : CCCD_mat_truoc.jpg
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : CCCD_mat_sau.png
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : Don_dang_ky_vay.pdf
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : Hop_dong_lao_dong_3_trang.pdf
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+fileName   : Mau_sao_ke_luong.pdf
+docType    : UNKNOWN
+status     : PENDING
+reason     :
+pageCount  : 0
+pageAnchor : 0
+
+
+
+
