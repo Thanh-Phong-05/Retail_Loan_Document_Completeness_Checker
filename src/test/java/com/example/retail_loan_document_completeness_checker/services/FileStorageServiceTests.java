@@ -47,7 +47,7 @@ class FileStorageServiceTests {
 
         assertThatThrownBy(() -> storage.store(file))
                 .isInstanceOf(FileValidationException.class)
-                .hasMessageContaining("PDF, PNG and JPEG");
+                .hasMessageContaining("PDF, PNG và JPEG");
     }
 
     @Test

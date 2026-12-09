@@ -158,7 +158,7 @@ public class FileStorageService {
         if (startsWith(header, new byte[]{(byte) 0xFF, (byte) 0xD8, (byte) 0xFF})) {
             return "image/jpeg";
         }
-        throw new FileValidationException("Only PDF, PNG and JPEG documents are supported");
+        throw new FileValidationException("Tệp không đúng định dạng hoặc nội dung không hợp lệ. Chỉ hỗ trợ tài liệu PDF, PNG và JPEG.");
     }
 
     private boolean startsWith(byte[] value, byte[] prefix) {
