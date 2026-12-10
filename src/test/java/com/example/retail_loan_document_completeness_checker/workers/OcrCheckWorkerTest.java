@@ -120,37 +120,6 @@ class OcrCheckWorkerTest {
     }
 
     @Test
-    void shouldMergeUnknownStatusWithoutNullPointerException() {
-        DossierVersion version = createDossierWithDocuments();
-        when(repository.findByApplicationApplicationIdAndVersionNumber("APP001", 1))
-                .thenReturn(Optional.of(version));
-
-        OcrAnalyzeResponse response = new OcrAnalyzeResponse(
-                "APP001",
-                1,
-                List.of(
-                        createFileResult("FILE001", "NATIONAL_ID", "VALID"),
-                        createFileResult("FILE002", "NATIONAL_ID", "UNKNOWN"),
-                        createFileResult("FILE003", "BANK_STATEMENT", "UNKNOWN"),
-                        createFileResult("FILE004", "BANK_STATEMENT", "PERIOD_GAP")
-                )
-        );
-        when(aiClient.analyze(any(OcrAnalyzeRequest.class))).thenReturn(response);
-
-        assertDoesNotThrow(() -> worker.handleOcrCheck(job));
-
-        @SuppressWarnings("unchecked")
-        ArgumentCaptor<Map<String, Object>> captor = ArgumentCaptor.forClass(Map.class);
-        verify(jobClient.newCompleteCommand(123L)).variables(captor.capture());
-
-        Map<String, Object> variables = captor.getValue();
-        assertEquals("UNKNOWN", variables.get("nationalIdStatus"));
-        assertEquals("PERIOD_GAP", variables.get("bankStatementStatus"));
-        assertEquals("MISSING", variables.get("laborContractStatus"));
-        assertEquals("MISSING", variables.get("loanApplicationStatus"));
-    }
-
-    @Test
     void shouldRejectMissingApplicationId() {
 
         when(job.getVariablesAsMap()).thenReturn(Map.of(

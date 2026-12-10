@@ -59,8 +59,15 @@ export default function LoginPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
-    if (!identifier.trim()) {
+    const cleanId = identifier.trim();
+    if (!cleanId) {
       setError("Vui lòng nhập Số CCCD hoặc Tài khoản khách hàng.");
+      return;
+    }
+    if (["officer", "reviewer"].includes(cleanId.toLowerCase())) {
+      setError(
+        "Tài khoản Cán bộ nội bộ không thể đăng nhập tại Cổng Khách hàng. Vui lòng sử dụng Cổng Cán bộ Ngân hàng (/admin/login)."
+      );
       return;
     }
     if (!customerName.trim()) {

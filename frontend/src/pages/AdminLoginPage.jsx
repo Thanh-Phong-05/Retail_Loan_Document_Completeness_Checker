@@ -46,8 +46,18 @@ export default function AdminLoginPage() {
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError("");
-    if (!username.trim()) {
+    const cleanUser = username.trim();
+    if (!cleanUser) {
       setError("Vui lòng nhập Tài khoản nội bộ.");
+      return;
+    }
+    if (
+      cleanUser.toLowerCase() === "customer" ||
+      /^\d{9,12}$/.test(cleanUser)
+    ) {
+      setError(
+        "Tài khoản Khách hàng không có quyền truy cập Cổng Cán bộ Ngân hàng. Vui lòng đăng nhập tại Cổng Khách hàng (/login)."
+      );
       return;
     }
     if (!useMockApi && !password) {
