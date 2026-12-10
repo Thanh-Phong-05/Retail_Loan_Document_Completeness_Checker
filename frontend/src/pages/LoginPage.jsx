@@ -1,338 +1,327 @@
-import { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useState } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
-  Check,
+  Clock,
+  CreditCard,
+  KeyRound,
   Landmark,
-  LockKeyhole,
+  ScanLine,
   ShieldCheck,
+  User,
 } from "lucide-react";
 import { DEMO_USERS, useAuth } from "../context/AuthContext";
+import { useDossiers } from "../context/DossierContext";
+import { useToast } from "../context/ToastContext";
 
-const FEATURES = [
+const CUSTOMER_HIGHLIGHTS = [
   {
-    title: "Kiểm tra tự động 4 nhóm chứng từ bắt buộc",
-    desc: "CCCD 2 mặt, Hợp đồng lao động, Sao kê lương 03 tháng & Đơn đề nghị vay vốn.",
+    title: "1. Chọn gói vay & Ước tính trả góp ngay",
+    desc: "Tùy chỉnh hạn mức từ 30 – 500 triệu VNĐ, kỳ hạn 12 – 60 tháng minh bạch.",
+    tag: "3 phút",
+    icon: Clock,
   },
   {
-    title: "Định vị chính xác trang lỗi (Page Anchors)",
-    desc: "Tự động phát hiện thiếu chữ ký, khuyết kỳ sao kê hoặc ảnh mờ và dẫn tới đúng trang PDF.",
+    title: "2. Kiểm tra giấy tờ tự động trước khi gửi",
+    desc: "Phát hiện sớm ảnh mờ, thiếu mặt sau CCCD hoặc thiếu kỳ sao kê lương.",
+    tag: "Tự động",
+    icon: ScanLine,
   },
   {
-    title: "Toàn vẹn dữ liệu SHA-256 & Audit Trail",
-    desc: "Mỗi phiên bản hồ sơ và quyết định bàn giao tín dụng đều được ghi nhận nhật ký bảo mật.",
+    title: "3. Bảo mật tuyệt đối thông tin cá nhân",
+    desc: "Toàn bộ hồ sơ và chứng từ vay của bạn được mã hóa và lưu trữ an toàn.",
+    tag: "Bảo mật",
+    icon: ShieldCheck,
   },
 ];
 
 export default function LoginPage() {
-  const { loginAsCustomer, loginAsOfficer } = useAuth();
+  const { loginAsCustomer, logout } = useAuth();
+  const { useMockApi, refreshFromBackend } = useDossiers();
+  const { showToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
-  const [activeTab, setActiveTab] = useState("CUSTOMER");
   const [identifier, setIdentifier] = useState(DEMO_USERS.CUSTOMER.identifier);
   const [customerName, setCustomerName] = useState(DEMO_USERS.CUSTOMER.fullName);
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
-  const handleSelectTab = (role) => {
-    setActiveTab(role);
-    setError("");
-    if (role === "CUSTOMER") {
-      setIdentifier(DEMO_USERS.CUSTOMER.identifier);
-      setCustomerName(DEMO_USERS.CUSTOMER.fullName);
-    } else {
-      setIdentifier(DEMO_USERS.OFFICER.identifier);
+  useEffect(() => {
+    if (searchParams.get("role") === "OFFICER") {
+      navigate("/admin/login", { replace: true });
     }
-  };
+  }, [searchParams, navigate]);
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault();
+    setError("");
     if (!identifier.trim()) {
-      setError("Vui lòng nhập Số CCCD/Email hoặc Mã nhân viên.");
+      setError("Vui lòng nhập Số CCCD hoặc Tài khoản khách hàng.");
       return;
     }
-    if (activeTab === "CUSTOMER") {
-      if (!customerName.trim()) {
-        setError("Vui lòng nhập Họ và tên khách hàng.");
-        return;
+    if (!customerName.trim()) {
+      setError("Vui lòng nhập Họ và tên khách hàng (có dấu).");
+      return;
+    }
+    if (!useMockApi && !password) {
+      setError("Vui lòng nhập Mật khẩu đăng nhập.");
+      return;
+    }
+
+    setSubmitting(true);
+    try {
+      loginAsCustomer(identifier, customerName, password, useMockApi);
+
+      if (!useMockApi) {
+        try {
+          await refreshFromBackend();
+        } catch (apiErr) {
+          logout();
+          if (apiErr?.response?.status === 401) {
+            setError("Số CCCD hoặc mật khẩu chưa chính xác. Vui lòng thử lại.");
+          } else {
+            setError(
+              "Hệ thống đang tạm gián đoạn kết nối. Vui lòng thử lại sau ít phút."
+            );
+          }
+          return;
+        }
       }
-      try {
-        loginAsCustomer(identifier, customerName, password);
-      } catch (err) {
-        setError(err.message);
-        return;
-      }
+
+      showToast(
+        "Đăng nhập thành công",
+        `Xin chào ${customerName.trim()}`,
+        "success"
+      );
       navigate("/customer/select-package");
-    } else {
-      try {
-        loginAsOfficer(identifier, password);
-      } catch (err) {
-        setError(err.message);
-        return;
-      }
-      navigate("/admin/dashboard");
+    } catch (err) {
+      setError(err?.message || "Đăng nhập thất bại.");
+    } finally {
+      setSubmitting(false);
     }
   };
 
   return (
-    <div className="min-h-screen flex flex-col lg:flex-row bg-[#F8FAFC]">
-      {/* Left Brand & Security Panel */}
-      <aside className="lg:w-[560px] shrink-0 bg-[#0F172A] text-white p-8 lg:p-14 flex flex-col justify-between gap-10">
-        <div className="flex flex-col gap-10">
-          {/* Brand */}
-          <div className="flex items-center gap-2.5">
-            <div className="size-8 rounded-[8px] bg-[#0284C7] flex items-center justify-center">
-              <Landmark className="size-5 text-white" />
+    <div className="min-h-screen flex flex-col lg:flex-row">
+      {/* Left Customer-Focused Brand Panel */}
+      <aside className="hero-mesh lg:w-[540px] shrink-0 text-white p-8 lg:p-14 flex flex-col justify-between gap-10 relative overflow-hidden">
+        <div className="flex flex-col gap-9 relative z-10">
+          <div className="flex items-center gap-3">
+            <div className="size-10 rounded-lg bg-sky-700 flex items-center justify-center">
+              <Landmark className="size-5 text-white" aria-hidden="true" />
             </div>
-            <span className="text-[20px] font-normal tracking-[-0.6px] text-white">
-              meridian
-            </span>
+            <div>
+              <div className="text-[22px] font-semibold tracking-tight leading-none">
+                meridian
+              </div>
+              <div className="text-[12px] text-slate-300 mt-0.5">
+                Ngân hàng số · Vay tiêu dùng trực tuyến
+              </div>
+            </div>
           </div>
 
-          {/* Hero Copy */}
           <div className="flex flex-col gap-4">
-            <div className="inline-flex items-center gap-2 rounded-full bg-[#1E334C] px-3 py-1.5 w-fit">
-              <span className="size-1.5 rounded-full bg-[#7DD3FC]" />
-              <span className="text-[10px] font-semibold tracking-[0.8px] text-[#7DD3FC] uppercase">
-                MERIDIAN DIGITAL LENDING · KHÁCH HÀNG &amp; ADMIN
+            <div className="inline-flex items-center gap-2 rounded-full bg-slate-900/80 border border-slate-700 px-3.5 py-1.5 w-fit">
+              <span className="size-2 rounded-full bg-emerald-400" />
+              <span className="text-[12px] font-medium text-slate-200">
+                Vay tín chấp theo lương · Lãi suất từ 10.5%/năm
               </span>
             </div>
-
-            <h1 className="text-[28px] lg:text-[30px] font-semibold leading-[1.25] tracking-[-0.5px] text-white">
-              Hệ thống Kiểm tra Tính đầy đủ Hồ sơ Vay Tiêu dùng
+            <h1 className="text-[28px] lg:text-[32px] font-semibold leading-[1.25] tracking-tight">
+              Nộp hồ sơ vay trực tuyến &amp; Kiểm tra chứng từ tức thì
             </h1>
-
-            <p className="text-[14px] leading-[1.6] text-[#94A3B8]">
-              Nền tảng kết nối Khách hàng vay vốn (Chọn gói vay &amp; Nộp chứng
-              từ trực tuyến) và Cán bộ Ngân hàng (Rà soát hồ sơ tự động bằng
-              AI/OCR &amp; Camunda 8).
+            <p className="text-[14px] leading-relaxed text-slate-300">
+              Không cần chờ đợi tại quầy. Tải lên 4 nhóm giấy tờ cơ bản để hệ
+              thống kiểm tra tự động tính đầy đủ và theo dõi tiến độ xét duyệt
+              mọi lúc.
             </p>
           </div>
 
-          {/* 3 Feature Cards */}
-          <div className="flex flex-col gap-4">
-            {FEATURES.map((f) => (
-              <div
-                key={f.title}
-                className="bg-[#17243A] rounded-[10px] px-[18px] py-4 flex flex-col gap-1.5"
-              >
-                <h2 className="text-[13px] font-semibold text-white">
-                  {f.title}
-                </h2>
-                <p className="text-[12px] leading-[1.55] text-[#94A3B8]">
-                  {f.desc}
-                </p>
-              </div>
-            ))}
+          <div className="flex flex-col gap-3.5">
+            {CUSTOMER_HIGHLIGHTS.map((item) => {
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.title}
+                  className="rounded-xl bg-slate-900/60 border border-slate-800 p-4 flex items-start gap-3.5"
+                >
+                  <div className="size-10 rounded-lg bg-sky-900/50 border border-sky-800/60 flex items-center justify-center shrink-0">
+                    <Icon className="size-5 text-sky-300" aria-hidden="true" />
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-[13px] font-semibold text-white">
+                        {item.title}
+                      </div>
+                      <span className="px-2 py-0.5 rounded-md text-[11px] font-medium bg-sky-900/70 text-sky-200 shrink-0">
+                        {item.tag}
+                      </span>
+                    </div>
+                    <p className="text-[12px] text-slate-300 mt-1 leading-relaxed">
+                      {item.desc}
+                    </p>
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </div>
 
-        <div className="flex items-center gap-2 text-[11px] text-[#94A3B8]">
-          <ShieldCheck className="size-[15px] shrink-0" />
-          <span>Không gian ngân hàng an toàn</span>
+        <div className="flex items-center justify-between text-[12px] text-slate-300 pt-4 border-t border-slate-800/80">
+          <span className="inline-flex items-center gap-2">
+            <span className="size-2 rounded-full bg-emerald-400" />
+            Hotline Khách hàng: 1900 1234 (24/7)
+          </span>
+          <span className="text-slate-300">Meridian Bank</span>
         </div>
       </aside>
 
-      {/* Right Login Workspace */}
-      <main className="flex-1 flex flex-col items-center justify-center px-6 py-12 gap-6">
-        <form
-          onSubmit={handleSubmit}
-          className="w-full max-w-[480px] bg-white border border-[#E2E8F0] rounded-[14px] p-8 sm:p-10 flex flex-col gap-5 shadow-[0_1px_3px_rgba(15,23,42,0.04)]"
-        >
-          {/* Card Header */}
-          <div className="flex flex-col gap-1.5">
-            <h2 className="text-[24px] font-semibold text-[#0F172A] tracking-[-0.4px]">
-              Đăng nhập Hệ thống
+      {/* Right Customer Login Form */}
+      <main className="flex-1 flex flex-col items-center justify-center px-6 py-10 gap-5 bg-[#F4F7FB]">
+        <div className="w-full max-w-[460px] bg-white border border-slate-200 rounded-2xl p-8 sm:p-9 shadow-card flex flex-col gap-5">
+          <div>
+            <h2 className="text-[24px] font-semibold tracking-tight text-slate-900">
+              Đăng nhập Khách hàng
             </h2>
-            <p className="text-[13px] leading-[1.5] text-[#64748B]">
-              Chọn vai trò đăng nhập để tiếp tục đăng ký khoản vay hoặc truy cập
-              không gian rà soát tín dụng.
+            <p className="text-[13px] text-slate-600 mt-1">
+              Đăng nhập bằng Số CCCD để chọn gói vay, tải chứng từ và theo dõi
+              hồ sơ của bạn.
             </p>
           </div>
 
-          {/* 2-Role Switcher Tabs (Mock Login) */}
-          <div className="bg-[#F8FAFC] border border-[#E2E8F0] rounded-[10px] p-1 grid grid-cols-2 gap-1.5">
-            <button
-              type="button"
-              onClick={() => handleSelectTab("CUSTOMER")}
-              className={`rounded-[7px] px-3 py-2.5 text-center transition-all ${
-                activeTab === "CUSTOMER"
-                  ? "bg-[#0284C7] text-white shadow-xs"
-                  : "bg-transparent text-[#475569] hover:bg-white/70"
-              }`}
-            >
-              <div className="text-[12px] font-semibold">
-                1. Khách hàng vay vốn
-              </div>
-              <div
-                className={`text-[10px] mt-0.5 ${
-                  activeTab === "CUSTOMER" ? "text-[#F0F9FF]" : "text-[#64748B]"
-                }`}
-              >
-                Chọn gói vay &amp; Tải hồ sơ
-              </div>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectTab("OFFICER")}
-              className={`rounded-[7px] px-3 py-2.5 text-center transition-all ${
-                activeTab === "OFFICER"
-                  ? "bg-[#0284C7] text-white shadow-xs"
-                  : "bg-transparent text-[#475569] hover:bg-white/70"
-              }`}
-            >
-              <div className="text-[12px] font-semibold">
-                2. Admin / Nhân viên NH
-              </div>
-              <div
-                className={`text-[10px] mt-0.5 ${
-                  activeTab === "OFFICER" ? "text-[#F0F9FF]" : "text-[#64748B]"
-                }`}
-              >
-                Dashboard &amp; Duyệt hồ sơ
-              </div>
-            </button>
-          </div>
-
-          {/* Credentials */}
-          <div className="flex flex-col gap-4">
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="login-identifier"
-                className="text-[13px] font-medium text-[#0F172A]"
-              >
-                Số CCCD / Email hoặc Mã nhân viên{" "}
-                <span className="text-[#0284C7]">*</span>
-              </label>
-              <input
-                id="login-identifier"
-                type="text"
-                value={identifier}
-                onChange={(e) => setIdentifier(e.target.value)}
-                placeholder={
-                  activeTab === "CUSTOMER"
-                    ? "079099001234"
-                    : "alex.morgan@meridianbank.vn"
-                }
-                className="h-[46px] rounded-[8px] border border-[#CBD5E1] bg-white px-3.5 text-[14px] text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/15"
-              />
-              <p className="text-[11px] leading-[1.45] text-[#64748B]">
-                Khách hàng nhập Số CCCD/SĐT · Nhân viên ngân hàng nhập Email nội
-                bộ (<span className="font-medium">@meridianbank.vn</span>).
-              </p>
-            </div>
-
-            {activeTab === "CUSTOMER" && (
-              <div className="flex flex-col gap-1.5">
-                <label
-                  htmlFor="login-customer-name"
-                  className="text-[13px] font-medium text-[#0F172A]"
-                >
-                  Họ và tên khách hàng (dùng lọc hồ sơ){" "}
-                  <span className="text-[#0284C7]">*</span>
-                </label>
-                <input
-                  id="login-customer-name"
-                  type="text"
-                  value={customerName}
-                  onChange={(e) => setCustomerName(e.target.value)}
-                  placeholder="Nguyễn Văn A"
-                  className="h-[46px] rounded-[8px] border border-[#CBD5E1] bg-white px-3.5 text-[14px] text-[#0F172A] focus:outline-none focus:border-[#0284C7] focus:ring-2 focus:ring-[#0284C7]/15"
-                />
-              </div>
-            )}
-
-            <div className="flex flex-col gap-1.5">
-              <label
-                htmlFor="login-password"
-                className="text-[13px] font-medium text-[#0F172A]"
-              >
-                Mật khẩu / Mã OTP <span className="text-[#0284C7]">*</span>
-              </label>
-              <div className="h-[46px] rounded-[8px] border border-[#CBD5E1] bg-white px-3.5 flex items-center justify-between gap-2 focus-within:border-[#0284C7] focus-within:ring-2 focus-within:ring-[#0284C7]/15">
-                <input
-                  id="login-password"
-                  type={showPassword ? "text" : "password"}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full text-[14px] text-[#0F172A] focus:outline-none bg-transparent"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((s) => !s)}
-                  className="text-[12px] font-medium text-[#0284C7] shrink-0 hover:underline"
-                >
-                  {showPassword ? "Ẩn" : "Hiện"}
-                </button>
-              </div>
-            </div>
-          </div>
-
           {error && (
-            <p className="text-[12px] font-medium text-[#DC2626]">{error}</p>
+            <div
+              role="alert"
+              className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-[12px] text-rose-700 leading-relaxed"
+            >
+              {error}
+            </div>
           )}
 
-          {/* Remember & Forgot */}
-          <div className="flex items-center justify-between gap-2 text-[12px]">
-            <button
-              type="button"
-              onClick={() => setRemember((r) => !r)}
-              className="inline-flex items-center gap-2 text-[#475569]"
-            >
-              <span
-                className={`size-4 rounded-[4px] flex items-center justify-center border transition-colors ${
-                  remember
-                    ? "bg-[#0284C7] border-[#0284C7] text-white"
-                    : "bg-white border-[#CBD5E1]"
-                }`}
+          <form onSubmit={handleSubmit} className="flex flex-col gap-4">
+            <div className="flex flex-col gap-3.5">
+              <div>
+                <label
+                  htmlFor="cust-id"
+                  className="text-[12px] font-medium text-slate-700"
+                >
+                  Số CCCD / Tài khoản <span className="text-sky-700">*</span>
+                </label>
+                <div className="mt-1.5 h-11 rounded-xl border border-slate-300 bg-white px-3.5 flex items-center gap-2.5 focus-within:border-sky-700 focus-within:ring-4 focus-within:ring-sky-700/10">
+                  <CreditCard
+                    className="size-4 text-slate-500 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="cust-id"
+                    autoComplete="username"
+                    value={identifier}
+                    onChange={(e) => setIdentifier(e.target.value)}
+                    placeholder="Nhập số CCCD 12 số"
+                    className="w-full text-[14px] font-medium text-slate-900 focus:outline-none tabular-nums"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cust-name"
+                  className="text-[12px] font-medium text-slate-700"
+                >
+                  Họ và tên (có dấu) <span className="text-sky-700">*</span>
+                </label>
+                <div className="mt-1.5 h-11 rounded-xl border border-slate-300 bg-white px-3.5 flex items-center gap-2.5 focus-within:border-sky-700 focus-within:ring-4 focus-within:ring-sky-700/10">
+                  <User
+                    className="size-4 text-slate-500 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="cust-name"
+                    autoComplete="name"
+                    value={customerName}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    placeholder="Nguyễn Văn A"
+                    className="w-full text-[14px] font-medium text-slate-900 focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="cust-pwd"
+                  className="text-[12px] font-medium text-slate-700"
+                >
+                  Mật khẩu <span className="text-sky-700">*</span>
+                </label>
+                <div className="mt-1.5 h-11 rounded-xl border border-slate-300 bg-white px-3.5 flex items-center gap-2.5 focus-within:border-sky-700 focus-within:ring-4 focus-within:ring-sky-700/10">
+                  <KeyRound
+                    className="size-4 text-slate-500 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <input
+                    id="cust-pwd"
+                    autoComplete="current-password"
+                    type={showPassword ? "text" : "password"}
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    placeholder="Nhập mật khẩu"
+                    className="w-full text-[14px] font-medium text-slate-900 placeholder:text-slate-500 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    className="text-[12px] font-semibold text-sky-700 hover:underline shrink-0"
+                  >
+                    {showPassword ? "Ẩn" : "Hiện"}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between text-[12px]">
+              <label className="inline-flex items-center gap-2 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(e) => setRemember(e.target.checked)}
+                  className="accent-sky-700 rounded"
+                />
+                Ghi nhớ đăng nhập
+              </label>
+              <button
+                type="button"
+                onClick={() =>
+                  showToast(
+                    "Hỗ trợ quên mật khẩu",
+                    "Vui lòng gọi tổng đài 1900 1234 để được cấp lại mật khẩu.",
+                    "info"
+                  )
+                }
+                className="font-semibold text-sky-700 hover:underline"
               >
-                {remember && <Check className="size-3" strokeWidth={3} />}
-              </span>
-              <span>Ghi nhớ đăng nhập trên thiết bị này</span>
-            </button>
+                Quên mật khẩu?
+              </button>
+            </div>
 
             <button
-              type="button"
-              onClick={() =>
-                window.alert(
-                  "Chế độ Mock Login: Bấm trực tiếp 'Đăng nhập & Tiếp tục' với tài khoản đã điền sẵn."
-                )
-              }
-              className="font-medium text-[#0284C7] hover:underline"
+              type="submit"
+              disabled={submitting}
+              className="w-full h-12 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white text-[14px] font-semibold shadow-sm flex items-center justify-center gap-2 transition-colors"
             >
-              Quên mật khẩu?
+              <span>{submitting ? "Đang đăng nhập..." : "Đăng nhập"}</span>
+              <ArrowRight className="size-4" aria-hidden="true" />
             </button>
-          </div>
+          </form>
+        </div>
 
-          {/* Submit */}
-          <button
-            type="submit"
-            className="w-full h-[46px] rounded-[8px] bg-[#0284C7] hover:bg-[#0369A1] text-[14px] font-semibold text-white inline-flex items-center justify-center gap-2 transition-colors"
-          >
-            <span>Đăng nhập &amp; Tiếp tục</span>
-            <ArrowRight className="size-4" />
-          </button>
-
-          {/* Active Demo Role Hint */}
-          <div className="rounded-[8px] bg-[#F0F9FF] border border-[#BAE6FD] px-3.5 py-2.5 text-[11px] text-[#475569] leading-[1.5]">
-            <span className="font-semibold text-[#0284C7]">
-              Mock Login (Sprint 2):
-            </span>{" "}
-            {activeTab === "CUSTOMER"
-              ? "Đăng nhập dưới tên Nguyễn Văn A → Chọn gói vay → Tải hồ sơ."
-              : "Đăng nhập dưới tên Alex Morgan (Loan Officer) → Dashboard & Review Workspace."}
-          </div>
-        </form>
-
-        <div className="flex items-center gap-2 text-[11px] text-[#64748B] text-center">
-          <LockKeyhole className="size-3.5 shrink-0" />
-          <span>
-            Phiên đăng nhập được bảo vệ bằng TLS 1.3 · Mọi thao tác xác nhận hồ
-            sơ đều được lưu vết tại bảng AuditLogs.
-          </span>
+        <div className="text-[12px] text-slate-600 text-center inline-flex items-center gap-1.5">
+          <ShieldCheck className="size-3.5 text-sky-700" aria-hidden="true" />
+          Thông tin cá nhân và chứng từ vay được bảo mật theo chuẩn ngân hàng số
+          Meridian.
         </div>
       </main>
     </div>

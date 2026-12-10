@@ -17,7 +17,7 @@ export const DEMO_USERS = {
     fullName: "Alex Morgan",
     initials: "AM",
     subtitle: "Loan officer",
-    identifier: "alex.morgan@meridianbank.vn",
+    identifier: "officer",
     branch: "CN TP. Hồ Chí Minh",
   },
 };
@@ -61,10 +61,11 @@ export function AuthProvider({ children }) {
   const loginAsCustomer = (
     identifier = DEMO_USERS.CUSTOMER.identifier,
     fullName = DEMO_USERS.CUSTOMER.fullName,
-    password
+    password,
+    isMockMode = import.meta.env.VITE_USE_MOCK_API === "true"
   ) => {
     clearApiCredentials();
-    if (import.meta.env.VITE_USE_MOCK_API !== "true") {
+    if (!isMockMode) {
       setApiCredentials(identifier, password);
     }
     const cleanName = fullName?.trim() || DEMO_USERS.CUSTOMER.fullName;
@@ -78,9 +79,13 @@ export function AuthProvider({ children }) {
     return next;
   };
 
-  const loginAsOfficer = (identifier = DEMO_USERS.OFFICER.identifier, password) => {
+  const loginAsOfficer = (
+    identifier = DEMO_USERS.OFFICER.identifier,
+    password,
+    isMockMode = import.meta.env.VITE_USE_MOCK_API === "true"
+  ) => {
     clearApiCredentials();
-    if (import.meta.env.VITE_USE_MOCK_API !== "true") {
+    if (!isMockMode) {
       setApiCredentials(identifier, password);
     }
     const next = {
@@ -91,16 +96,23 @@ export function AuthProvider({ children }) {
     return next;
   };
 
-  const switchRole = () => {
-    if (import.meta.env.VITE_USE_MOCK_API !== "true") {
+  const switchRole = (
+    isMockMode = import.meta.env.VITE_USE_MOCK_API === "true"
+  ) => {
+    if (!isMockMode) {
       clearApiCredentials();
       persistUser(null);
-      return;
+      return null;
     }
     if (!user || user.role === "OFFICER") {
-      return loginAsCustomer();
+      return loginAsCustomer(
+        DEMO_USERS.CUSTOMER.identifier,
+        DEMO_USERS.CUSTOMER.fullName,
+        undefined,
+        true
+      );
     }
-    return loginAsOfficer();
+    return loginAsOfficer(DEMO_USERS.OFFICER.identifier, undefined, true);
   };
 
   const logout = () => {

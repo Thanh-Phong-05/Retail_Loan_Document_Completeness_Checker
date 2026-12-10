@@ -13,6 +13,7 @@ import io.camunda.zeebe.client.api.worker.JobClient;
 import io.camunda.zeebe.spring.client.annotation.JobWorker;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Files;
@@ -23,6 +24,7 @@ import java.util.Map;
 import java.util.Set;
 
 @Component
+@ConditionalOnProperty(name = "app.camunda.enabled", havingValue = "true")
 public class OcrCheckWorker {
 
     private static final Logger log =
@@ -300,14 +302,15 @@ public class OcrCheckWorker {
         Map<String, Integer> priority = Map.of(
                 "VALID", 0,
                 "PENDING", 1,
-                "MISSING_SIGNATURE", 2,
-                "BLURRY", 3,
-                "PERIOD_GAP", 4,
-                "MISSING_BACK_SIDE", 5,
-                "MISSING", 6
+                "UNKNOWN", 2,
+                "MISSING_SIGNATURE", 3,
+                "BLURRY", 4,
+                "PERIOD_GAP", 5,
+                "MISSING_BACK_SIDE", 6,
+                "MISSING", 7
         );
 
-        return priority.get(incoming) > priority.get(current)
+        return priority.getOrDefault(incoming, 1) > priority.getOrDefault(current, 1)
                 ? incoming
                 : current;
     }

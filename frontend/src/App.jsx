@@ -9,7 +9,9 @@ import {
 
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { DossierProvider } from "./context/DossierContext";
+import { ToastProvider } from "./context/ToastContext";
 
+import AdminLoginPage from "./pages/AdminLoginPage";
 import DashboardPage from "./pages/DashboardPage";
 import LoginPage from "./pages/LoginPage";
 import MyDossiersPage from "./pages/MyDossiersPage";
@@ -25,7 +27,11 @@ function RoleRoute({ allowedRoles, children }) {
   const { user, isAuthenticated } = useAuth();
 
   if (!isAuthenticated) {
-    return <Navigate to="/login" replace />;
+    const isAdminOnly =
+      allowedRoles &&
+      allowedRoles.length === 1 &&
+      allowedRoles[0] === "OFFICER";
+    return <Navigate to={isAdminOnly ? "/admin/login" : "/login"} replace />;
   }
 
   if (
@@ -100,22 +106,27 @@ function DossierRouteRedirect() {
 
 export default function App() {
   return (
-    <AuthProvider>
-      <DossierProvider>
-        <BrowserRouter>
-          <Routes>
+    <ToastProvider>
+      <AuthProvider>
+        <DossierProvider>
+          <BrowserRouter>
+            <Routes>
 
-            {/* TRANG CHU */}
-            <Route
-              path="/"
-              element={<HomeRedirect />}
-            />
+              {/* TRANG CHU */}
+              <Route
+                path="/"
+                element={<HomeRedirect />}
+              />
 
-            {/* DANG NHAP */}
-            <Route
-              path="/login"
-              element={<LoginPage />}
-            />
+              {/* DANG NHAP RIENG BIET: KHACH HANG (/login) & ADMIN (/admin/login) */}
+              <Route
+                path="/login"
+                element={<LoginPage />}
+              />
+              <Route
+                path="/admin/login"
+                element={<AdminLoginPage />}
+              />
 
             {/* ====================================== */}
             {/* CUSTOMER ROUTES */}
@@ -215,9 +226,10 @@ export default function App() {
               element={<HomeRedirect />}
             />
 
-          </Routes>
-        </BrowserRouter>
-      </DossierProvider>
-    </AuthProvider>
+            </Routes>
+          </BrowserRouter>
+        </DossierProvider>
+      </AuthProvider>
+    </ToastProvider>
   );
 }

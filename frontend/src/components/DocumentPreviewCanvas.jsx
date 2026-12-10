@@ -6,9 +6,11 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
-  FileText,
+  Maximize2,
+  Minimize2,
   Minus,
   Plus,
+  RotateCw,
 } from "lucide-react";
 import {
    normalizeDocStatus,
@@ -26,6 +28,8 @@ export default function DocumentPreviewCanvas({
   applicationId,
   applicantName,
   document,
+  documents = [],
+  onSelectDocument,
   currentPage,
   onPageChange,
   localFileUrl,
@@ -34,6 +38,8 @@ export default function DocumentPreviewCanvas({
   onPageCountKnown,
 }) {
   const [zoom, setZoom] = useState(100);
+  const [rotation, setRotation] = useState(0);
+  const [fullscreen, setFullscreen] = useState(false);
   const [fileUrl, setFileUrl] = useState(null);
   const [fileType, setFileType] = useState("");
   const [loading, setLoading] = useState(!useMockApi && !!document);
@@ -42,7 +48,17 @@ export default function DocumentPreviewCanvas({
 
   useEffect(() => {
     setZoom(100);
+    setRotation(0);
   }, [document?.fileId]);
+
+  useEffect(() => {
+    if (!fullscreen) return;
+    const onKey = (e) => {
+      if (e.key === "Escape") setFullscreen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fullscreen]);
 
   // SUB-305.5: Load real document from Backend
   useEffect(() => {
@@ -173,75 +189,168 @@ export default function DocumentPreviewCanvas({
   };
 
   return (
-    <div className="bg-white border border-[#E2E8F0] rounded-[12px] overflow-hidden flex flex-col h-full">
-      {/* Dark PDF Toolbar matching Figma */}
-      <div className="bg-[#1E293B] text-white px-[18px] py-3 flex flex-col gap-2.5 shrink-0">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <FileText className="size-4 text-[#7DD3FC] shrink-0" />
-            <span className="text-[12px] font-medium truncate">
-              {document.fileName}
-            </span>
-          </div>
-          <span className="text-[10px] font-semibold tracking-wider text-[#94A3B8] uppercase shrink-0">
-            {ext}
+    <div
+      className={`${
+        fullscreen
+          ? "fixed inset-4 z-[85] shadow-elevated"
+          : "h-full min-h-[720px] shadow-card"
+      } bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col`}
+    >
+      {/* Multi-File Switcher Tabs (Meridian v2.0) */}
+      {documents.length > 0 && onSelectDocument && (
+        <div className="bg-[#070E1D] px-3 pt-2.5 flex items-center gap-1.5 overflow-x-auto border-b border-slate-800 shrink-0">
+          {documents.map((doc) => {
+            const active = doc.fileId === document.fileId;
+            const st = normalizeDocStatus(doc.status || doc.aiStatus);
+            const hasErr = st !== "VALID" && st !== "PENDING";
+            const anchor = normalizePageAnchor(doc.pageAnchor, doc.pageCount);
+            return (
+              <button
+                key={doc.fileId}
+                type="button"
+                onClick={() => onSelectDocument(doc, anchor || 1)}
+                className={`px-3.5 py-2 rounded-t-xl text-[12px] font-medium flex items-center gap-2 shrink-0 transition-colors ${
+                  active
+                    ? "bg-[#16233A] text-white font-semibold border-t-2 border-sky-400"
+                    : "text-slate-400 hover:text-slate-200 hover:bg-[#0F172A]"
+                }`}
+              >
+                <span
+                  className={`size-2 rounded-full shrink-0 ${
+                    hasErr ? "bg-rose-500" : "bg-emerald-400"
+                  }`}
+                />
+                <span className="truncate max-w-[180px]">{doc.fileName}</span>
+                {hasErr && anchor && (
+                  <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold tabular-nums">
+                    Tr.{anchor}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Advanced Dark PDF Toolbar */}
+      <div className="bg-[#16233A] text-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12px] shrink-0">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={!canNavigate || page <= 1}
+            onClick={() => onPageChange(Math.max(1, page - 1))}
+            className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
+            title="Trang trước"
+            aria-label="Trang trước"
+          >
+            <ChevronLeft className="size-4" aria-hidden="true" />
+          </button>
+          <span className="font-mono text-white font-semibold px-1.5 tabular-nums">
+            Trang {page} / {totalPages}
           </span>
+          <button
+            type="button"
+            disabled={!canNavigate || page >= totalPages}
+            onClick={() => onPageChange(Math.min(totalPages, page + 1))}
+            className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
+            title="Trang tiếp"
+            aria-label="Trang tiếp"
+          >
+            <ChevronRight className="size-4" aria-hidden="true" />
+          </button>
+
+          {totalPages <= 12 && (
+            <div className="hidden sm:flex items-center gap-1 ml-2 pl-2 border-l border-slate-700">
+              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => {
+                const isErrP = isDocumentError && errorPageAnchor === p;
+                return (
+                  <button
+                    key={p}
+                    type="button"
+                    disabled={!canNavigate}
+                    onClick={() => onPageChange(p)}
+                    title={
+                      isErrP ? `Trang ${p} có lỗi Page Anchor` : `Trang ${p}`
+                    }
+                    className={`size-5 rounded text-[10px] font-mono font-bold transition-colors tabular-nums ${
+                      page === p
+                        ? "bg-sky-500 text-white"
+                        : isErrP
+                        ? "bg-rose-500/30 text-rose-300 border border-rose-500/60"
+                        : "bg-white/5 text-slate-400 hover:bg-white/10"
+                    }`}
+                  >
+                    {p}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        <div className="flex items-center justify-between text-[12px] text-[#CBD5E1]">
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              disabled={!canNavigate || page <= 1}
-              onClick={() => onPageChange(Math.max(1, page - 1))}
-              className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
-              title="Trang trước"
-            >
-              <ChevronLeft className="size-3.5" />
-            </button>
-            <span className="min-w-[78px] text-center font-medium text-white">
-              Trang {page} / {totalPages}
-            </span>
-            <button
-              type="button"
-              disabled={!canNavigate || page >= totalPages}
-              onClick={() => onPageChange(Math.min(totalPages, page + 1))}
-              className="p-1 rounded hover:bg-white/10 disabled:opacity-40"
-              title="Trang tiếp"
-            >
-              <ChevronRight className="size-3.5" />
-            </button>
-          </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.max(70, z - 10))}
+            className="p-1 rounded hover:bg-white/10"
+            title="Thu nhỏ"
+            aria-label="Thu nhỏ"
+          >
+            <Minus className="size-3.5" aria-hidden="true" />
+          </button>
+          <span className="font-mono w-11 text-center text-white tabular-nums">
+            {zoom}%
+          </span>
+          <button
+            type="button"
+            onClick={() => setZoom((z) => Math.min(140, z + 10))}
+            className="p-1 rounded hover:bg-white/10"
+            title="Phóng to"
+            aria-label="Phóng to"
+          >
+            <Plus className="size-3.5" aria-hidden="true" />
+          </button>
 
-          <div className="flex items-center gap-2.5">
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.max(70, z - 10))}
-              className="p-1 rounded hover:bg-white/10"
-              title="Thu nhỏ"
-            >
-              <Minus className="size-3.5" />
-            </button>
-            <span className="w-10 text-center text-white font-medium">
-              {zoom}%
-            </span>
-            <button
-              type="button"
-              onClick={() => setZoom((z) => Math.min(140, z + 10))}
-              className="p-1 rounded hover:bg-white/10"
-              title="Phóng to"
-            >
-              <Plus className="size-3.5" />
-            </button>
-          </div>
-
+          <button
+            type="button"
+            onClick={() => setRotation((r) => (r + 90) % 360)}
+            className="ml-1 px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] inline-flex items-center gap-1.5 transition-colors"
+            title="Xoay trang 90°"
+          >
+            <RotateCw className="size-3.5" aria-hidden="true" />
+            Xoay
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setZoom(100);
+              setRotation(0);
+            }}
+            className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] transition-colors"
+            title="Đặt lại tỷ lệ 100%"
+          >
+            Vừa khung
+          </button>
+          <button
+            type="button"
+            onClick={() => setFullscreen((f) => !f)}
+            className="px-2.5 py-1 rounded bg-white/10 hover:bg-white/15 text-[11px] inline-flex items-center gap-1.5 transition-colors"
+            title="Toàn màn hình (Esc để thoát)"
+          >
+            {fullscreen ? (
+              <Minimize2 className="size-3.5" aria-hidden="true" />
+            ) : (
+              <Maximize2 className="size-3.5" aria-hidden="true" />
+            )}
+            {fullscreen ? "Thu gọn" : "Toàn màn hình"}
+          </button>
           <button
             type="button"
             onClick={handleDownload}
             disabled={loading || !!error || (!resolvedFileUrl && !mockOnly)}
-            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-white hover:text-[#7DD3FC] transition-colors disabled:opacity-40"
+            className="ml-1 px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-semibold text-[11px] inline-flex items-center gap-1.5 transition-colors disabled:opacity-40"
           >
-            <Download className="size-3.5" />
+            <Download className="size-3.5" aria-hidden="true" />
             <span>Tải xuống</span>
           </button>
         </div>
@@ -293,8 +402,11 @@ export default function DocumentPreviewCanvas({
               <img
                 src={resolvedFileUrl}
                 alt={document.fileName}
-                style={{ width: `${(540 * zoom) / 100}px` }}
-                className="h-auto block mx-auto"
+                style={{
+                  width: `${(540 * zoom) / 100}px`,
+                  transform: `rotate(${rotation}deg)`,
+                }}
+                className="h-auto block mx-auto transition-transform duration-200 origin-center"
                 onError={() => setError("Tệp ảnh bị lỗi hoặc không thể đọc.")}
               />
             </div>
@@ -315,6 +427,7 @@ export default function DocumentPreviewCanvas({
                     pageNumber={page}
                     width={540}
                     scale={zoom / 100}
+                    rotate={rotation}
                     renderTextLayer={false}
                     renderAnnotationLayer={false}
                     onLoadError={() => setError("Không thể đọc trang PDF.")}

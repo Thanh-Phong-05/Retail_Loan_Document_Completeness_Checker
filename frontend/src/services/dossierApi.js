@@ -143,6 +143,15 @@ export async function requestSupplementDossier(
   return response.data;
 }
 
+// Lấy lịch sử yêu cầu bổ sung (AuditLogs) từ Backend
+export async function getSupplementRequests(applicationId) {
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/supplement-requests`
+  );
+
+  return response.data;
+}
+
 // URL xem PDF thật từ Backend
 export function getDocumentFileUrl(applicationId, fileId) {
   return `${API_BASE_URL}/api/v1/dossiers/${encodeURIComponent(

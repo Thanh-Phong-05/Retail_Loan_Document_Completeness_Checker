@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   Clock,
   Eye,
   History,
+  Lock,
 } from "lucide-react";
 import AppLayout from "../components/AppLayout";
 import ConfirmHandoffModal from "../components/ConfirmHandoffModal";
@@ -29,6 +31,7 @@ import {
 } from "../constants/statusCodes";
 import { useAuth } from "../context/AuthContext";
 import { useDossiers } from "../context/DossierContext";
+import { useToast } from "../context/ToastContext";
 
 function formatDateTimeVi(isoStr) {
   if (!isoStr) return "19/11/2026 14:32";
@@ -63,6 +66,7 @@ export default function ReviewWorkspacePage() {
   const { applicationId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { showToast } = useToast();
   const {
     getDossier,
     fetchDossierDetail,
@@ -275,17 +279,18 @@ const handleConfirmHandoff = async (note) => {
   });
 
   if (useMockApi || result?.state === "COMPLETED") {
-    setActionSuccessMsg(
-      `Đã xác nhận bàn giao hồ sơ ${dossier.applicationId} thành công.`
-    );
+    const msg = `Đã xác nhận bàn giao hồ sơ ${dossier.applicationId} thành công`;
+    setActionSuccessMsg(msg);
+    showToast("Bàn giao tín dụng thành công", msg, "success");
     return;
   }
 
   if (result?.httpStatus === 202) {
-    setActionSuccessMsg(
+    const msg =
       `Backend đã tiếp nhận yêu cầu xác nhận hồ sơ ${dossier.applicationId}. ` +
-      `Trạng thái: ${result.state || "PENDING"}. Chưa hoàn tất bàn giao.`
-    );
+      `Trạng thái: ${result.state || "PENDING"}. Chưa hoàn tất bàn giao.`;
+    setActionSuccessMsg(msg);
+    showToast("Đã tiếp nhận xác nhận (202)", msg, "info");
     return;
   }
 
@@ -302,13 +307,19 @@ const handleConfirmHandoff = async (note) => {
       reason,
       missingDocuments,
     });
-    setActionSuccessMsg(
-      `Đã gửi yêu cầu bổ sung cho hồ sơ ${dossier.applicationId} (INCOMPLETE).`
-    );
+    const msg = `Đã gửi yêu cầu bổ sung cho hồ sơ ${dossier.applicationId} (INCOMPLETE).`;
+    setActionSuccessMsg(msg);
+    showToast("Đã gửi yêu cầu bổ sung", msg, "warning");
   };
 
   const isAlreadyReady =
     dossier.completenessStatus === "READY_FOR_CREDIT_REVIEW";
+  const isIncomplete = dossier.completenessStatus === "INCOMPLETE";
+
+  const handleSelectTabDocument = (doc, targetPage = 1) => {
+    setSelectedFileId(doc.fileId);
+    setCurrentPage(targetPage || 1);
+  };
 
   return (
     <AppLayout>
@@ -349,17 +360,37 @@ const handleConfirmHandoff = async (note) => {
             <button
               type="button"
               onClick={() => setSupplementOpen(true)}
-              className="h-[44px] px-4 rounded-[6px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[12px] font-semibold text-[#475569] transition-colors"
+              className={`h-11 px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ${
+                isIncomplete
+                  ? "bg-rose-600 hover:bg-rose-700 text-white shadow-sm ring-4 ring-rose-600/15"
+                  : "border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+              }`}
             >
-              Yêu cầu bổ sung
+              {isIncomplete && (
+                <AlertTriangle className="size-4" aria-hidden="true" />
+              )}
+              <span>
+                {isIncomplete ? "Yêu cầu bổ sung ngay" : "Yêu cầu bổ sung"}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setConfirmOpen(true)}
-              className="h-[44px] px-[18px] rounded-[6px] bg-[#0284C7] hover:bg-[#0369A1] text-[12px] font-semibold text-white inline-flex items-center gap-2 transition-colors"
+              className={`h-11 px-5 rounded-xl text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ${
+                isIncomplete
+                  ? "bg-slate-200 hover:bg-slate-300/80 text-slate-600"
+                  : "bg-sky-700 hover:bg-sky-800 text-white shadow-sm"
+              }`}
             >
-              <span>Xác nhận &amp; Chuyển xử lý</span>
-              <ArrowRight className="size-4" />
+              {isIncomplete && <Lock className="size-3.5" aria-hidden="true" />}
+              <span>
+                {isIncomplete
+                  ? "Xác nhận bàn giao (Chưa đủ điều kiện)"
+                  : "Xác nhận & Chuyển xử lý"}
+              </span>
+              {!isIncomplete && (
+                <ArrowRight className="size-4" aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>
@@ -379,11 +410,37 @@ const handleConfirmHandoff = async (note) => {
           {/* Left Checklist Card */}
           <section className="bg-white border border-[#E2E8F0] rounded-[12px] flex flex-col justify-between overflow-hidden">
             <div>
-              {/* Checklist Heading */}
-              <div className="px-[22px] pt-[18px] pb-4 border-b border-[#E2E8F0] flex flex-col gap-2">
-                <h2 className="text-[16px] font-semibold text-[#0F172A]">
-                  Checklist Rà soát Hồ sơ ({REQUIRED_DOC_ORDER.length} mục bắt buộc)
-                </h2>
+              {/* Checklist Heading + Coverage Progress */}
+              <div className="px-[22px] pt-[18px] pb-4 border-b border-slate-200 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-[15px] font-semibold text-slate-900">
+                    Checklist rà soát ({REQUIRED_DOC_ORDER.length} nhóm chứng từ)
+                  </h2>
+                  <span
+                    className={`text-[12px] font-bold tabular-nums ${
+                      validCount === REQUIRED_DOC_ORDER.length
+                        ? "text-emerald-700"
+                        : "text-rose-600"
+                    }`}
+                  >
+                    {validCount}/{REQUIRED_DOC_ORDER.length} Hợp lệ
+                  </span>
+                </div>
+
+                <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      validCount === REQUIRED_DOC_ORDER.length
+                        ? "bg-emerald-500"
+                        : "bg-amber-500"
+                    }`}
+                    style={{
+                      width: `${Math.round(
+                        (validCount / REQUIRED_DOC_ORDER.length) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                   <span className="font-semibold text-[#15803D]">
@@ -413,11 +470,11 @@ const handleConfirmHandoff = async (note) => {
                   <span className="size-1.5 rounded-full bg-[#0284C7] shrink-0" />
                   <Clock className="size-3 shrink-0" />
                   <span>
-                    Thời gian đánh giá:{" "}
+                    Thời gian kiểm tra:{" "}
                     {formatDateTimeVi(
                       dossier.evaluatedAt || dossier.versionCreatedAt
                     )}{" "}
-                    · AI/OCR &amp; DMN (Phiên bản v{dossier.version})
+                    · Phiên bản v{dossier.version}
                   </span>
                 </div>
               </div>
@@ -477,37 +534,66 @@ const handleConfirmHandoff = async (note) => {
                       >
                         {item.reason}
                       </p>
-                      {/* SUB-305.6: Error page navigation */}
-                      {item.document && (
-                        <>
-                          {!isValid &&
-                            item.status !== "PENDING" &&
-                            item.pageAnchor === null && (
-                              <p className="text-[12px] text-[#B45309]">
-                                Không xác định được trang lỗi.
-                              </p>
-                            )}
+                      {/* Metadata Strip: OCR Confidence + SHA-256 Verified (or Missing) */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[10px]">
+                        <div className="flex items-center gap-1.5 font-mono">
+                          {item.document ? (
+                            <>
+                              {typeof item.document.confidence === "number" && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold tabular-nums">
+                                  OCR {Math.round(item.document.confidence <= 1 ? item.document.confidence * 100 : item.document.confidence)}%
+                                </span>
+                              )}
+                              {item.document.fileHashSha256 ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">
+                                  SHA-256 ✓
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                                  Đã tải lên
+                                </span>
+                              )}
+                              {item.document.pageCount > 0 && (
+                                <span className="text-slate-400 tabular-nums">
+                                  {item.document.pageCount} trang
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-semibold">
+                              Chưa có tệp
+                            </span>
+                          )}
+                        </div>
 
+                        {item.document && (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleJumpToPage(item);
                             }}
-                            className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0284C7] hover:underline w-fit"
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-600 hover:underline"
                           >
-                            <Eye className="size-[15px]" />
-
+                            <Eye className="size-3.5" aria-hidden="true" />
                             <span>
                               {!isValid &&
                               item.status !== "PENDING" &&
                               item.pageAnchor !== null
                                 ? `Xem lỗi tại Trang ${item.pageAnchor} →`
-                                : "Xem tài liệu →"}
+                                : "Xem PDF →"}
                             </span>
                           </button>
-                        </>
-                      )}
+                        )}
+                      </div>
+                      {item.document &&
+                        !isValid &&
+                        item.status !== "PENDING" &&
+                        item.pageAnchor === null && (
+                          <p className="text-[11px] text-amber-700">
+                            Không xác định được trang lỗi.
+                          </p>
+                        )}
 
                     </div>
                   );
@@ -539,6 +625,8 @@ const handleConfirmHandoff = async (note) => {
               applicationId={dossier.applicationId}
               applicantName={dossier.applicantName}
               document={activeDoc}
+              documents={dossier.documents || []}
+              onSelectDocument={handleSelectTabDocument}
               currentPage={currentPage}
               onPageChange={setCurrentPage}
               localFileUrl={
@@ -565,33 +653,51 @@ const handleConfirmHandoff = async (note) => {
           </section>
         </div>
 
-        {/* Compact Audit Log History */}
+        {/* Vertical Audit Trail & Version Timeline */}
         {dossier.auditLogs?.length > 0 && (
-          <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-5 flex flex-col gap-3">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F172A]">
-              <History className="size-4 text-[#0284C7]" />
-              <span>Nhật ký kiểm toán (Audit Logs)</span>
+          <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-card">
+            <div className="flex items-center justify-between mb-5">
+              <div className="flex items-center gap-2 text-[14px] font-bold text-slate-900">
+                <History className="size-4 text-sky-600" aria-hidden="true" />
+                <span>Lịch sử Phiên bản &amp; Nhật ký kiểm toán (Audit Trail)</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {dossier.auditLogs.length} sự kiện
+              </span>
             </div>
-            <div className="flex flex-col gap-2">
-              {dossier.auditLogs.map((log) => (
-                <div
-                  key={log.auditLogId}
-                  className="text-[12px] flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] last:border-b-0 pb-2 last:pb-0"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569]">
+            <div className="relative pl-5 border-l-2 border-slate-200 flex flex-col gap-4">
+              {dossier.auditLogs.map((log, idx) => {
+                const act = String(log.action || "").toUpperCase();
+                const dotCol = act.includes("INCOMPLETE") || act.includes("SUPPLEMENT")
+                  ? "bg-rose-500"
+                  : act.includes("CONFIRM") || act.includes("READY")
+                  ? "bg-emerald-500"
+                  : act.includes("OCR") || act.includes("DMN")
+                  ? "bg-sky-500"
+                  : "bg-slate-400";
+                return (
+                  <div key={log.auditLogId || idx} className="relative">
+                    <span
+                      className={`absolute -left-[25px] top-1 size-3 rounded-full ring-4 ring-white ${dotCol}`}
+                      aria-hidden="true"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-slate-900">
+                        {log.actor || "Hệ thống"}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                        {formatDateTimeVi(log.createdAt)}
+                      </span>
+                    </div>
+                    <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-mono text-slate-600">
                       {log.action}
                     </span>
-                    <span className="font-medium text-[#0F172A]">
-                      {log.actor}:
-                    </span>
-                    <span className="text-[#475569]">{log.details}</span>
+                    <p className="text-[12px] text-slate-600 mt-1 leading-snug">
+                      {log.details}
+                    </p>
                   </div>
-                  <span className="text-[11px] text-[#64748B]">
-                    {formatDateTimeVi(log.createdAt)}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}

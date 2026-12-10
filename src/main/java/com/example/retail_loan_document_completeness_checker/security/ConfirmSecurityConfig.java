@@ -33,6 +33,7 @@ public class ConfirmSecurityConfig {
     @Bean
     SecurityFilterChain confirmSecurityFilterChain(HttpSecurity http, Environment environment) throws Exception {
         boolean testProfile = isTestProfile(environment);
+        boolean prodProfile = isProdProfile(environment);
 
         http.securityMatcher("/api/v1/**")
                 .cors(Customizer.withDefaults())
@@ -46,13 +47,20 @@ public class ConfirmSecurityConfig {
                                 "CONFIRM_ACCESS_DENIED")))
                 .formLogin(login -> login.disable());
 
-        if (testProfile) {
+        if (testProfile || prodProfile) {
             http.csrf(csrf -> csrf.requireCsrfProtectionMatcher(request ->
-                            HttpMethod.POST.matches(request.getMethod()) && CONFIRM_ROUTES.matches(request)))
-                    .httpBasic(basic -> basic.disable());
+                    HttpMethod.POST.matches(request.getMethod()) && CONFIRM_ROUTES.matches(request)));
         } else {
-            http.csrf(csrf -> csrf.disable())
-                    .httpBasic(Customizer.withDefaults());
+            http.csrf(csrf -> csrf.disable());
+        }
+
+        if (testProfile) {
+            http.httpBasic(basic -> basic.disable());
+        } else {
+            http.httpBasic(basic -> basic.authenticationEntryPoint((request, response, exception) ->
+                    sendProblem(response, HttpStatus.UNAUTHORIZED,
+                            "Invalid authentication credentials",
+                            "AUTHENTICATION_FAILED")));
         }
 
         return http.build();
@@ -73,12 +81,24 @@ public class ConfirmSecurityConfig {
                 User.withUsername("officer")
                         .password("{noop}officer123")
                         .roles("OFFICER")
+                        .build(),
+                User.withUsername("customer")
+                        .password("{noop}customer123")
+                        .roles("CUSTOMER")
+                        .build(),
+                User.withUsername("079099001234")
+                        .password("{noop}customer123")
+                        .roles("CUSTOMER")
                         .build()
         );
     }
 
     private static boolean isTestProfile(Environment environment) {
         return Arrays.asList(environment.getActiveProfiles()).contains("test");
+    }
+
+    private static boolean isProdProfile(Environment environment) {
+        return Arrays.asList(environment.getActiveProfiles()).contains("prod");
     }
 
     private static String requestPath(HttpServletRequest request) {

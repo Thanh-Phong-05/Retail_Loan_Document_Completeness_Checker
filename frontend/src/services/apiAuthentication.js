@@ -5,6 +5,10 @@ export function clearApiCredentials() {
   authorization = undefined;
 }
 
+export function hasApiCredentials() {
+  return Boolean(authorization);
+}
+
 export function setApiCredentials(username, password) {
   clearApiCredentials();
   if (typeof username !== "string" || !username.trim() || /[:\r\n]/.test(username)

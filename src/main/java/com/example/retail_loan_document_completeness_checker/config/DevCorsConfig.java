@@ -2,28 +2,30 @@ package com.example.retail_loan_document_completeness_checker.config;
 
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 import java.util.Arrays;
 
 @Configuration(proxyBeanMethods = false)
+@Profile("dev | (!test & !prod)")
 public class DevCorsConfig implements WebMvcConfigurer {
 
-    @Value("${app.cors.allowed-origins:http://localhost:5173}")
+    @Value("${app.cors.allowed-origins:http://localhost:5173,http://localhost:3000}")
     private String allowedOrigins;
 
     @Override
     public void addCorsMappings(CorsRegistry registry) {
         String[] origins = Arrays.stream(allowedOrigins.split(","))
                 .map(String::trim)
+                .filter(origin -> !origin.isEmpty())
                 .toArray(String[]::new);
 
-        registry.addMapping("/api/**")
+        registry.addMapping("/api/v1/dossiers/**")
                 .allowedOrigins(origins)
-                .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS")
-                .allowedHeaders("*")
-                .allowCredentials(true)
+                .allowedMethods("GET", "POST")
+                .allowedHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN")
                 .maxAge(3600);
     }
 }
