@@ -19,7 +19,7 @@ public class PersistedDossierFileScope implements DossierFileScope {
     @Transactional(readOnly = true)
     public boolean mayRead(Authentication actor, String applicationId) {
         if (!isIdentified(actor)) return false;
-        if (hasRole(actor, "OFFICER")) return true;
+        if (hasRole(actor, "OFFICER") || hasRole(actor, "REVIEWER")) return true;
         if (!hasRole(actor, "CUSTOMER")) return false;
         // Java equality is intentional: SQL Server's default collation may ignore case/accents.
         return applications.findById(applicationId)
