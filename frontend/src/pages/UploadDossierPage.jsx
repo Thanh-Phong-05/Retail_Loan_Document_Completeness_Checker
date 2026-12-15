@@ -37,15 +37,54 @@ function formatBytes(bytes) {
 }
 
 function guessDocTypeFromName(name = "") {
-  const l = name.toLowerCase();
-  if (l.includes("cccd") || l.includes("cmnd") || l.includes("id_"))
+  const normalized = String(name)
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "d")
+    .toLowerCase()
+    .replace(/[\s_-]+/g, "");
+
+  if (
+    normalized.includes("cccd") ||
+    normalized.includes("cmnd") ||
+    normalized.includes("cancuoc") ||
+    normalized.includes("chungminh") ||
+    normalized.includes("nationalid") ||
+    normalized.includes("idcard")
+  ) {
     return { type: "NATIONAL_ID", label: "CCCD 2 mặt" };
-  if (l.includes("hop_dong") || l.includes("hdld") || l.includes("labor"))
+  }
+  if (
+    normalized.includes("hopdong") ||
+    normalized.includes("hdld") ||
+    normalized.includes("laodong") ||
+    normalized.includes("labor") ||
+    normalized.includes("contract")
+  ) {
     return { type: "LABOR_CONTRACT", label: "Hợp đồng lao động" };
-  if (l.includes("sao_ke") || l.includes("saoke") || l.includes("statement"))
+  }
+  if (
+    normalized.includes("saoke") ||
+    normalized.includes("luong") ||
+    normalized.includes("statement") ||
+    normalized.includes("payslip") ||
+    normalized.includes("bankstatement")
+  ) {
     return { type: "BANK_STATEMENT", label: "Sao kê lương" };
-  if (l.includes("don_") || l.includes("loan") || l.includes("de_nghi"))
+  }
+  if (
+    normalized.includes("dondangky") ||
+    normalized.includes("dondenghi") ||
+    normalized.includes("dondeghi") ||
+    normalized.includes("donvay") ||
+    normalized.includes("dangkyvay") ||
+    normalized.includes("denghivay") ||
+    normalized.includes("loanapplication") ||
+    normalized.includes("loan")
+  ) {
     return { type: "LOAN_APPLICATION", label: "Đơn đăng ký vay" };
+  }
   return { type: "OTHER", label: "Chứng từ đính kèm" };
 }
 
@@ -200,18 +239,39 @@ export default function UploadDossierPage() {
         files,
       });
       setUploadedResult(created);
+      if (!isSupplementMode) {
+        setDraftLoan((prev) => ({ ...prev, applicationId: "" }));
+      }
       showToast(
         "Đã nộp hồ sơ thành công",
         `Hồ sơ ${cleanId} đã được tiếp nhận và đang kiểm tra.`,
         "success"
       );
     } catch (err) {
-      setError(
+      const status = err?.response?.status;
+      const rawMsg =
         err?.response?.data?.detail ||
-          err?.response?.data?.message ||
-          err?.message ||
-          "Không thể gửi hồ sơ lúc này. Vui lòng thử lại."
-      );
+        err?.response?.data?.message ||
+        err?.message ||
+        "";
+      if (status === 403 || rawMsg.toLowerCase().includes("no verified access")) {
+        const freshId = `APP-2026-${Math.floor(100 + Math.random() * 900)}`;
+        if (!isSupplementMode) {
+          setApplicationId(freshId);
+          setDraftLoan((prev) => ({ ...prev, applicationId: freshId }));
+          setError(
+            `Mã hồ sơ ${cleanId} đã thuộc về một tài khoản khác nên không thể ghi đè. Hệ thống đã tự cấp mã hồ sơ mới (${freshId}) — bạn chỉ cần bấm "Gửi hồ sơ" lại nhé.`
+          );
+        } else {
+          setError(
+            `Tài khoản hiện tại không có quyền nộp bổ sung cho hồ sơ ${cleanId}. Vui lòng đăng nhập đúng tài khoản chủ hồ sơ.`
+          );
+        }
+      } else {
+        setError(
+          rawMsg || "Không thể gửi hồ sơ lúc này. Vui lòng thử lại."
+        );
+      }
     } finally {
       setSubmitting(false);
     }

@@ -22,7 +22,7 @@ public class DevCorsConfig implements WebMvcConfigurer {
                 .filter(origin -> !origin.isEmpty())
                 .toArray(String[]::new);
 
-        registry.addMapping("/api/v1/dossiers/**")
+        registry.addMapping("/api/v1/**")
                 .allowedOrigins(origins)
                 .allowedMethods("GET", "POST")
                 .allowedHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN")

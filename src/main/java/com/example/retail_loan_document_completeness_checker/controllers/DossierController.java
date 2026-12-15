@@ -3,9 +3,12 @@ package com.example.retail_loan_document_completeness_checker.controllers;
 import com.example.retail_loan_document_completeness_checker.dto.ConfirmDossierRequest;
 import com.example.retail_loan_document_completeness_checker.dto.DocumentContent;
 import com.example.retail_loan_document_completeness_checker.dto.DossierResponse;
+import com.example.retail_loan_document_completeness_checker.dto.ReviewDocumentRequest;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
 import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
+import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
 import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
 import com.example.retail_loan_document_completeness_checker.services.ConfirmService;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
@@ -25,6 +28,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -37,6 +41,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.Map;
 
 @Validated
 @RestController
@@ -170,5 +175,39 @@ public class DossierController {
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header(HttpHeaders.CONTENT_DISPOSITION, contentDisposition.toString())
                 .body(content.resource());
+    }
+
+    @PatchMapping(value = "/{applicationId}/files/{fileId}/review", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<DossierResponse> reviewDocument(
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String fileId,
+            @Valid @RequestBody ReviewDocumentRequest request,
+            Authentication authentication
+    ) {
+        boolean staff = PersistedDossierFileScope.isIdentified(authentication)
+                && (PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                        || PersistedDossierFileScope.hasRole(authentication, "REVIEWER"));
+        if (!staff) {
+            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "DOCUMENT_REVIEW_DENIED");
+        }
+        DossierResponse updated = dossierService.reviewDocument(
+                applicationId, fileId, request, authentication.getName());
+        return ResponseEntity.ok(updated);
+    }
+
+    @GetMapping(value = "/{applicationId}/export", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<Map<String, Object>> exportEvidencePackage(
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
+            Authentication authentication
+    ) {
+        fileAuthorization.requireRead(authentication, applicationId);
+        String exportedBy = authentication != null ? authentication.getName() : "anonymous";
+        Map<String, Object> evidencePackage = dossierService.exportEvidencePackage(applicationId, exportedBy);
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename("Evidence_" + applicationId + ".json", StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .body(evidencePackage);
     }
 }

@@ -38,6 +38,17 @@ export async function analyzeUploadedFiles({
   return response.data;
 }
 
+// Đăng ký tài khoản Khách hàng mới
+export async function registerCustomer({ identifier, fullName, phone, password }) {
+  const response = await apiClient.post("/api/v1/auth/register", {
+    identifier,
+    fullName,
+    phone,
+    password,
+  });
+  return response.data;
+}
+
 // Upload hồ sơ
 export async function uploadDossier({
   applicationId,
@@ -151,6 +162,64 @@ export async function getSupplementRequests(applicationId) {
     `/api/v1/dossiers/${encodeURIComponent(applicationId)}/supplement-requests`
   );
 
+  return response.data;
+}
+
+// P1.2: Cán bộ rà soát/chỉnh sửa từng chứng từ (Human-in-the-loop)
+export async function reviewDossierFile(
+  applicationId,
+  fileId,
+  { decision, overrideDocType, note }
+) {
+  const response = await apiClient.patch(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/files/${encodeURIComponent(fileId)}/review`,
+    {
+      decision: decision || null,
+      overrideDocType: overrideDocType || null,
+      note: note ?? null,
+    }
+  );
+
+  return response.data;
+}
+
+// P1.1: Xuất gói bằng chứng chuẩn RFP (DAT 01-06 / ARC 05)
+export async function exportDossierEvidence(applicationId) {
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/export`
+  );
+
+  return response.data;
+}
+
+// P2.1: Quản lý Ngoại lệ / Miễn giảm có kiểm soát (Maker-Checker - RFP REV 02, REV 05)
+export async function listDossierExceptions(applicationId) {
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/exceptions`
+  );
+  return response.data;
+}
+
+export async function createDossierException(
+  applicationId,
+  { docType, basis, scope, expiryDays }
+) {
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/exceptions`,
+    { docType, basis, scope, expiryDays }
+  );
+  return response.data;
+}
+
+export async function decideDossierException(
+  applicationId,
+  exceptionId,
+  { decision, note }
+) {
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/exceptions/${encodeURIComponent(exceptionId)}/decide`,
+    { decision, note }
+  );
   return response.data;
 }
 

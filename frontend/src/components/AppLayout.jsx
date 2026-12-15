@@ -34,7 +34,7 @@ export default function AppLayout({ children }) {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
-  const [notifRead, setNotifRead] = useState(false);
+  const [seenNotifSig, setSeenNotifSig] = useState("");
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
 
@@ -99,9 +99,15 @@ export default function AppLayout({ children }) {
     });
   }, [searchableDossiers, isCustomer]);
 
-  const unreadCount = notifRead
-    ? 0
-    : notifications.filter((n) => n.tone !== "success").length;
+  const notifSignature = useMemo(
+    () => notifications.map((n) => `${n.id}:${n.tone}:${n.time}`).join("|"),
+    [notifications]
+  );
+
+  const unreadCount =
+    seenNotifSig === notifSignature
+      ? 0
+      : notifications.filter((n) => n.tone !== "success").length;
 
   const cmdMatches = useMemo(() => {
     const q = cmdQuery.trim().toLowerCase();
@@ -218,13 +224,19 @@ export default function AppLayout({ children }) {
               sidebarCollapsed ? "justify-center" : "justify-between px-2"
             }`}
           >
-            <div className="flex items-center gap-2.5 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              title="Tải lại trang"
+              aria-label="Tải lại trang"
+              className="flex items-center gap-2.5 overflow-hidden text-left rounded-lg hover:opacity-90 transition-opacity"
+            >
               <div className="size-9 rounded-lg bg-sky-700 flex items-center justify-center shrink-0">
                 <Landmark className="size-5 text-white" aria-hidden="true" />
               </div>
               {!sidebarCollapsed && (
                 <div>
-                  <div className="text-[18px] font-semibold tracking-tight leading-none">
+                  <div className="text-[18px] font-semibold tracking-tight leading-none text-white">
                     meridian
                   </div>
                   <div className="text-[11px] font-medium text-slate-400 mt-1">
@@ -232,7 +244,7 @@ export default function AppLayout({ children }) {
                   </div>
                 </div>
               )}
-            </div>
+            </button>
 
             {!sidebarCollapsed && (
               <button
@@ -408,7 +420,13 @@ export default function AppLayout({ children }) {
               <button
                 type="button"
                 onClick={() => {
-                  setNotifOpen((prev) => !prev);
+                  setNotifOpen((prev) => {
+                    const next = !prev;
+                    if (next) {
+                      setSeenNotifSig(notifSignature);
+                    }
+                    return next;
+                  });
                   setMenuOpen(false);
                 }}
                 aria-label="Thông báo hệ thống"
@@ -431,14 +449,10 @@ export default function AppLayout({ children }) {
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setNotifRead(true);
-                        setNotifOpen(false);
-                        showToast("Đã đánh dấu tất cả đã đọc", "", "info");
-                      }}
-                      className="text-[11px] font-semibold text-sky-600 hover:underline"
+                      onClick={() => setNotifOpen(false)}
+                      className="text-[11px] font-semibold text-slate-500 hover:text-slate-800"
                     >
-                      Đánh dấu đã đọc
+                      Đóng
                     </button>
                   </div>
                   <div className="divide-y divide-slate-100 max-h-80 overflow-y-auto">

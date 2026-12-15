@@ -14,6 +14,7 @@ public interface ConfirmOperationRepository extends JpaRepository<ConfirmOperati
     Optional<ConfirmOperation> findByApplicationIdAndDossierVersion(String applicationId, long dossierVersion);
     boolean existsByApplicationIdAndStateIn(String applicationId, List<ConfirmOperation.State> states);
     List<ConfirmOperation> findByStateIn(List<ConfirmOperation.State> states);
+    List<ConfirmOperation> findByApplicationIdOrderByCreatedAtDesc(String applicationId);
 
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("select operation from ConfirmOperation operation where operation.id = :id")

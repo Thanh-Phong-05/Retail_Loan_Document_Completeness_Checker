@@ -1,11 +1,30 @@
-// Request credentials live only in this page's memory. UI role/name is not an access grant.
-let authorization;
+// Request credentials live in memory and current-tab sessionStorage so page reload keeps the active session.
+// They are automatically cleared when the tab closes or when clearApiCredentials() is called.
+const AUTH_SESSION_KEY = "meridian_api_auth_session_v1";
+
+function readSessionAuthorization() {
+  try {
+    return globalThis.sessionStorage?.getItem(AUTH_SESSION_KEY) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+let authorization = readSessionAuthorization();
 
 export function clearApiCredentials() {
   authorization = undefined;
+  try {
+    globalThis.sessionStorage?.removeItem(AUTH_SESSION_KEY);
+  } catch {
+    // Ignore storage access errors
+  }
 }
 
 export function hasApiCredentials() {
+  if (!authorization) {
+    authorization = readSessionAuthorization();
+  }
   return Boolean(authorization);
 }
 
@@ -17,6 +36,11 @@ export function setApiCredentials(username, password) {
   }
   const bytes = new TextEncoder().encode(`${username.trim()}:${password}`);
   authorization = `Basic ${btoa(String.fromCharCode(...bytes))}`;
+  try {
+    globalThis.sessionStorage?.setItem(AUTH_SESSION_KEY, authorization);
+  } catch {
+    // Ignore storage quota/access errors
+  }
 }
 
 export function applyApiCredentials(config, trustedBaseUrl, pageOrigin = globalThis.location?.origin) {

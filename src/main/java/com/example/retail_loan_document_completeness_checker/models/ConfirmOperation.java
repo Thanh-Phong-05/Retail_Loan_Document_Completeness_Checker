@@ -54,6 +54,7 @@ public class ConfirmOperation {
     @Column(name = "attempts", nullable = false)
     private int attempts;
     @Column(name = "last_error", length = 200)
+    @Nationalized
     private String lastError;
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;

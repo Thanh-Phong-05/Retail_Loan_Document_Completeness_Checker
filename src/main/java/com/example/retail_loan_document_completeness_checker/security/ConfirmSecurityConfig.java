@@ -1,7 +1,9 @@
 package com.example.retail_loan_document_completeness_checker.security;
 
+import com.example.retail_loan_document_completeness_checker.repositories.AppUserRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -67,11 +69,18 @@ public class ConfirmSecurityConfig {
     }
 
     @Bean
-    UserDetailsService confirmUserDetailsService(Environment environment) {
+    UserDetailsService confirmUserDetailsService(
+            Environment environment,
+            ObjectProvider<AppUserRepository> userRepositoryProvider
+    ) {
         if (isTestProfile(environment)) {
             return username -> {
                 throw new UsernameNotFoundException("No production users are configured");
             };
+        }
+        AppUserRepository userRepository = userRepositoryProvider.getIfAvailable();
+        if (userRepository != null) {
+            return new DatabaseUserDetailsService(userRepository);
         }
         return new InMemoryUserDetailsManager(
                 User.withUsername("reviewer")

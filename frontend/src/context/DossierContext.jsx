@@ -14,8 +14,8 @@ const DOSSIERS_STORAGE_KEY = "meridian_dossiers_v1";
 const DRAFT_STORAGE_KEY = "meridian_loan_draft_v1";
 
 const DEFAULT_DRAFT_LOAN = {
-  applicationId: "APP-2026-007",
-  applicantName: "Nguyễn Văn A",
+  applicationId: "",
+  applicantName: "",
   productType: PRODUCT_TYPES.UNSECURED_SALARIED_LOAN,
   loanAmount: "100.000.000 VNĐ",
   termAndBranch: "24 tháng · CN TP. Hồ Chí Minh",
@@ -38,7 +38,9 @@ function loadStoredDossiers() {
 
 function loadStoredDraft() {
   try {
-    const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    // Clean up legacy localStorage draft that could leak another account's applicationId
+    localStorage.removeItem(DRAFT_STORAGE_KEY);
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
     if (raw) return { ...DEFAULT_DRAFT_LOAN, ...JSON.parse(raw) };
   } catch {
     // Fallback
@@ -95,7 +97,8 @@ function computeSummaryNote(docs = [], completenessStatus) {
 function normalizeBackendDossier(d) {
   const docs = (d.documents || []).map((doc) => ({
     ...doc,
-    docType: normalizeDocType(doc.docType),
+    machineDocType: normalizeDocType(doc.docType),
+    docType: normalizeDocType(doc.reviewerOverrideDocType || doc.docType),
     status: normalizeDocStatus(doc.status),
   }));
   return {
@@ -105,6 +108,7 @@ function normalizeBackendDossier(d) {
     evaluatedAt: d.evaluatedAt || d.versionCreatedAt,
     summaryNote:
       d.summaryNote || computeSummaryNote(docs, d.completenessStatus),
+    readinessStale: Boolean(d.readinessStale),
     documents: docs,
     auditLogs: d.auditLogs || [],
   };
@@ -137,7 +141,7 @@ export function DossierProvider({ children }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(
+      sessionStorage.setItem(
         DRAFT_STORAGE_KEY,
         JSON.stringify(draftLoan)
       );
@@ -624,6 +628,32 @@ export function DossierProvider({ children }) {
     return result;
   };
 
+  const reviewDocument = async (
+    applicationId,
+    fileId,
+    { decision, overrideDocType, note }
+  ) => {
+    if (useMockApi) return null;
+    const raw = await dossierApi.reviewDossierFile(applicationId, fileId, {
+      decision,
+      overrideDocType,
+      note,
+    });
+    const normalized = normalizeBackendDossier(raw);
+    setDossiers((prev) =>
+      prev.map((d) =>
+        d.applicationId === applicationId
+          ? { ...d, ...normalized, auditLogs: d.auditLogs || [] }
+          : d
+      )
+    );
+    return normalized;
+  };
+
+  const exportEvidence = async (applicationId) => {
+    return dossierApi.exportDossierEvidence(applicationId);
+  };
+
   const resetDemoData = () => {
     setDossiers(INITIAL_MOCK_DOSSIERS);
     setDraftLoan(DEFAULT_DRAFT_LOAN);
@@ -653,6 +683,8 @@ export function DossierProvider({ children }) {
         submitUpload,
         confirmHandoff,
         requestSupplement,
+        reviewDocument,
+        exportEvidence,
         resetDemoData,
       }}
     >

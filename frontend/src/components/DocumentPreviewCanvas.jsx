@@ -193,12 +193,12 @@ export default function DocumentPreviewCanvas({
       className={`${
         fullscreen
           ? "fixed inset-4 z-[85] shadow-elevated"
-          : "h-full min-h-[720px] shadow-card"
+          : "h-full min-h-[700px] shadow-card w-full min-w-0"
       } bg-white border border-slate-200 rounded-2xl overflow-hidden flex flex-col`}
     >
       {/* Multi-File Switcher Tabs (Meridian v2.0) */}
       {documents.length > 0 && onSelectDocument && (
-        <div className="bg-[#070E1D] px-3 pt-2.5 flex items-center gap-1.5 overflow-x-auto border-b border-slate-800 shrink-0">
+        <div className="bg-[#070E1D] px-3 pt-2.5 flex items-center gap-1.5 overflow-x-auto max-w-full border-b border-slate-800 shrink-0">
           {documents.map((doc) => {
             const active = doc.fileId === document.fileId;
             const st = normalizeDocStatus(doc.status || doc.aiStatus);
@@ -209,7 +209,8 @@ export default function DocumentPreviewCanvas({
                 key={doc.fileId}
                 type="button"
                 onClick={() => onSelectDocument(doc, anchor || 1)}
-                className={`px-3.5 py-2 rounded-t-xl text-[12px] font-medium flex items-center gap-2 shrink-0 transition-colors ${
+                title={doc.fileName}
+                className={`px-3 py-2 rounded-t-xl text-[12px] font-medium flex items-center gap-2 shrink-0 transition-colors ${
                   active
                     ? "bg-[#16233A] text-white font-semibold border-t-2 border-sky-400"
                     : "text-slate-400 hover:text-slate-200 hover:bg-[#0F172A]"
@@ -220,7 +221,7 @@ export default function DocumentPreviewCanvas({
                     hasErr ? "bg-rose-500" : "bg-emerald-400"
                   }`}
                 />
-                <span className="truncate max-w-[180px]">{doc.fileName}</span>
+                <span className="truncate max-w-[140px]">{doc.fileName}</span>
                 {hasErr && anchor && (
                   <span className="px-1.5 py-0.5 rounded bg-rose-500/20 text-rose-300 text-[10px] font-bold tabular-nums">
                     Tr.{anchor}
@@ -233,7 +234,7 @@ export default function DocumentPreviewCanvas({
       )}
 
       {/* Advanced Dark PDF Toolbar */}
-      <div className="bg-[#16233A] text-slate-200 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[12px] shrink-0">
+      <div className="bg-[#16233A] text-slate-200 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px] shrink-0">
         <div className="flex items-center gap-1.5">
           <button
             type="button"

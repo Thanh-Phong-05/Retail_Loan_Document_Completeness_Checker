@@ -1,7 +1,8 @@
 import { createContext, useContext, useState } from "react";
-import { clearApiCredentials, setApiCredentials } from "../services/apiAuthentication";
+import { clearApiCredentials, hasApiCredentials, setApiCredentials } from "../services/apiAuthentication";
 
-const STORAGE_KEY = "meridian_mock_auth_user_v1";
+const STORAGE_KEY = "meridian_auth_user_session_v1";
+const LEGACY_STORAGE_KEY = "meridian_mock_auth_user_v1";
 
 export const DEMO_USERS = {
   CUSTOMER: {
@@ -25,10 +26,13 @@ export const DEMO_USERS = {
 const AuthContext = createContext(null);
 
 function readStoredUser() {
-  // A stored demo profile cannot restore the in-memory Basic credentials.
-  if (import.meta.env.VITE_USE_MOCK_API !== "true") return null;
+  const isMock = import.meta.env.VITE_USE_MOCK_API === "true";
+  // In real API mode, only restore the user profile when active tab credentials are still present.
+  if (!isMock && !hasApiCredentials()) return null;
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = isMock
+      ? localStorage.getItem(LEGACY_STORAGE_KEY)
+      : sessionStorage.getItem(STORAGE_KEY);
     return raw ? JSON.parse(raw) : null;
   } catch {
     return null;
@@ -41,10 +45,16 @@ export function AuthProvider({ children }) {
   const persistUser = (nextUser) => {
     setUser(nextUser);
     try {
+      const isMock = import.meta.env.VITE_USE_MOCK_API === "true";
       if (nextUser) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(nextUser));
+        if (isMock) {
+          localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(nextUser));
+        } else {
+          sessionStorage.setItem(STORAGE_KEY, JSON.stringify(nextUser));
+        }
       } else {
-        localStorage.removeItem(STORAGE_KEY);
+        sessionStorage.removeItem(STORAGE_KEY);
+        localStorage.removeItem(LEGACY_STORAGE_KEY);
       }
     } catch {
       // Ignore storage quota errors
@@ -58,6 +68,15 @@ export function AuthProvider({ children }) {
     return (parts[parts.length - 2][0] + parts[parts.length - 1][0]).toUpperCase();
   };
 
+  const clearLoanDraft = () => {
+    try {
+      sessionStorage.removeItem("meridian_loan_draft_v1");
+      localStorage.removeItem("meridian_loan_draft_v1");
+    } catch {
+      // Ignore storage access errors
+    }
+  };
+
   const loginAsCustomer = (
     identifier = DEMO_USERS.CUSTOMER.identifier,
     fullName = DEMO_USERS.CUSTOMER.fullName,
@@ -65,6 +84,7 @@ export function AuthProvider({ children }) {
     isMockMode = import.meta.env.VITE_USE_MOCK_API === "true"
   ) => {
     clearApiCredentials();
+    clearLoanDraft();
     if (!isMockMode) {
       setApiCredentials(identifier, password);
     }
@@ -85,6 +105,7 @@ export function AuthProvider({ children }) {
     isMockMode = import.meta.env.VITE_USE_MOCK_API === "true"
   ) => {
     clearApiCredentials();
+    clearLoanDraft();
     if (!isMockMode) {
       setApiCredentials(identifier, password);
     }
@@ -117,6 +138,7 @@ export function AuthProvider({ children }) {
 
   const logout = () => {
     clearApiCredentials();
+    clearLoanDraft();
     persistUser(null);
   };
 

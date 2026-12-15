@@ -15,6 +15,7 @@ import AdminLoginPage from "./pages/AdminLoginPage";
 import DashboardPage from "./pages/DashboardPage";
 import LoginPage from "./pages/LoginPage";
 import MyDossiersPage from "./pages/MyDossiersPage";
+import RegisterPage from "./pages/RegisterPage";
 import ReviewWorkspacePage from "./pages/ReviewWorkspacePage";
 import SelectPackagePage from "./pages/SelectPackagePage";
 import UploadDossierPage from "./pages/UploadDossierPage";
@@ -118,10 +119,14 @@ export default function App() {
                 element={<HomeRedirect />}
               />
 
-              {/* DANG NHAP RIENG BIET: KHACH HANG (/login) & ADMIN (/admin/login) */}
+              {/* DANG NHAP & DANG KY */}
               <Route
                 path="/login"
                 element={<LoginPage />}
+              />
+              <Route
+                path="/register"
+                element={<RegisterPage />}
               />
               <Route
                 path="/admin/login"

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import {
   ArrowRight,
   Clock,
@@ -42,8 +42,12 @@ export default function LoginPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
-  const [identifier, setIdentifier] = useState(DEMO_USERS.CUSTOMER.identifier);
-  const [customerName, setCustomerName] = useState(DEMO_USERS.CUSTOMER.fullName);
+  const [identifier, setIdentifier] = useState(
+    () => searchParams.get("cccd") || DEMO_USERS.CUSTOMER.identifier
+  );
+  const [customerName, setCustomerName] = useState(
+    () => searchParams.get("name") || DEMO_USERS.CUSTOMER.fullName
+  );
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [remember, setRemember] = useState(true);
@@ -323,6 +327,16 @@ export default function LoginPage() {
               <ArrowRight className="size-4" aria-hidden="true" />
             </button>
           </form>
+
+          <div className="pt-3 border-t border-slate-100 flex items-center justify-between text-[12px]">
+            <span className="text-slate-600">Chưa có tài khoản vay vốn?</span>
+            <Link
+              to="/register"
+              className="font-semibold text-sky-700 hover:underline"
+            >
+              Đăng ký ngay →
+            </Link>
+          </div>
         </div>
 
         <div className="text-[12px] text-slate-600 text-center inline-flex items-center gap-1.5">
