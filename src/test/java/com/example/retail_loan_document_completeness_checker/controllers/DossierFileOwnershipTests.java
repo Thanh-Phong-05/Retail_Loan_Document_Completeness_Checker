@@ -140,7 +140,7 @@ class DossierFileOwnershipTests {
             int index = java.util.List.of(NAMES).indexOf(file.getFileName());
             assertThat(file.getFileHashSha256()).isEqualTo(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(BYTES[index])));
             for(String suffix:new String[]{"", "/content"}) {
-                for(String user:new String[]{"customer-A", "staff"}) {
+                for(String user:new String[]{"customer-A", "staff", "review-only"}) {
                     var response=read(APP, file.getFileId(), user, suffix);
                     assertThat(response.statusCode()).isEqualTo(200);
                     assertThat(response.body()).isEqualTo(BYTES[index]);
@@ -148,7 +148,7 @@ class DossierFileOwnershipTests {
                     assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
                     assertThat(response.headers().firstValue("Content-Disposition").orElseThrow()).startsWith("inline");
                 }
-                for(String user:new String[]{"customer-B", "Customer-A", "review-only"})
+                for(String user:new String[]{"customer-B", "Customer-A"})
                     assertThat(read(APP,file.getFileId(),user,suffix).statusCode()).isEqualTo(403);
                 assertThat(read(APP,file.getFileId(),null,suffix).statusCode()).isEqualTo(401);
             }

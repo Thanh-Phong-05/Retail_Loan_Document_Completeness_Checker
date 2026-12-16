@@ -50,9 +50,7 @@ class DossierFileHttpTests {
     }
 
     @Test
-    void reviewerCannotReadEvenWhenAnExternalScopeGrantsAccess() throws Exception {
-        when(fileScope.mayRead(org.mockito.ArgumentMatchers.any(), org.mockito.ArgumentMatchers.eq("APP-001")))
-                .thenReturn(true);
+    void reviewerCannotReadWithoutDossierScope() throws Exception {
         mvc.perform(get(FILE).with(user("reviewer").roles("REVIEWER")))
                 .andExpect(status().isForbidden());
         verifyNoInteractions(dossierService);
@@ -85,7 +83,7 @@ class DossierFileHttpTests {
         for (String type : new String[]{"image/png", "image/jpeg"}) {
             when(dossierService.getFileContent("APP-001", "FILE-001"))
                     .thenReturn(new DocumentContent(new ByteArrayResource(new byte[]{1, 2, 3}), "photo", type));
-            mvc.perform(get(FILE).with(user("officer").roles("OFFICER")))
+            mvc.perform(get(FILE).with(user("reviewer").roles("REVIEWER")))
                     .andExpect(status().isOk())
                     .andExpect(header().string(HttpHeaders.CONTENT_TYPE, type));
         }

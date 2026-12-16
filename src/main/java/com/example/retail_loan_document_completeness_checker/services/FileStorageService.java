@@ -6,6 +6,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.UrlResource;
 import org.springframework.stereotype.Service;
+import org.springframework.util.unit.DataSize;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.BufferedInputStream;
@@ -28,12 +30,13 @@ import java.util.UUID;
 public class FileStorageService {
 
     static final int MAX_FILES = 20;
-    static final long MAX_FILE_SIZE = 10L * 1024 * 1024;
-
     private final Path storageRoot;
+    private final long maxFileSize;
 
-    public FileStorageService(@Value("${app.storage.location:uploads}") String storageLocation) {
+    public FileStorageService(@Value("${app.storage.location:uploads}") String storageLocation,
+                              @Value("${spring.servlet.multipart.max-file-size:20MB}") DataSize maxFileSize) {
         storageRoot = Path.of(storageLocation).toAbsolutePath().normalize();
+        this.maxFileSize = maxFileSize.toBytes();
     }
 
     public List<StoredFile> storeAll(List<MultipartFile> files) {
@@ -132,8 +135,8 @@ public class FileStorageService {
         if (file == null || file.isEmpty()) {
             throw new FileValidationException("Uploaded documents must not be empty");
         }
-        if (file.getSize() > MAX_FILE_SIZE) {
-            throw new FileValidationException("Each document must not exceed 10 MB");
+        if (maxFileSize >= 0 && file.getSize() > maxFileSize) {
+            throw new MaxUploadSizeExceededException(maxFileSize);
         }
         normalizedOriginalName(file.getOriginalFilename());
     }

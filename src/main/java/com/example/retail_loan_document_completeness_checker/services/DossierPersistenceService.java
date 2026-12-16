@@ -381,7 +381,7 @@ public class DossierPersistenceService {
         return CompletenessStatus.REVIEW_NEEDED;
     }
 
-    private boolean isReadinessStale(Application application) {
+    boolean isReadinessStale(Application application) {
         if (confirmOperations == null) return false;
         if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             return false;

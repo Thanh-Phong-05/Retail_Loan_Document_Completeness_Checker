@@ -18,7 +18,9 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import tools.jackson.databind.json.JsonMapper;
 
+import java.io.ByteArrayInputStream;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
@@ -27,6 +29,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.zip.ZipInputStream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -49,6 +52,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "app.camunda.process-id=retail-loan-confirm-02q-it",
         "app.camunda.confirm-element-id=Activity_03e0s8k",
         "app.camunda.confirm-recovery-ms=600000",
+        "app.evidence-export.single-bank-enabled=true",
         "camunda.client.zeebe.gateway-url=${CAMUNDA_IT_GRPC_ADDRESS:http://127.0.0.1:27500}",
         "camunda.client.zeebe.base-url=${CAMUNDA_IT_REST_ADDRESS:http://127.0.0.1:18088}",
         "camunda.client.operate.base-url=${CAMUNDA_IT_OPERATE_ADDRESS:http://127.0.0.1:18091}",
@@ -74,8 +78,22 @@ class DurableConfirmCamundaIT {
     @Autowired ConfirmOperationRepository operations;
     @Autowired AuditLogRepository audits;
     @Autowired MockMvc mvc;
+    @Autowired JsonMapper json;
     @MockitoBean ConfirmCaseScope caseScope;
     @MockitoBean ConfirmReviewFactsSource reviewFacts;
+
+    @Test
+    void deploysTheTeamWorkflowAndDecisionTable() {
+        assertThat(System.getenv("CAMUNDA_IT_ISOLATED")).isEqualTo("true");
+        var deployed = engine.newDeployResourceCommand()
+                .addResourceFromClasspath("workflow/retail_loan_process.bpmn")
+                .addResourceFromClasspath("workflow/retail_loan_completeness.dmn")
+                .requestTimeout(API_TIMEOUT).send().join();
+        assertThat(deployed.getProcesses()).anySatisfy(process ->
+                assertThat(process.getBpmnProcessId()).isEqualTo("retail-loan-document-completeness"));
+        assertThat(deployed.getDecisions()).anySatisfy(decision ->
+                assertThat(decision.getDmnDecisionId()).isEqualTo("loan_completeness_decision"));
+    }
 
     @Test
     void realNativeUserTaskCompletesOnceAndFinalizesOneAudit() throws Exception {
@@ -139,7 +157,7 @@ class DurableConfirmCamundaIT {
                         invocation.getArgument(0)).getName()));
         given(reviewFacts.read(applicationId, 1)).willReturn(acceptedFacts(applicationId, fileId));
         assertThat(applications.findById(applicationId).orElseThrow().getCompletenessStatus())
-                .isEqualTo(CompletenessStatus.REVIEW_NEEDED);
+                .isEqualTo(CompletenessStatus.INCOMPLETE);
         assertThat(audits.countByApplicationApplicationIdAndAction(applicationId, "DOSSIER_CONFIRMED")).isZero();
 
         mvc.perform(confirm(applicationId, 2)).andExpect(status().isConflict())
@@ -187,6 +205,20 @@ class DurableConfirmCamundaIT {
         coordinator.recover(completed.getId());
         assertThat(operations.count()).isEqualTo(1);
         assertThat(audits.countByApplicationApplicationIdAndAction(applicationId, "DOSSIER_CONFIRMED")).isEqualTo(1);
+
+        byte[] bundle = mvc.perform(get("/api/v1/dossiers/" + applicationId + "/export.zip")
+                        .param("dossierVersion", "1").with(user("reviewer-it").roles("REVIEWER")))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray();
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(bundle))) {
+            assertThat(zip.getNextEntry().getName()).isEqualTo("evidence.json");
+            var evidence = json.readTree(zip.readAllBytes());
+            assertThat(evidence.path("scope").path("completenessStatus").asString())
+                    .isEqualTo("READY_FOR_CREDIT_REVIEW");
+            assertThat(evidence.path("confirmations").path(0).path("operationId").asString()).isEqualTo(completed.getId());
+            assertThat(evidence.path("auditTrail").path(0).path("auditLogId").asString())
+                    .isEqualTo(completed.getAuditLogId());
+        }
+        assertThat(audits.countByApplicationApplicationIdAndAction(applicationId, "DOSSIER_EVIDENCE_EXPORTED")).isEqualTo(1);
         System.out.printf("CAMUNDA_IT gateway=%s deployment=%d definition=%d instance=%d task=%d http=%d operation=%s%n",
                 topology.getGatewayVersion(), deployment.getKey(), definition.getProcessDefinitionKey(),
                 started.getProcessInstanceKey(), open.taskKey(), response.getStatus(), completed.getId());

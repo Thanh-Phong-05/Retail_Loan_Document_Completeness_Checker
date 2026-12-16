@@ -3,11 +3,14 @@ package com.example.retail_loan_document_completeness_checker.controllers;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
 import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
+import com.example.retail_loan_document_completeness_checker.exceptions.EvidenceExportException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileValidationException;
 import com.example.retail_loan_document_completeness_checker.exceptions.ProcessStartException;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.util.unit.DataSize;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -15,6 +18,11 @@ import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 @RestControllerAdvice
 public class ApiExceptionHandler {
+    @Value("${spring.servlet.multipart.max-file-size:20MB}")
+    private DataSize maxFileSize;
+
+    @Value("${spring.servlet.multipart.max-request-size:100MB}")
+    private DataSize maxRequestSize;
 
     @ExceptionHandler(ConfirmException.class)
     ProblemDetail confirmFailure(ConfirmException exception) {
@@ -31,6 +39,11 @@ public class ApiExceptionHandler {
         return problem(HttpStatus.NOT_FOUND, "Dossier not found", exception.getMessage(), "DOSSIER_NOT_FOUND");
     }
 
+    @ExceptionHandler(EvidenceExportException.class)
+    ProblemDetail exportFailure(EvidenceExportException exception) {
+        return problem(exception.status(), "Evidence export failed", exception.getMessage(), exception.code());
+    }
+
     @ExceptionHandler({FileValidationException.class, MethodArgumentNotValidException.class})
     ProblemDetail invalidRequest(Exception exception) {
         String detail = exception instanceof FileValidationException
@@ -40,9 +53,15 @@ public class ApiExceptionHandler {
     }
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
-    ProblemDetail uploadTooLarge() {
-        return problem(HttpStatus.CONTENT_TOO_LARGE, "Upload too large",
-                "The upload exceeds the configured request size", "UPLOAD_TOO_LARGE");
+    ProblemDetail uploadTooLarge(MaxUploadSizeExceededException exception) {
+        long limit = exception.getMaxUploadSize();
+        String detail = limit >= 0 && limit == maxFileSize.toBytes() && !maxFileSize.equals(maxRequestSize)
+                ? "A document exceeds the configured per-file size limit"
+                : "The upload exceeds the configured per-file or total request size limit";
+        ProblemDetail problem = problem(HttpStatus.CONTENT_TOO_LARGE, "Upload too large", detail, "UPLOAD_TOO_LARGE");
+        problem.setProperty("maxFileSizeBytes", maxFileSize.toBytes());
+        problem.setProperty("maxRequestSizeBytes", maxRequestSize.toBytes());
+        return problem;
     }
 
     @ExceptionHandler(FileStorageException.class)
