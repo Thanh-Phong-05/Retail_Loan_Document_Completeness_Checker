@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 
 @Service
@@ -46,8 +47,8 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
         String contextVersion = "v" + dossierVersion;
         Instant now = Instant.now();
         Instant importTime = version.getCreatedAt() != null ? version.getCreatedAt() : now.minusSeconds(60);
-        Instant asOf = now.isBefore(importTime) ? importTime : now;
-        Instant validUntil = asOf.plus(Duration.ofDays(30));
+        Instant asOf = importTime;
+        Instant validUntil = importTime.plus(Duration.ofDays(30));
 
         ConfirmEligibilityService.SnapshotFacts snapshot = new ConfirmEligibilityService.SnapshotFacts(
                 applicationId,
@@ -76,6 +77,7 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
             ));
         } else {
             requirements = documents.stream()
+                    .sorted(Comparator.comparing(DocumentFile::getFileId, Comparator.nullsLast(String::compareTo)))
                     .map(this::toRequirementFact)
                     .toList();
         }
@@ -94,8 +96,13 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
     }
 
     private ConfirmEligibilityService.RequirementFact toRequirementFact(DocumentFile document) {
-        boolean classified = document.getDocType() != null && document.getDocType() != DocType.UNKNOWN;
-        boolean valid = document.getStatus() == DocStatus.VALID;
+        DocType effectiveType = document.getReviewerOverrideDocType() != null
+                ? document.getReviewerOverrideDocType()
+                : document.getDocType();
+        boolean classified = effectiveType != null && effectiveType != DocType.UNKNOWN;
+        boolean reviewerAccepted = "ACCEPTED".equalsIgnoreCase(document.getReviewerDecision());
+        boolean reviewerRejected = "REJECTED".equalsIgnoreCase(document.getReviewerDecision());
+        boolean valid = !reviewerRejected && (reviewerAccepted || document.getStatus() == DocStatus.VALID);
 
         if (classified && valid) {
             return new ConfirmEligibilityService.RequirementFact(
@@ -109,7 +116,9 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
         }
 
         ConfirmEligibilityService.EvidenceState evidenceState;
-        if (document.getStatus() == DocStatus.PENDING) {
+        if (reviewerRejected) {
+            evidenceState = ConfirmEligibilityService.EvidenceState.FAILED;
+        } else if (document.getStatus() == DocStatus.PENDING) {
             evidenceState = ConfirmEligibilityService.EvidenceState.PENDING;
         } else if (!classified) {
             evidenceState = ConfirmEligibilityService.EvidenceState.UNVERIFIED;

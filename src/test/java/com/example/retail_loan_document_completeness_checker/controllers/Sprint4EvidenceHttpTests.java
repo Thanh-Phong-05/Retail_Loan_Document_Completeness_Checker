@@ -1,0 +1,303 @@
+package com.example.retail_loan_document_completeness_checker.controllers;
+
+import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
+import com.example.retail_loan_document_completeness_checker.workers.OcrCheckWorker;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.security.core.userdetails.User;
+import org.springframework.security.core.userdetails.UserDetailsService;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.context.bean.override.convention.TestBean;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import tools.jackson.databind.json.JsonMapper;
+
+import javax.xml.parsers.DocumentBuilderFactory;
+import java.io.ByteArrayInputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.zip.ZipInputStream;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
+        "server.address=127.0.0.1",
+        "spring.datasource.url=jdbc:h2:mem:sprint4-evidence;MODE=MSSQLServer;DB_CLOSE_DELAY=-1",
+        "spring.autoconfigure.exclude=io.camunda.zeebe.spring.client.CamundaAutoConfiguration",
+        "zeebe.client.enabled=false", "camunda.client.zeebe.enabled=false",
+        "app.evidence-export.single-bank-enabled=true"
+})
+@ActiveProfiles("sprint4-http")
+class Sprint4EvidenceHttpTests {
+    private static final int LIMIT = 20 * 1024 * 1024;
+    private static final String BASE = "/api/v1/dossiers";
+    private static final String PASSWORD = UUID.randomUUID().toString();
+    private static final Path UPLOADS = Path.of("target", "sprint4-uploads-" + UUID.randomUUID()).toAbsolutePath();
+    private static final HttpClient HTTP = HttpClient.newHttpClient();
+
+    @TestBean(methodName = "testUsers")
+    UserDetailsService confirmUserDetailsService;
+    @MockitoBean OcrCheckWorker ocrWorker;
+    @Autowired ServletWebServerApplicationContext server;
+    @Autowired JsonMapper json;
+    @Autowired ApplicationRepository applications;
+    @Autowired AuditLogRepository audits;
+
+    static UserDetailsService testUsers() {
+        return username -> {
+            String role = switch (username) {
+                case "reviewer-synthetic" -> "REVIEWER";
+                case "officer-synthetic" -> "OFFICER";
+                case "customer-synthetic" -> "CUSTOMER";
+                default -> throw new UsernameNotFoundException("Unknown test identity");
+            };
+            return User.withUsername(username).password("{noop}" + PASSWORD).roles(role).build();
+        };
+    }
+
+    @DynamicPropertySource
+    static void storage(DynamicPropertyRegistry registry) {
+        registry.add("app.storage.location", UPLOADS::toString);
+        String sqlUrl = System.getenv("SPRINT4_SQLSERVER_IT_URL");
+        if (sqlUrl != null) {
+            if (!sqlUrl.matches("jdbc:sqlserver://127\\.0\\.0\\.1:1433;databaseName=RetailLoanSprint4_IT_[a-f0-9]{12};encrypt=true;trustServerCertificate=true")) {
+                throw new IllegalArgumentException("Use a dedicated loopback SQL Server database for Sprint 4");
+            }
+            registry.add("spring.datasource.url", () -> sqlUrl);
+            registry.add("spring.datasource.username", () -> System.getenv("SPRINT4_SQLSERVER_IT_USER"));
+            registry.add("spring.datasource.password", () -> System.getenv("SPRINT4_SQLSERVER_IT_PASSWORD"));
+            registry.add("spring.datasource.driver-class-name", () -> "com.microsoft.sqlserver.jdbc.SQLServerDriver");
+        }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"upload", "import-manifest"})
+    void bothUploadRoutesAcceptTheExactLimitAndRejectOneMoreByte(String route) throws Exception {
+        byte[] bytes = pdf(LIMIT, 1);
+        var accepted = upload(route, "LIMIT-" + route, bytes);
+        assertThat(accepted.statusCode()).isEqualTo(201);
+        var document = json.readTree(accepted.body()).path("documents").path(0);
+        assertThat(document.path("fileHashSha256").asString()).isEqualTo(sha256(bytes));
+
+        var rejected = upload(route, "OVER-" + route, pdf(LIMIT + 1, 2));
+        assertThat(rejected.statusCode()).isEqualTo(413);
+        var problem = json.readTree(rejected.body());
+        assertThat(problem.path("code").asString()).isEqualTo("UPLOAD_TOO_LARGE");
+        assertThat(problem.path("maxFileSizeBytes").asInt()).isEqualTo(LIMIT);
+        assertThat(problem.path("maxRequestSizeBytes").asLong()).isEqualTo(100L * 1024 * 1024);
+        assertThat(applications.findById("OVER-" + route)).isEmpty();
+    }
+
+    @Test
+    void zipContainsOnlyTheRequestedVersionAndOfflineVietnameseReport() throws Exception {
+        byte[] first = pdf(32, 1);
+        byte[] second = pdf(32, 2);
+        assertThat(upload("upload", "ARCHIVE-A", first).statusCode()).isEqualTo(201);
+        assertThat(upload("upload", "ARCHIVE-A", second).statusCode()).isEqualTo(201);
+
+        var result = download("ARCHIVE-A", "?dossierVersion=1", "reviewer-synthetic");
+        assertThat(result.statusCode()).isEqualTo(200);
+        assertThat(result.headers().firstValue("Content-Type")).contains("application/zip");
+        assertThat(result.headers().firstValue("Cache-Control")).contains("no-store");
+        assertThat(result.headers().firstValue("Access-Control-Expose-Headers").orElseThrow()).contains("Content-Disposition");
+        assertThat(result.headers().firstValue("Content-Disposition").orElseThrow()).contains("Evidence_ARCHIVE-A_v1.zip");
+        var bundle = unzip(result.body());
+        assertThat(bundle.keySet()).containsExactly("evidence.json", "evidence.csv", "report.docx");
+
+        var evidence = json.readTree(bundle.get("evidence.json"));
+        assertThat(evidence.path("scope").path("dossierVersion").asInt()).isEqualTo(1);
+        assertThat(evidence.path("scope").path("currentVersion").asBoolean()).isFalse();
+        assertThat(evidence.path("documents").path(0).path("sha256").asString()).isEqualTo(sha256(first));
+        assertThat(evidence.toString()).doesNotContain(sha256(second), "012345678901", "Synthetic Borrower");
+        String csv = new String(bundle.get("evidence.csv"), StandardCharsets.UTF_8);
+        assertThat(csv).startsWith("\uFEFF").contains(sha256(first)).doesNotContain(sha256(second), "012345678901");
+
+        var docx = unzip(bundle.get("report.docx"));
+        assertThat(docx.keySet()).containsExactly("[Content_Types].xml", "_rels/.rels", "word/document.xml");
+        var factory = DocumentBuilderFactory.newInstance();
+        factory.setNamespaceAware(true);
+        var document = factory.newDocumentBuilder().parse(new ByteArrayInputStream(docx.get("word/document.xml")));
+        assertThat(document.getDocumentElement().getTextContent())
+                .contains("BIÊN BẢN KIỂM TRA TÍNH ĐẦY ĐỦ HỒ SƠ", "Phiên bản 1", sha256(first))
+                .doesNotContain(sha256(second), "012345678901");
+
+        assertThat(audits.findByApplicationApplicationIdOrderByCreatedAtAsc("ARCHIVE-A")).anySatisfy(log -> {
+            assertThat(log.getAction()).isEqualTo("DOSSIER_EVIDENCE_EXPORTED");
+            assertThat(log.getDetails()).contains("dossierVersion=1", evidence.path("exportMetadata").path("exportId").asString());
+        });
+        var latest = download("ARCHIVE-A", "", "officer-synthetic");
+        assertThat(latest.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(unzip(latest.body()).get("evidence.json")).path("scope").path("dossierVersion").asInt())
+                .isEqualTo(2);
+        var legacy = send(request(BASE + "/ARCHIVE-A/export", "officer-synthetic").GET().build());
+        assertThat(legacy.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(legacy.body()).path("scope").path("dossierVersion").asInt()).isEqualTo(2);
+        Files.write(Path.of("target", "Evidence_ARCHIVE-A_v1.zip"), result.body());
+    }
+
+    @Test
+    void acceptsTwentyFilesAndRejectsTwentyOneAndMissingManifestFiles() throws Exception {
+        var smallPdf = new Upload("sample.pdf", "application/pdf", pdf(32, 1));
+        var twenty = upload("upload", "COUNT-20", java.util.Collections.nCopies(20, smallPdf), 20);
+        assertThat(twenty.statusCode()).isEqualTo(201);
+        assertThat(json.readTree(twenty.body()).path("documents").size()).isEqualTo(20);
+
+        var twentyOne = upload("upload", "COUNT-21", java.util.Collections.nCopies(21, smallPdf), 21);
+        assertProblem(twentyOne, 400, "INVALID_DOSSIER_UPLOAD");
+        assertThat(applications.findById("COUNT-21")).isEmpty();
+        assertProblem(upload("import-manifest", "MANIFEST-MISSING", List.of(smallPdf), 2),
+                400, "INCOMPLETE_MANIFEST_BATCH");
+        assertThat(applications.findById("MANIFEST-MISSING")).isEmpty();
+    }
+
+    @Test
+    void rejectsLargeBatchOfIndividuallyAllowedFiles() throws Exception {
+        var largePdf = new Upload("sample.pdf", "application/pdf", pdf(19 * 1024 * 1024, 1));
+        assertProblem(upload("upload", "BATCH-OVER", java.util.Collections.nCopies(6, largePdf), 6),
+                413, "UPLOAD_TOO_LARGE");
+        assertThat(applications.findById("BATCH-OVER")).isEmpty();
+    }
+
+    @Test
+    void invalidSecondFileDoesNotAdvanceVersionOrLeaveStoredFile() throws Exception {
+        var good = new Upload("sample.pdf", "application/pdf", pdf(32, 1));
+        assertThat(upload("upload", "ATOMIC-UPLOAD", List.of(good), 1).statusCode()).isEqualTo(201);
+        long filesBefore = storedFileCount();
+        var invalid = new Upload("bad.pdf", "application/pdf", new byte[]{1, 2, 3});
+        assertProblem(upload("upload", "ATOMIC-UPLOAD", List.of(good, invalid), 2),
+                400, "INVALID_DOSSIER_UPLOAD");
+        assertThat(storedFileCount()).isEqualTo(filesBefore);
+        var version = send(request(BASE + "/ATOMIC-UPLOAD", "officer-synthetic").GET().build());
+        assertThat(json.readTree(version.body()).path("version").asInt()).isEqualTo(1);
+    }
+
+    private static long storedFileCount() throws Exception {
+        try (var files = Files.list(UPLOADS)) {
+            return files.count();
+        }
+    }
+
+    @Test
+    void permissionsAndInvalidVersionsReturnProblemResponses() throws Exception {
+        assertProblem(download("NO-SUCH-APP", "", null), 401, "EVIDENCE_EXPORT_AUTHENTICATION_REQUIRED");
+        assertProblem(download("NO-SUCH-APP", "", "customer-synthetic"), 403, "EVIDENCE_EXPORT_ACCESS_DENIED");
+        assertProblem(download("NO-SUCH-APP", "?dossierVersion=0", "officer-synthetic"), 400,
+                "INVALID_EVIDENCE_EXPORT_REQUEST");
+        assertProblem(download("NO-SUCH-APP", "?dossierVersion=1", "officer-synthetic"), 404, "DOSSIER_VERSION_NOT_FOUND");
+    }
+
+    @Test
+    void csvNeutralizesAnApplicationIdThatStartsWithMinus() throws Exception {
+        String applicationId = "-SPRINT4";
+        assertThat(upload("upload", applicationId, pdf(32, 1)).statusCode()).isEqualTo(201);
+        var result = download(applicationId, "", "reviewer-synthetic");
+        assertThat(result.statusCode()).isEqualTo(200);
+        var entries = unzip(result.body());
+        assertThat(json.readTree(entries.get("evidence.json")).path("scope").path("applicationId").asString())
+                .isEqualTo(applicationId);
+        assertThat(new String(entries.get("evidence.csv"), StandardCharsets.UTF_8)).contains("\"text: -SPRINT4\"");
+        Files.write(Path.of("target", "sprint4-formula-cell.csv"), entries.get("evidence.csv"));
+    }
+
+    private void assertProblem(HttpResponse<byte[]> response, int status, String code) {
+        assertThat(response.statusCode()).isEqualTo(status);
+        assertThat(json.readTree(response.body()).path("code").asString()).isEqualTo(code);
+    }
+
+    private HttpResponse<byte[]> download(String app, String query, String actor) throws Exception {
+        return send(request(BASE + "/" + app + "/export.zip" + query, actor)
+                .header("Origin", "http://localhost:5173").GET().build());
+    }
+
+    private HttpResponse<byte[]> upload(String route, String app, byte[] pdf) throws Exception {
+        return upload(route, app, List.of(new Upload("012345678901.pdf", "application/pdf", pdf)), 1);
+    }
+
+    private HttpResponse<byte[]> upload(String route, String app, List<Upload> files, int expectedCount) throws Exception {
+        String boundary = "sprint4-" + UUID.randomUUID();
+        boolean manifest = route.equals("import-manifest");
+        var fields = new LinkedHashMap<String, Object>();
+        fields.put("applicationId", app);
+        fields.put("productType", "LOAN");
+        fields.put("applicantName", "Synthetic Borrower");
+        if (manifest) {
+            fields.put("expectedFileCount", expectedCount);
+            fields.put("lenderId", "SYNTHETIC-BANK");
+            fields.put("policyVersion", "POLICY-TEST");
+        }
+        String properties = "--" + boundary + "\r\nContent-Disposition: form-data; name=\""
+                + (manifest ? "manifest" : "metadata")
+                + "\"\r\nContent-Type: application/json\r\n\r\n" + json.writeValueAsString(fields);
+        var parts = new java.util.ArrayList<byte[]>();
+        parts.add(properties.getBytes(StandardCharsets.UTF_8));
+        for (Upload file : files) {
+            parts.add(("\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"files\"; filename=\""
+                    + file.name() + "\"\r\nContent-Type: " + file.contentType() + "\r\n\r\n")
+                    .getBytes(StandardCharsets.US_ASCII));
+            parts.add(file.content());
+        }
+        parts.add(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
+        return send(request(BASE + "/" + route, "customer-synthetic")
+                .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                .POST(HttpRequest.BodyPublishers.ofByteArrays(parts)).build());
+    }
+
+    private record Upload(String name, String contentType, byte[] content) {}
+
+    private HttpRequest.Builder request(String path, String actor) {
+        var builder = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.getWebServer().getPort() + path))
+                .timeout(Duration.ofSeconds(30));
+        if (actor != null) {
+            builder.header("Authorization", "Basic " + Base64.getEncoder()
+                    .encodeToString((actor + ":" + PASSWORD).getBytes(StandardCharsets.UTF_8)));
+        }
+        return builder;
+    }
+
+    private static HttpResponse<byte[]> send(HttpRequest request) throws Exception {
+        return HTTP.send(request, HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static byte[] pdf(int size, int variant) {
+        byte[] bytes = new byte[size];
+        byte[] header = ("%PDF-1.4\n%" + variant + "\n").getBytes(StandardCharsets.US_ASCII);
+        byte[] tail = "\n%%EOF".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(header, 0, bytes, 0, header.length);
+        System.arraycopy(tail, 0, bytes, size - tail.length, tail.length);
+        return bytes;
+    }
+
+    private static String sha256(byte[] bytes) throws Exception {
+        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+    }
+
+    private static Map<String, byte[]> unzip(byte[] bytes) throws Exception {
+        Map<String, byte[]> entries = new LinkedHashMap<>();
+        try (var zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            for (var entry = zip.getNextEntry(); entry != null; entry = zip.getNextEntry()) {
+                entries.put(entry.getName(), zip.readAllBytes());
+            }
+        }
+        return entries;
+    }
+}

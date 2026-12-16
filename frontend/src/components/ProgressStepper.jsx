@@ -23,7 +23,7 @@ export default function ProgressStepper({ currentStep = 1 }) {
                 <Check className="size-4 text-[#15803D]" strokeWidth={2.5} />
               </div>
             ) : isActive ? (
-              <div className="size-[30px] rounded-full bg-[#0284C7] border border-[#0284C7] flex items-center justify-center shrink-0 text-[12px] font-semibold text-white">
+              <div className="size-[30px] rounded-full bg-[#0369A1] border border-[#0369A1] flex items-center justify-center shrink-0 text-[12px] font-semibold text-white">
                 {step.number}
               </div>
             ) : (
@@ -35,8 +35,8 @@ export default function ProgressStepper({ currentStep = 1 }) {
             <span
               className={`text-[13px] whitespace-nowrap ${
                 isActive
-                  ? "font-semibold text-[#0284C7]"
-                  : "font-medium text-[#64748B]"
+                  ? "font-semibold text-[#0369A1]"
+                  : "font-medium text-[#475569]"
               }`}
             >
               {step.label}

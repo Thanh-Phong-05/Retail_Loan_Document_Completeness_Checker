@@ -1,0 +1,33 @@
+package com.example.retail_loan_document_completeness_checker.services;
+
+import java.time.Instant;
+import java.util.List;
+
+record EvidenceExportSnapshot(
+        Metadata exportMetadata,
+        Scope scope,
+        List<Document> documents,
+        List<Waiver> exceptions,
+        List<Confirmation> confirmations,
+        List<AuditEvent> auditTrail
+) {
+    static final String DISCLAIMER = "Biên bản ghi nhận kết quả kiểm tra tính đầy đủ hồ sơ tại thời điểm xuất. "
+            + "Biên bản không xác thực giấy tờ, không phải quyết định phê duyệt tín dụng hay giải ngân.";
+
+    record Metadata(String exportId, Instant exportedAt, String schemaVersion, String disclaimer) {}
+
+    record Scope(String applicationId, int dossierVersion, Instant versionCreatedAt,
+                 boolean currentVersion, String completenessStatus, Boolean readinessStale) {}
+
+    record Document(String fileId, String contentType, long fileSizeBytes, String sha256,
+                    Integer pageCount, Integer sourcePage, String machineDocType,
+                    String machineStatus, String reviewerDocType, String reviewerDecision, Instant reviewedAt) {}
+
+    record Waiver(String exceptionId, String documentType, String recordedStatus,
+                  Instant expiresAt, Instant decidedAt) {}
+
+    record Confirmation(String operationId, String state, String reviewFingerprint,
+                        Instant evidenceValidUntil, Instant updatedAt) {}
+
+    record AuditEvent(String auditLogId, String action, Instant createdAt) {}
+}

@@ -1,30 +1,22 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import {
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  ClipboardCheck,
-  FileWarning,
-  FolderOpen,
-  Search,
-} from "lucide-react";
+import { ChevronLeft, ChevronRight, Search } from "lucide-react";
 import AppLayout from "../components/AppLayout";
+import DocumentMatrix from "../components/DocumentMatrix";
 import { CompletenessStatusBadge } from "../components/StatusBadge";
-import { getLoanProductTitle } from "../constants/statusCodes";
 import { useDossiers } from "../context/DossierContext";
 
 function formatDateVi(dateStr) {
   if (!dateStr) return "—";
-  const parts = dateStr.split("-");
+  const parts = String(dateStr).split("T")[0].split("-");
   if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`;
   return dateStr;
 }
 
-const PAGE_SIZE = 5;
+const PAGE_SIZE = 6;
 
 export default function DashboardPage({ queueOnly = false }) {
-  const { dossiers, isLoading, useMockApi, refreshFromBackend } = useDossiers();
+  const { dossiers, isLoading } = useDossiers();
   const navigate = useNavigate();
 
   const [search, setSearch] = useState("");
@@ -33,8 +25,8 @@ export default function DashboardPage({ queueOnly = false }) {
   );
   const [page, setPage] = useState(1);
 
-  const counts = useMemo(() => {
-    return {
+  const counts = useMemo(
+    () => ({
       ALL: dossiers.length,
       READY_FOR_CREDIT_REVIEW: dossiers.filter(
         (d) => d.completenessStatus === "READY_FOR_CREDIT_REVIEW"
@@ -42,10 +34,12 @@ export default function DashboardPage({ queueOnly = false }) {
       REVIEW_NEEDED: dossiers.filter(
         (d) => d.completenessStatus === "REVIEW_NEEDED"
       ).length,
-      INCOMPLETE: dossiers.filter((d) => d.completenessStatus === "INCOMPLETE")
-        .length,
-    };
-  }, [dossiers]);
+      INCOMPLETE: dossiers.filter(
+        (d) => d.completenessStatus === "INCOMPLETE"
+      ).length,
+    }),
+    [dossiers]
+  );
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -54,7 +48,7 @@ export default function DashboardPage({ queueOnly = false }) {
         statusFilter === "ALL" || d.completenessStatus === statusFilter;
       const matchQuery =
         !q ||
-        d.applicationId.toLowerCase().includes(q) ||
+        (d.applicationId || "").toLowerCase().includes(q) ||
         (d.applicantName || "").toLowerCase().includes(q);
       return matchStatus && matchQuery;
     });
@@ -67,195 +61,220 @@ export default function DashboardPage({ queueOnly = false }) {
     safePage * PAGE_SIZE
   );
 
-  const pad2 = (n) => String(n).padStart(2, "0");
+  const fmtNum = (n) => String(n);
 
-  const tabs = [
-    { key: "ALL", label: `Tất cả (${counts.ALL})` },
+  const kpis = [
+    {
+      key: "ALL",
+      label: "Tổng số hồ sơ",
+      val: counts.ALL,
+      sub: "100% danh mục",
+      pct: 100,
+      text: "text-slate-900",
+      bar: "bg-slate-800",
+    },
     {
       key: "READY_FOR_CREDIT_REVIEW",
-      label: `Sẵn sàng phê duyệt (${pad2(counts.READY_FOR_CREDIT_REVIEW)})`,
+      label: "Sẵn sàng phê duyệt",
+      val: counts.READY_FOR_CREDIT_REVIEW,
+      sub: `${Math.round(
+        (counts.READY_FOR_CREDIT_REVIEW / Math.max(1, counts.ALL)) * 100
+      )}% đạt chuẩn`,
+      pct: Math.round(
+        (counts.READY_FOR_CREDIT_REVIEW / Math.max(1, counts.ALL)) * 100
+      ),
+      text: "text-emerald-700",
+      bar: "bg-emerald-500",
     },
     {
       key: "REVIEW_NEEDED",
-      label: `Cần rà soát (${pad2(counts.REVIEW_NEEDED)})`,
+      label: "Cần rà soát AI",
+      val: counts.REVIEW_NEEDED,
+      sub: "Ưu tiên SLA hôm nay",
+      pct: Math.round(
+        (counts.REVIEW_NEEDED / Math.max(1, counts.ALL)) * 100
+      ),
+      text: "text-amber-700",
+      bar: "bg-amber-500",
     },
     {
       key: "INCOMPLETE",
-      label: `Thiếu hồ sơ (${pad2(counts.INCOMPLETE)})`,
+      label: "Thiếu chứng từ",
+      val: counts.INCOMPLETE,
+      sub: "Cần bổ sung ngay",
+      pct: Math.round((counts.INCOMPLETE / Math.max(1, counts.ALL)) * 100),
+      text: "text-rose-700",
+      bar: "bg-rose-500",
     },
   ];
 
+  const showSkeleton = isLoading;
+
   return (
     <AppLayout>
-      <div className="flex flex-col gap-[26px] w-full max-w-[1600px] mx-auto">
-        {/* Breadcrumbs */}
-        <nav className="flex items-center gap-2 text-[12px] text-[#64748B]">
-          <span>Hồ sơ vay</span>
-          <ChevronRight className="size-3" />
-          <span className="font-medium text-[#0F172A]">
-            {queueOnly ? "Hàng đợi xác minh" : "Danh sách hồ sơ"}
-          </span>
-        </nav>
-
-        {/* Page Heading */}
+      <div className="flex flex-col gap-6">
+        {/* Heading */}
         <div className="flex flex-wrap items-center justify-between gap-4">
-          <div className="flex flex-col gap-1.5">
-            <h1 className="text-[28px] sm:text-[30px] font-normal tracking-[-0.8px] text-[#0F172A]">
-              {queueOnly ? "Hàng đợi Xác minh Hồ sơ" : "Danh sách Hồ sơ vay"}
+          <div>
+            <nav className="flex items-center gap-1.5 text-[12px] text-slate-500 mb-1">
+              <span>Thẩm định tín dụng</span>
+              <ChevronRight className="size-3" aria-hidden="true" />
+              <span className="text-slate-900 font-medium">
+                {queueOnly ? "Hàng đợi xác minh" : "Danh sách hồ sơ"}
+              </span>
+            </nav>
+            <h1 className="text-[24px] font-semibold tracking-tight text-slate-900">
+              {queueOnly
+                ? "Hàng đợi xác minh hồ sơ"
+                : "Danh sách hồ sơ vay tiêu dùng"}
             </h1>
-            <p className="text-[14px] text-[#64748B]">
-              Theo dõi tiến độ tiếp nhận và rà soát tính đầy đủ của hồ sơ vay
-              tiêu dùng.
+            <p className="text-[13px] text-slate-600 mt-0.5">
+              Bấm vào thẻ thống kê để lọc nhanh danh sách · Ma trận 4 vạch hiển
+              thị tình trạng từng nhóm chứng từ
             </p>
           </div>
-
           <button
             type="button"
             onClick={() => navigate("/admin/upload")}
-            className="h-[44px] px-[18px] rounded-[6px] bg-[#0284C7] hover:bg-[#0369A1] text-[12px] font-semibold text-white transition-colors shrink-0"
+            className="px-4 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-[13px] font-semibold shadow-sm transition-colors"
           >
-            + Tải hồ sơ mới
+            + Tiếp nhận hồ sơ mới
           </button>
         </div>
 
-        {/* 4 Metric Cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
-          <div className="bg-white border border-[#E2E8F0] rounded-[12px] p-5 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-[#475569]">
-                Tổng số hồ sơ
-              </span>
-              <span className="size-[30px] rounded-[6px] bg-[#F8FAFC] border border-[#E2E8F0] flex items-center justify-center">
-                <FolderOpen className="size-4 text-[#475569]" />
-              </span>
-            </div>
-            <span className="text-[30px] font-semibold text-[#0F172A] leading-none">
-              {pad2(counts.ALL)}
-            </span>
-          </div>
-
-          <div className="bg-white border border-[#BBF7D0] rounded-[12px] p-5 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-[#475569]">
-                Sẵn sàng phê duyệt
-              </span>
-              <span className="size-[30px] rounded-[6px] bg-[#F0FDF4] flex items-center justify-center">
-                <CheckCircle2 className="size-4 text-[#15803D]" />
-              </span>
-            </div>
-            <span className="text-[30px] font-semibold text-[#15803D] leading-none">
-              {pad2(counts.READY_FOR_CREDIT_REVIEW)}
-            </span>
-          </div>
-
-          <div className="bg-white border border-[#FDE68A] rounded-[12px] p-5 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-[#475569]">
-                Cần rà soát
-              </span>
-              <span className="size-[30px] rounded-[6px] bg-[#FFFBEB] flex items-center justify-center">
-                <ClipboardCheck className="size-4 text-[#B45309]" />
-              </span>
-            </div>
-            <span className="text-[30px] font-semibold text-[#B45309] leading-none">
-              {pad2(counts.REVIEW_NEEDED)}
-            </span>
-          </div>
-
-          <div className="bg-white border border-[#FECACA] rounded-[12px] p-5 flex flex-col gap-3">
-            <div className="flex items-center justify-between">
-              <span className="text-[13px] font-medium text-[#475569]">
-                Thiếu hồ sơ
-              </span>
-              <span className="size-[30px] rounded-[6px] bg-[#FEF2F2] flex items-center justify-center">
-                <FileWarning className="size-4 text-[#DC2626]" />
-              </span>
-            </div>
-            <span className="text-[30px] font-semibold text-[#DC2626] leading-none">
-              {pad2(counts.INCOMPLETE)}
-            </span>
-          </div>
+        {/* 4 Interactive Stat Cards (Clean unslop numbers — no decorative mini bars) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {kpis.map((k) => {
+            const active = statusFilter === k.key;
+            return (
+              <button
+                key={k.key}
+                type="button"
+                onClick={() => {
+                  setStatusFilter(k.key);
+                  setPage(1);
+                }}
+                className={`text-left bg-white rounded-xl p-5 shadow-card border transition-colors ${
+                  active
+                    ? "border-sky-700 bg-sky-50/40"
+                    : "border-slate-200 hover:border-slate-300"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-slate-600">
+                    {k.label}
+                  </span>
+                  <span className={`text-[12px] font-medium tabular-nums ${k.text}`}>
+                    {k.sub}
+                  </span>
+                </div>
+                <div
+                  className={`text-[30px] font-semibold mt-3 leading-none tabular-nums ${k.text}`}
+                >
+                  {fmtNum(k.val)}
+                </div>
+                <div
+                  className={`text-[11px] mt-3 ${
+                    active ? "text-sky-700 font-medium" : "text-slate-500"
+                  }`}
+                >
+                  {active ? "Đang lọc theo mục này" : "Bấm để lọc danh sách"}
+                </div>
+              </button>
+            );
+          })}
         </div>
 
         {/* Table Card */}
-        <div className="bg-white border border-[#E2E8F0] rounded-[12px] overflow-hidden">
-          {/* Search Toolbar */}
-          <div className="px-6 py-5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-4">
-            <div className="w-full sm:w-[492px] h-[42px] rounded-[8px] border border-[#CBD5E1] px-3.5 flex items-center gap-2.5 focus-within:border-[#0284C7]">
-              <Search className="size-[17px] text-[#64748B] shrink-0" />
+        <div className="bg-white border border-slate-200 rounded-2xl shadow-card overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 bg-slate-50 border border-slate-200 rounded-xl px-3.5 h-10 w-full sm:w-96 focus-within:border-sky-500">
+              <Search className="size-4 text-slate-400 shrink-0" aria-hidden="true" />
               <input
-                type="text"
                 value={search}
                 onChange={(e) => {
                   setSearch(e.target.value);
                   setPage(1);
                 }}
-                placeholder="Tìm theo mã hồ sơ hoặc tên người vay..."
-                className="w-full text-[13px] text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none bg-transparent"
+                placeholder="Tìm mã hồ sơ hoặc tên người vay"
+                className="w-full text-[13px] bg-transparent focus:outline-none"
               />
             </div>
-            <div className="flex items-center gap-3 text-[12px] text-[#64748B]">
-              <span>
-                {isLoading ? "Đang tải từ Backend..." : `${filtered.length} hồ sơ`}
+            <div className="flex items-center gap-3 text-[12px] text-slate-600">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2.5 rounded-sm bg-emerald-500" />
+                Đạt
               </span>
-              {!useMockApi && (
-                <button
-                  type="button"
-                  onClick={() => refreshFromBackend().catch(() => {})}
-                  disabled={isLoading}
-                  className="px-2.5 py-1 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[#475569] font-medium disabled:opacity-50"
-                >
-                  Làm mới
-                </button>
-              )}
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2.5 rounded-sm bg-amber-400" />
+                Mờ/Thiếu ký
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="size-2.5 rounded-sm bg-rose-500" />
+                Thiếu/Lỗi
+              </span>
             </div>
           </div>
 
-          {/* Status Tabs */}
-          <div className="px-6 border-b border-[#E2E8F0] flex items-center gap-7 overflow-x-auto">
-            {tabs.map((t) => {
-              const active = statusFilter === t.key;
-              return (
-                <button
-                  key={t.key}
-                  type="button"
-                  onClick={() => {
-                    setStatusFilter(t.key);
-                    setPage(1);
-                  }}
-                  className={`h-[50px] text-[13px] whitespace-nowrap border-b-2 transition-colors ${
-                    active
-                      ? "border-[#0284C7] text-[#0284C7] font-semibold"
-                      : "border-transparent text-[#64748B] font-medium hover:text-[#0F172A]"
-                  }`}
-                >
-                  {t.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Table */}
           <div className="overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
-                <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[12px] font-semibold text-[#64748B]">
-                  <th className="py-3.5 pl-6 pr-4">Mã hồ sơ</th>
-                  <th className="py-3.5 px-4">Tên người vay</th>
-                  <th className="py-3.5 px-4">Loại vay</th>
-                  <th className="py-3.5 px-4">Ngày nộp</th>
-                  <th className="py-3.5 px-4">Trạng thái</th>
-                  <th className="py-3.5 pl-4 pr-6">Hành động</th>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[12px] font-medium text-slate-600">
+                  <th className="py-3.5 pl-6 pr-3">Mã hồ sơ</th>
+                  <th className="py-3.5 px-3">Người vay</th>
+                  <th className="py-3.5 px-3">
+                    Ma trận 4 chứng từ &amp; Tóm tắt lỗi
+                  </th>
+                  <th className="py-3.5 px-3">Ngày nộp</th>
+                  <th className="py-3.5 px-3">Trạng thái</th>
+                  <th className="py-3.5 pl-3 pr-6 text-right">Hành động</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-[#E2E8F0] text-[13px]">
-                {visibleRows.length === 0 ? (
+              <tbody className="divide-y divide-slate-100 text-[13px]">
+                {showSkeleton ? (
+                  [1, 2, 3, 4].map((n) => (
+                    <tr key={n}>
+                      <td className="py-4 pl-6 pr-3">
+                        <div className="skeleton h-4 w-28 rounded-md" />
+                      </td>
+                      <td className="py-4 px-3">
+                        <div className="skeleton h-4 w-36 rounded-md" />
+                      </td>
+                      <td className="py-4 px-3">
+                        <div className="skeleton h-4 w-48 rounded-md" />
+                      </td>
+                      <td className="py-4 px-3">
+                        <div className="skeleton h-4 w-20 rounded-md" />
+                      </td>
+                      <td className="py-4 px-3">
+                        <div className="skeleton h-6 w-28 rounded-full" />
+                      </td>
+                      <td className="py-4 pl-3 pr-6">
+                        <div className="skeleton h-8 w-24 rounded-lg ml-auto" />
+                      </td>
+                    </tr>
+                  ))
+                ) : visibleRows.length === 0 ? (
                   <tr>
-                    <td
-                      colSpan={6}
-                      className="py-10 text-center text-[#64748B]"
-                    >
-                      Không có hồ sơ nào phù hợp với bộ lọc hiện tại.
+                    <td colSpan={6} className="py-12 text-center">
+                      <div className="text-[14px] font-semibold text-slate-700">
+                        Không tìm thấy hồ sơ nào phù hợp
+                      </div>
+                      <div className="text-[12px] text-slate-400 mt-1">
+                        Thử thay đổi từ khóa tìm kiếm hoặc xóa bộ lọc trạng
+                        thái.
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStatusFilter("ALL");
+                          setSearch("");
+                          setPage(1);
+                        }}
+                        className="mt-3 px-3.5 py-1.5 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 text-[12px] font-semibold"
+                      >
+                        Xóa bộ lọc
+                      </button>
                     </td>
                   </tr>
                 ) : (
@@ -265,59 +284,68 @@ export default function DashboardPage({ queueOnly = false }) {
                     return (
                       <tr
                         key={d.applicationId}
-                        className="hover:bg-[#F8FAFC]/80 transition-colors"
+                        className="hover:bg-slate-50/80 transition-colors"
                       >
-                        <td className="py-5 pl-6 pr-4 font-semibold text-[#0284C7]">
+                        <td className="py-4 pl-6 pr-3 font-mono font-semibold text-sky-600">
                           <button
                             type="button"
                             onClick={() =>
-                              navigate(`/admin/review/${d.applicationId}`)
+                              navigate(
+                                `/admin/review/${encodeURIComponent(
+                                  d.applicationId
+                                )}`
+                              )
                             }
                             className="hover:underline"
                           >
                             {d.applicationId}
                           </button>
                         </td>
-                        <td className="py-5 px-4 font-medium text-[#0F172A]">
-                          {d.applicantName}{" "}
-                          <span className="text-[11px] text-[#64748B] font-normal">
-                            (v{d.version})
-                          </span>
+                        <td className="py-4 px-3">
+                          <div className="font-semibold text-slate-900">
+                            {d.applicantName}
+                          </div>
+                          <div className="text-[11px] text-slate-500 tabular-nums">
+                            v{d.version || 1} ·{" "}
+                            {d.loanAmount || "100.000.000 VNĐ"}
+                          </div>
                         </td>
-                        <td className="py-5 px-4 text-[#475569]">
-                          {getLoanProductTitle(d.productType)}
+                        <td className="py-4 px-3">
+                          <DocumentMatrix dossier={d} />
                         </td>
-                        <td className="py-5 px-4 text-[#64748B]">
-                          {formatDateVi(d.submissionDate)}
+                        <td className="py-4 px-3 text-slate-500 tabular-nums">
+                          {formatDateVi(
+                            d.submittedAt ||
+                              d.versionCreatedAt ||
+                              d.evaluatedAt ||
+                              d.updatedAt ||
+                              d.createdAt
+                          )}
                         </td>
-                        <td className="py-5 px-4">
+                        <td className="py-4 px-3">
                           <CompletenessStatusBadge
                             status={d.completenessStatus}
                             role="OFFICER"
                           />
                         </td>
-                        <td className="py-5 pl-4 pr-6">
-                          {isReady ? (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                navigate(`/admin/review/${d.applicationId}`)
-                              }
-                              className="h-[34px] px-3.5 rounded-[6px] border border-[#E2E8F0] bg-[#F8FAFC] hover:bg-[#F1F5F9] text-[12px] font-medium text-[#475569] whitespace-nowrap"
-                            >
-                              Xem chi tiết
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                navigate(`/admin/review/${d.applicationId}`)
-                              }
-                              className="h-[34px] px-3.5 rounded-[6px] border border-[#BAE6FD] bg-white hover:bg-[#F0F9FF] text-[12px] font-semibold text-[#0284C7] whitespace-nowrap"
-                            >
-                              Rà soát
-                            </button>
-                          )}
+                        <td className="py-4 pl-3 pr-6 text-right">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigate(
+                                `/admin/review/${encodeURIComponent(
+                                  d.applicationId
+                                )}`
+                              )
+                            }
+                            className={`px-3.5 py-1.5 rounded-lg text-[12px] font-semibold transition-colors ${
+                              isReady
+                                ? "bg-slate-100 hover:bg-slate-200 text-slate-700"
+                                : "bg-sky-600 hover:bg-sky-700 text-white"
+                            }`}
+                          >
+                            {isReady ? "Xem chi tiết" : "Rà soát AI →"}
+                          </button>
                         </td>
                       </tr>
                     );
@@ -327,48 +355,39 @@ export default function DashboardPage({ queueOnly = false }) {
             </table>
           </div>
 
-          {/* Pagination */}
-          <div className="px-6 py-4 border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-4 text-[12px] text-[#64748B]">
-            <span>
-              Hiển thị{" "}
-              {filtered.length === 0 ? 0 : (safePage - 1) * PAGE_SIZE + 1}–
-              {Math.min(safePage * PAGE_SIZE, filtered.length)} trên tổng số{" "}
-              {filtered.length} hồ sơ
-            </span>
-
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={safePage <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="size-8 rounded-[6px] border border-[#E2E8F0] flex items-center justify-center disabled:opacity-40"
-              >
-                <ChevronLeft className="size-3.5" />
-              </button>
-              {Array.from({ length: totalPages }, (_, i) => i + 1).map((p) => (
+          {/* Pagination Footer */}
+          {filtered.length > PAGE_SIZE && (
+            <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-[12px] text-slate-500">
+              <span className="tabular-nums">
+                Hiển thị {(safePage - 1) * PAGE_SIZE + 1}–
+                {Math.min(safePage * PAGE_SIZE, filtered.length)} trên{" "}
+                {filtered.length} hồ sơ
+              </span>
+              <div className="flex items-center gap-1.5">
                 <button
-                  key={p}
                   type="button"
-                  onClick={() => setPage(p)}
-                  className={`size-8 rounded-[6px] border text-[12px] font-semibold ${
-                    p === safePage
-                      ? "bg-[#F0F9FF] border-[#BAE6FD] text-[#0284C7]"
-                      : "bg-white border-[#E2E8F0] text-[#475569] hover:bg-[#F8FAFC]"
-                  }`}
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-100"
+                  aria-label="Trang trước"
                 >
-                  {p}
+                  <ChevronLeft className="size-4" aria-hidden="true" />
                 </button>
-              ))}
-              <button
-                type="button"
-                disabled={safePage >= totalPages}
-                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                className="size-8 rounded-[6px] border border-[#E2E8F0] flex items-center justify-center disabled:opacity-40"
-              >
-                <ChevronRight className="size-3.5" />
-              </button>
+                <span className="px-2.5 font-mono font-semibold text-slate-700 tabular-nums">
+                  {safePage} / {totalPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  className="p-1.5 rounded-lg border border-slate-200 bg-white disabled:opacity-40 hover:bg-slate-100"
+                  aria-label="Trang sau"
+                >
+                  <ChevronRight className="size-4" aria-hidden="true" />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       </div>
     </AppLayout>

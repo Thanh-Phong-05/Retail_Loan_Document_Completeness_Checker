@@ -4,8 +4,12 @@ package com.example.retail_loan_document_completeness_checker.services;
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRequest;
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeResponse;
 import com.example.retail_loan_document_completeness_checker.dto.OcrFileRequest;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -14,8 +18,21 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class OcrAiClientIntegrationTest {
 
+    private static boolean isAiServiceReachable() {
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("127.0.0.1", 8000), 1000);
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
     @Test
     void shouldCallPythonAiApiSuccessfully() {
+        Assumptions.assumeTrue(
+                isAiServiceReachable(),
+                "Skipping live AI integration test because Python AI service is not running on port 8000"
+        );
 
         OcrAiClient client = new OcrAiClient("http://localhost:8000");
 

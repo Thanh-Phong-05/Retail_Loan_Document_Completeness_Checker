@@ -14,8 +14,8 @@ const DOSSIERS_STORAGE_KEY = "meridian_dossiers_v1";
 const DRAFT_STORAGE_KEY = "meridian_loan_draft_v1";
 
 const DEFAULT_DRAFT_LOAN = {
-  applicationId: "APP-2026-007",
-  applicantName: "Nguyễn Văn A",
+  applicationId: "",
+  applicantName: "",
   productType: PRODUCT_TYPES.UNSECURED_SALARIED_LOAN,
   loanAmount: "100.000.000 VNĐ",
   termAndBranch: "24 tháng · CN TP. Hồ Chí Minh",
@@ -38,7 +38,9 @@ function loadStoredDossiers() {
 
 function loadStoredDraft() {
   try {
-    const raw = localStorage.getItem(DRAFT_STORAGE_KEY);
+    // Clean up legacy localStorage draft that could leak another account's applicationId
+    localStorage.removeItem(DRAFT_STORAGE_KEY);
+    const raw = sessionStorage.getItem(DRAFT_STORAGE_KEY);
     if (raw) return { ...DEFAULT_DRAFT_LOAN, ...JSON.parse(raw) };
   } catch {
     // Fallback
@@ -95,7 +97,8 @@ function computeSummaryNote(docs = [], completenessStatus) {
 function normalizeBackendDossier(d) {
   const docs = (d.documents || []).map((doc) => ({
     ...doc,
-    docType: normalizeDocType(doc.docType),
+    machineDocType: normalizeDocType(doc.docType),
+    docType: normalizeDocType(doc.reviewerOverrideDocType || doc.docType),
     status: normalizeDocStatus(doc.status),
   }));
   return {
@@ -105,6 +108,7 @@ function normalizeBackendDossier(d) {
     evaluatedAt: d.evaluatedAt || d.versionCreatedAt,
     summaryNote:
       d.summaryNote || computeSummaryNote(docs, d.completenessStatus),
+    readinessStale: Boolean(d.readinessStale),
     documents: docs,
     auditLogs: d.auditLogs || [],
   };
@@ -137,7 +141,7 @@ export function DossierProvider({ children }) {
 
   useEffect(() => {
     try {
-      localStorage.setItem(
+      sessionStorage.setItem(
         DRAFT_STORAGE_KEY,
         JSON.stringify(draftLoan)
       );
@@ -162,11 +166,22 @@ export function DossierProvider({ children }) {
 
       return normalized;
     } catch (err) {
-      setSyncError(
-        err?.response?.data?.detail ||
-          err?.response?.data?.message ||
-          "Không kết nối được API Backend tại http://localhost:8080 (vui lòng kiểm tra Spring Boot & CORS)."
-      );
+      const status = err?.response?.status;
+      if (status === 401) {
+        setSyncError(
+          "Xác thực thất bại (HTTP 401): Tài khoản hoặc mật khẩu Backend không đúng. Vui lòng đăng xuất và đăng nhập lại."
+        );
+      } else if (status === 403) {
+        setSyncError(
+          "Tài khoản hiện tại không có quyền truy cập tài nguyên này (HTTP 403)."
+        );
+      } else {
+        setSyncError(
+          err?.response?.data?.detail ||
+            err?.response?.data?.message ||
+            "Không kết nối được API Backend tại http://localhost:8080 (vui lòng kiểm tra Spring Boot & SQL Server)."
+        );
+      }
 
       throw err;
     } finally {
@@ -192,8 +207,29 @@ export function DossierProvider({ children }) {
       return getDossier(applicationId);
     }
 
-    const raw = await dossierApi.getDossierById(applicationId);
-    const normalized = normalizeBackendDossier(raw);
+    const [raw, supplementHistory] = await Promise.all([
+      dossierApi.getDossierById(applicationId),
+      dossierApi.getSupplementRequests(applicationId).catch(() => []),
+    ]);
+
+    const mappedAuditLogs =
+      Array.isArray(raw?.auditLogs) && raw.auditLogs.length > 0
+        ? raw.auditLogs
+        : Array.isArray(supplementHistory)
+        ? supplementHistory.map((item, idx) => ({
+            auditLogId:
+              item.auditLogId || `supp-${applicationId}-${idx}`,
+            action: item.action || "SUPPLEMENT_REQUESTED",
+            actor: item.requestedBy || "Loan Officer",
+            details: item.reason || item.details || "",
+            createdAt: item.createdAt,
+          }))
+        : [];
+
+    const normalized = normalizeBackendDossier({
+      ...raw,
+      auditLogs: mappedAuditLogs,
+    });
 
     setDossiers((prev) => {
       const exists = prev.some(
@@ -457,29 +493,44 @@ export function DossierProvider({ children }) {
 
       // Backend returns operation status, not dossier data
       if (result.state === "COMPLETED") {
-        const latest = await dossierApi.getDossierById(
-          applicationId
-        );
-
-        const normalized = normalizeBackendDossier(latest);
-
-        setDossiers((prev) =>
-          prev.some(
-            (d) => d.applicationId === applicationId
-          )
-            ? prev.map((d) =>
-                d.applicationId === applicationId
-                  ? normalized
-                  : d
-              )
-            : [normalized, ...prev]
-        );
-
+        await fetchDossierDetail(applicationId);
         return result;
       }
 
-      // 202 Accepted: still processing
+      // 202 Accepted: poll operation status until COMPLETED or timeout
       if (result.httpStatus === 202) {
+        if (result.operationId) {
+          for (let attempt = 0; attempt < 6; attempt += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 1200));
+            try {
+              const polled = await dossierApi.getConfirmOperationStatus(
+                applicationId,
+                result.operationId
+              );
+              if (polled?.state === "COMPLETED") {
+                await fetchDossierDetail(applicationId);
+                return { ...polled, httpStatus: 200 };
+              }
+              if (
+                polled?.state === "FAILED" ||
+                polled?.state === "REJECTED"
+              ) {
+                throw new Error(
+                  polled?.detail ||
+                    polled?.message ||
+                    `Xác nhận bàn giao thất bại (${polled.state}).`
+                );
+              }
+            } catch (pollErr) {
+              if (
+                pollErr instanceof Error &&
+                pollErr.message.startsWith("Xác nhận bàn giao thất bại")
+              ) {
+                throw pollErr;
+              }
+            }
+          }
+        }
         return result;
       }
 
@@ -577,6 +628,32 @@ export function DossierProvider({ children }) {
     return result;
   };
 
+  const reviewDocument = async (
+    applicationId,
+    fileId,
+    { decision, overrideDocType, note }
+  ) => {
+    if (useMockApi) return null;
+    const raw = await dossierApi.reviewDossierFile(applicationId, fileId, {
+      decision,
+      overrideDocType,
+      note,
+    });
+    const normalized = normalizeBackendDossier(raw);
+    setDossiers((prev) =>
+      prev.map((d) =>
+        d.applicationId === applicationId
+          ? { ...d, ...normalized, auditLogs: d.auditLogs || [] }
+          : d
+      )
+    );
+    return normalized;
+  };
+
+  const exportEvidence = async (applicationId) => {
+    return dossierApi.exportDossierEvidence(applicationId);
+  };
+
   const resetDemoData = () => {
     setDossiers(INITIAL_MOCK_DOSSIERS);
     setDraftLoan(DEFAULT_DRAFT_LOAN);
@@ -606,6 +683,8 @@ export function DossierProvider({ children }) {
         submitUpload,
         confirmHandoff,
         requestSupplement,
+        reviewDocument,
+        exportEvidence,
         resetDemoData,
       }}
     >

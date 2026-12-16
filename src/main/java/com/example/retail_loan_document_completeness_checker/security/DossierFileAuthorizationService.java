@@ -24,7 +24,8 @@ public class DossierFileAuthorizationService {
 
         boolean allowedRole = actor.getAuthorities().stream().anyMatch(authority ->
                 "ROLE_CUSTOMER".equals(authority.getAuthority())
-                        || "ROLE_OFFICER".equals(authority.getAuthority()));
+                        || "ROLE_OFFICER".equals(authority.getAuthority())
+                        || "ROLE_REVIEWER".equals(authority.getAuthority()));
         DossierFileScope scope = scopes.getIfAvailable();
         if (!allowedRole || scope == null || !scope.mayRead(actor, applicationId)) {
             throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "FILE_ACCESS_DENIED");

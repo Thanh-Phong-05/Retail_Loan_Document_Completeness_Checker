@@ -5,6 +5,7 @@ import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRespo
 import com.example.retail_loan_document_completeness_checker.dto.OcrFileResult;
 import com.example.retail_loan_document_completeness_checker.dto.OcrPageResult;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessResult;
+import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
@@ -259,6 +260,44 @@ public class OcrResultPersistenceService {
                 document.getCompletenessResults().add(result);
             }
         }
+
+        // 7. Synchronize Application completenessStatus after OCR evaluation.
+        // Per RFP REV 02, machine evaluation never auto-promotes to READY_FOR_CREDIT_REVIEW;
+        // dossiers without hard missing/period-gap errors move to REVIEW_NEEDED for human confirmation.
+        if (version.getApplication() != null) {
+            version.getApplication().setCompletenessStatus(
+                    derivePreReviewStatus(preparedResults)
+            );
+        }
+    }
+
+    private CompletenessStatus derivePreReviewStatus(Map<String, PreparedFileResult> preparedResults) {
+        Map<DocType, DocStatus> byType = new LinkedHashMap<>();
+        for (PreparedFileResult prepared : preparedResults.values()) {
+            if (prepared.docType() != null && prepared.docType() != DocType.UNKNOWN) {
+                byType.merge(prepared.docType(), prepared.status(), (existing, incoming) ->
+                        existing == DocStatus.VALID ? existing : incoming);
+            }
+        }
+        Set<DocType> required = Set.of(
+                DocType.NATIONAL_ID,
+                DocType.LABOR_CONTRACT,
+                DocType.BANK_STATEMENT,
+                DocType.LOAN_APPLICATION
+        );
+        for (DocType req : required) {
+            DocStatus st = byType.get(req);
+            if (st == null) {
+                return CompletenessStatus.INCOMPLETE;
+            }
+            if (req == DocType.NATIONAL_ID && st == DocStatus.MISSING_BACK_SIDE) {
+                return CompletenessStatus.INCOMPLETE;
+            }
+            if (req == DocType.BANK_STATEMENT && st == DocStatus.PERIOD_GAP) {
+                return CompletenessStatus.INCOMPLETE;
+            }
+        }
+        return CompletenessStatus.REVIEW_NEEDED;
     }
 
     private record PreparedFileResult(

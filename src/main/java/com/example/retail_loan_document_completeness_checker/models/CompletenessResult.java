@@ -1,6 +1,7 @@
 package com.example.retail_loan_document_completeness_checker.models;
 
 import jakarta.persistence.*;
+import org.hibernate.annotations.Nationalized;
 import java.time.Instant;
 
 @Entity
@@ -15,9 +16,11 @@ public class CompletenessResult {
     @Column(name = "status", nullable = false, length = 30)
     private DocStatus status;
 
+    @Nationalized
     @Column(name = "reason", length = 500)
     private String reason;
 
+    @Nationalized
     @Column(name = "missing_period", length = 100)
     private String missingPeriod;
 
@@ -30,6 +33,7 @@ public class CompletenessResult {
     @Column(name = "confidence")
     private Double confidence;
 
+    @Nationalized
     @Column(name = "matched_keywords", length = 2000)
     private String matchedKeywords;
 
