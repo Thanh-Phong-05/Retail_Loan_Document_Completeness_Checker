@@ -51,6 +51,7 @@ class ConfirmSecurityTests {
     @Autowired ApplicationContext context;
     @Autowired ConfirmAuthorizationService authorizationService;
     @MockitoBean DossierService dossierService;
+    @MockitoBean DossierFileScope fileScope;
 
     @Test
     void securityFilterIsRegisteredInMvcSlice() {

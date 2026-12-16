@@ -45,11 +45,27 @@ export default function ConfirmHandoffModal({
       await onConfirm(note.trim());
       onClose();
     } catch (err) {
-      setError(
-        err?.response?.data?.message ||
-          err?.message ||
-          "Không thể xác nhận bàn giao. Vui lòng thử lại."
-      );
+      const status = err?.response?.status;
+      const code = err?.response?.data?.code;
+      const backendDetail =
+        err?.response?.data?.detail || err?.response?.data?.message;
+      if (code === "DOSSIER_NOT_ELIGIBLE" || status === 409) {
+        setError(
+          backendDetail
+            ? `Hồ sơ chưa đủ điều kiện xác nhận bàn giao: ${backendDetail}`
+            : "Hồ sơ chưa đủ điều kiện xác nhận bàn giao (cần đủ 4 chứng từ hợp lệ)."
+        );
+      } else if (status === 401 || status === 403) {
+        setError(
+          "Tài khoản hiện tại không có quyền xác nhận bàn giao hồ sơ này."
+        );
+      } else {
+        setError(
+          backendDetail ||
+            err?.message ||
+            "Không thể xác nhận bàn giao. Vui lòng thử lại."
+        );
+      }
     } finally {
       setSubmitting(false);
     }

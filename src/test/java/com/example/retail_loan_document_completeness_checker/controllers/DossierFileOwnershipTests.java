@@ -134,13 +134,13 @@ class DossierFileOwnershipTests {
         assertThat(applications.findById(APP).orElseThrow().getOwnerSubject()).isEqualTo("customer-A");
         var documents = new java.util.ArrayList<com.example.retail_loan_document_completeness_checker.models.DocumentFile>();
         for (var doc : json.readTree(first.body()).get("documents"))
-            documents.add(files.findById(doc.get("fileId").asText()).orElseThrow());
+            documents.add(files.findById(doc.get("fileId").asString()).orElseThrow());
         assertThat(documents).hasSize(3);
         for(var file:documents) {
             int index = java.util.List.of(NAMES).indexOf(file.getFileName());
             assertThat(file.getFileHashSha256()).isEqualTo(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(BYTES[index])));
             for(String suffix:new String[]{"", "/content"}) {
-                for(String user:new String[]{"customer-A", "staff"}) {
+                for(String user:new String[]{"customer-A", "staff", "review-only"}) {
                     var response=read(APP, file.getFileId(), user, suffix);
                     assertThat(response.statusCode()).isEqualTo(200);
                     assertThat(response.body()).isEqualTo(BYTES[index]);
@@ -148,7 +148,7 @@ class DossierFileOwnershipTests {
                     assertThat(response.headers().firstValue("Cache-Control")).contains("no-store");
                     assertThat(response.headers().firstValue("Content-Disposition").orElseThrow()).startsWith("inline");
                 }
-                for(String user:new String[]{"customer-B", "Customer-A", "review-only"})
+                for(String user:new String[]{"customer-B", "Customer-A"})
                     assertThat(read(APP,file.getFileId(),user,suffix).statusCode()).isEqualTo(403);
                 assertThat(read(APP,file.getFileId(),null,suffix).statusCode()).isEqualTo(401);
             }
@@ -178,7 +178,7 @@ class DossierFileOwnershipTests {
         String legacy=APP+"-legacy";
         var created=upload(legacy,null);
         assertThat(created.statusCode()).isEqualTo(201);
-        String id=json.readTree(created.body()).get("documents").get(0).get("fileId").asText();
+        String id=json.readTree(created.body()).get("documents").get(0).get("fileId").asString();
         assertThat(applications.findById(legacy).orElseThrow().getOwnerSubject()).isNull();
         assertThat(read(legacy,id,"customer-A", "").statusCode()).isEqualTo(403);
         assertThat(read(legacy,id,"staff", "").statusCode()).isEqualTo(200);

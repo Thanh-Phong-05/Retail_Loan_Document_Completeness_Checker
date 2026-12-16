@@ -3,13 +3,13 @@ package com.example.retail_loan_document_completeness_checker.controllers;
 import com.example.retail_loan_document_completeness_checker.dto.ConfirmDossierRequest;
 import com.example.retail_loan_document_completeness_checker.dto.DocumentContent;
 import com.example.retail_loan_document_completeness_checker.dto.DossierResponse;
-import com.example.retail_loan_document_completeness_checker.dto.FieldVerificationItemDto;
-import com.example.retail_loan_document_completeness_checker.dto.UpsertAiFieldsRequest;
+import com.example.retail_loan_document_completeness_checker.dto.ReviewDocumentRequest;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
-import com.example.retail_loan_document_completeness_checker.dto.VerifyFieldsRequest;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
-import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
+import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
+import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
 import com.example.retail_loan_document_completeness_checker.services.ConfirmService;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
 import com.example.retail_loan_document_completeness_checker.services.DurableConfirmCoordinator;
@@ -30,9 +30,9 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.validation.annotation.Validated;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
-import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -54,7 +54,6 @@ public class DossierController {
     private final ObjectProvider<ConfirmService> confirmServices;
     private final ObjectProvider<DurableConfirmCoordinator> durableConfirm;
     private final DossierFileAuthorizationService fileAuthorization;
-    private final ObjectProvider<FieldVerificationService> fieldVerificationServices;
 
     @Autowired
     public DossierController(DossierService dossierService, Validator validator,
@@ -62,19 +61,18 @@ public class DossierController {
                              ObjectProvider<DurableConfirmCoordinator> durableConfirm,
                              DossierFileAuthorizationService fileAuthorization,
                              ObjectProvider<FieldVerificationService> fieldVerificationServices) {
-        this.dossierService = dossierService;
-        this.validator = validator;
-        this.confirmServices = confirmServices;
-        this.durableConfirm = durableConfirm;
-        this.fileAuthorization = fileAuthorization;
-        this.fieldVerificationServices = fieldVerificationServices;
+        this(dossierService, validator, confirmServices, durableConfirm, fileAuthorization);
     }
 
     public DossierController(DossierService dossierService, Validator validator,
                              ObjectProvider<ConfirmService> confirmServices,
                              ObjectProvider<DurableConfirmCoordinator> durableConfirm,
                              DossierFileAuthorizationService fileAuthorization) {
-        this(dossierService, validator, confirmServices, durableConfirm, fileAuthorization, null);
+        this.dossierService = dossierService;
+        this.validator = validator;
+        this.confirmServices = confirmServices;
+        this.durableConfirm = durableConfirm;
+        this.fileAuthorization = fileAuthorization;
     }
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -157,35 +155,6 @@ public class DossierController {
         return dossierService.getLatest(applicationId);
     }
 
-    @GetMapping("/{applicationId}/verifications")
-    public ResponseEntity<List<FieldVerificationItemDto>> getThreeLayerVerifications(
-            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
-            @RequestParam(name = "version", required = false) Integer version,
-            Authentication authentication
-    ) {
-        FieldVerificationService service = requireFieldVerificationService();
-        return ResponseEntity.ok(service.getFields(applicationId, version, authentication));
-    }
-
-    @PostMapping(value = "/{applicationId}/verifications/ai-extract", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<List<FieldVerificationItemDto>> saveAiExtractedFields(
-            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
-            @Valid @RequestBody UpsertAiFieldsRequest request
-    ) {
-        FieldVerificationService service = requireFieldVerificationService();
-        return ResponseEntity.ok(service.saveAiExtractedFields(applicationId, request));
-    }
-
-    @PutMapping(value = "/{applicationId}/verifications", consumes = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<List<FieldVerificationItemDto>> verifyThreeLayerFields(
-            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
-            @Valid @RequestBody VerifyFieldsRequest request,
-            Authentication authentication
-    ) {
-        FieldVerificationService service = requireFieldVerificationService();
-        return ResponseEntity.ok(service.verifyFields(applicationId, request, authentication));
-    }
-
     @GetMapping({"/{applicationId}/files/{fileId}", "/{applicationId}/files/{fileId}/content"})
     public ResponseEntity<Resource> getFileContent(
             @PathVariable
@@ -217,13 +186,37 @@ public class DossierController {
                 .body(content.resource());
     }
 
-    private FieldVerificationService requireFieldVerificationService() {
-        FieldVerificationService service = fieldVerificationServices != null
-                ? fieldVerificationServices.getIfAvailable()
-                : null;
-        if (service == null) {
-            throw new IllegalStateException("FieldVerificationService is not available");
+    @PatchMapping(value = "/{applicationId}/files/{fileId}/review", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<DossierResponse> reviewDocument(
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String fileId,
+            @Valid @RequestBody ReviewDocumentRequest request,
+            Authentication authentication
+    ) {
+        boolean staff = PersistedDossierFileScope.isIdentified(authentication)
+                && (PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER"));
+        if (!staff) {
+            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "DOCUMENT_REVIEW_DENIED");
         }
-        return service;
+        DossierResponse updated = dossierService.reviewDocument(
+                applicationId, fileId, request, authentication.getName());
+        return ResponseEntity.ok(updated);
+    }
+
+    @GetMapping(value = "/{applicationId}/export", produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<?> exportEvidencePackage(
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
+            Authentication authentication
+    ) {
+        fileAuthorization.requireRead(authentication, applicationId);
+        String exportedBy = authentication != null ? authentication.getName() : "anonymous";
+        var evidencePackage = dossierService.exportEvidencePackage(applicationId, exportedBy);
+        ContentDisposition disposition = ContentDisposition.attachment()
+                .filename("Evidence_" + applicationId + ".json", StandardCharsets.UTF_8)
+                .build();
+        return ResponseEntity.ok()
+                .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
+                .body(evidencePackage);
     }
 }

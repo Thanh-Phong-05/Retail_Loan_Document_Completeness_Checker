@@ -27,7 +27,7 @@
     <bpmn:sequenceFlow id="Flow_Ocr_To_Dmn" sourceRef="Activity_1cuecnk" targetRef="Activity_1isyyu3" />
     <bpmn:businessRuleTask id="Activity_1isyyu3" name="Evaluate DMN">
       <bpmn:extensionElements>
-        <zeebe:calledDecision decisionId="retail_loan_completeness" resultVariable="completenessDecision" />
+        <zeebe:calledDecision decisionId="loan_completeness_decision" resultVariable="completenessDecision" />
       </bpmn:extensionElements>
       <bpmn:incoming>Flow_Ocr_To_Dmn</bpmn:incoming>
       <bpmn:outgoing>Flow_Dmn_To_StaffReview</bpmn:outgoing>
@@ -113,6 +113,7 @@
       <bpmn:extensionElements>
         <zeebe:script expression="= if cycleNumber != null then cycleNumber + 1 else 2" resultVariable="cycleNumber" />
         <zeebe:ioMapping>
+          <zeebe:output source="= cycleNumber" target="cycleNumber" />
           <zeebe:output source="= currentCycleId" target="previousCycleId" />
           <zeebe:output source="= &#34;REOPENED&#34;" target="cycleStatus" />
         </zeebe:ioMapping>

@@ -1,7 +1,9 @@
 package com.example.retail_loan_document_completeness_checker.security;
 
+import com.example.retail_loan_document_completeness_checker.repositories.AppUserRepository;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.core.env.Environment;
@@ -33,6 +35,7 @@ public class ConfirmSecurityConfig {
     @Bean
     SecurityFilterChain confirmSecurityFilterChain(HttpSecurity http, Environment environment) throws Exception {
         boolean testProfile = isTestProfile(environment);
+        boolean prodProfile = isProdProfile(environment);
 
         http.securityMatcher("/api/v1/**")
                 .cors(Customizer.withDefaults())
@@ -46,24 +49,38 @@ public class ConfirmSecurityConfig {
                                 "CONFIRM_ACCESS_DENIED")))
                 .formLogin(login -> login.disable());
 
-        if (testProfile) {
+        if (testProfile || prodProfile) {
             http.csrf(csrf -> csrf.requireCsrfProtectionMatcher(request ->
-                            HttpMethod.POST.matches(request.getMethod()) && CONFIRM_ROUTES.matches(request)))
-                    .httpBasic(basic -> basic.disable());
+                    HttpMethod.POST.matches(request.getMethod()) && CONFIRM_ROUTES.matches(request)));
         } else {
-            http.csrf(csrf -> csrf.disable())
-                    .httpBasic(Customizer.withDefaults());
+            http.csrf(csrf -> csrf.disable());
+        }
+
+        if (testProfile) {
+            http.httpBasic(basic -> basic.disable());
+        } else {
+            http.httpBasic(basic -> basic.authenticationEntryPoint((request, response, exception) ->
+                    sendProblem(response, HttpStatus.UNAUTHORIZED,
+                            "Invalid authentication credentials",
+                            "AUTHENTICATION_FAILED")));
         }
 
         return http.build();
     }
 
     @Bean
-    UserDetailsService confirmUserDetailsService(Environment environment) {
+    UserDetailsService confirmUserDetailsService(
+            Environment environment,
+            ObjectProvider<AppUserRepository> userRepositoryProvider
+    ) {
         if (isTestProfile(environment)) {
             return username -> {
                 throw new UsernameNotFoundException("No production users are configured");
             };
+        }
+        AppUserRepository userRepository = userRepositoryProvider.getIfAvailable();
+        if (userRepository != null) {
+            return new DatabaseUserDetailsService(userRepository);
         }
         return new InMemoryUserDetailsManager(
                 User.withUsername("reviewer")
@@ -85,12 +102,24 @@ public class ConfirmSecurityConfig {
                 User.withUsername("reviewer_bidv")
                         .password("{noop}reviewer123")
                         .authorities("ROLE_REVIEWER", "ROLE_OFFICER", "LENDER_BIDV")
+                        .build(),
+                User.withUsername("customer")
+                        .password("{noop}customer123")
+                        .authorities("ROLE_CUSTOMER", "LENDER_DEFAULT")
+                        .build(),
+                User.withUsername("079099001234")
+                        .password("{noop}customer123")
+                        .authorities("ROLE_CUSTOMER", "LENDER_DEFAULT")
                         .build()
         );
     }
 
     private static boolean isTestProfile(Environment environment) {
         return Arrays.asList(environment.getActiveProfiles()).contains("test");
+    }
+
+    private static boolean isProdProfile(Environment environment) {
+        return Arrays.asList(environment.getActiveProfiles()).contains("prod");
     }
 
     private static String requestPath(HttpServletRequest request) {

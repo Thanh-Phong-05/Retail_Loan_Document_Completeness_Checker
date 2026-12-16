@@ -14,6 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 @SpringBootTest(properties = {
         "app.camunda.enabled=true",
         "app.camunda.deploy-workflow=true",
+        "zeebe.client.worker.override.ocr-check.enabled=false",
         "camunda.client.zeebe.gateway-url=${CAMUNDA_IT_GRPC_ADDRESS:http://127.0.0.1:27500}",
         "camunda.client.zeebe.base-url=${CAMUNDA_IT_REST_ADDRESS:http://127.0.0.1:18088}",
         "camunda.client.operate.base-url=${CAMUNDA_IT_OPERATE_ADDRESS:http://127.0.0.1:18091}",
@@ -44,7 +45,7 @@ class CamundaWorkflowDeployerIT {
         assertThat(topology.getGatewayVersion()).isEqualTo("8.5.0");
 
         var incomplete = zeebeClient.newEvaluateDecisionCommand()
-                .decisionId("retail_loan_completeness")
+                .decisionId("loan_completeness_decision")
                 .variables(Map.of(
                         "nationalIdStatus", "MISSING_BACK_SIDE",
                         "laborContractStatus", "VALID",
@@ -56,7 +57,7 @@ class CamundaWorkflowDeployerIT {
         assertThat(incomplete.getDecisionOutput()).contains("INCOMPLETE");
 
         var ready = zeebeClient.newEvaluateDecisionCommand()
-                .decisionId("retail_loan_completeness")
+                .decisionId("loan_completeness_decision")
                 .variables(Map.of(
                         "nationalIdStatus", "VALID",
                         "laborContractStatus", "VALID",

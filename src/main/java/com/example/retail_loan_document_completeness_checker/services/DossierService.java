@@ -2,6 +2,7 @@ package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.dto.DocumentContent;
 import com.example.retail_loan_document_completeness_checker.dto.DossierResponse;
+import com.example.retail_loan_document_completeness_checker.dto.ReviewDocumentRequest;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import org.springframework.core.io.Resource;
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
+import java.util.Map;
 
 @Service
 public class DossierService {
@@ -61,5 +63,18 @@ public class DossierService {
                 documentFile.getFileName(),
                 documentFile.getContentType()
         );
+    }
+
+    public DossierResponse reviewDocument(
+            String applicationId,
+            String fileId,
+            ReviewDocumentRequest request,
+            String actorId
+    ) {
+        return persistenceService.reviewDocument(applicationId, fileId, request, actorId);
+    }
+
+    public Map<String, Object> exportEvidencePackage(String applicationId, String exportedBy) {
+        return persistenceService.exportEvidencePackage(applicationId, exportedBy);
     }
 }

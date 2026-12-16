@@ -16,8 +16,11 @@ class StatementContractChecker:
     def __init__(self):
         self.month_regex = re.compile(r"(?:tháng\s*)?(\d{1,2})[\s/\-\.](\d{4})", re.IGNORECASE)
         self.signature_keywords = [
-            "ký tên", "ky ten", "đóng dấu", "dong dau", 
-            "chữ ký", "chu ky", "giám đốc", "giam doc", "người làm đơn"
+            "ký tên", "ky ten", "đóng dấu", "dong dau",
+            "chữ ký", "chu ky", "giám đốc", "giam doc", "người làm đơn",
+            "ký và ghi rõ họ tên", "ky va ghi ro ho ten",
+            "người đề nghị vay", "nguoi de nghi vay",
+            "đại diện bên", "dai dien ben"
         ]
 
     def _extract_months(self, text: str) -> List[tuple]:

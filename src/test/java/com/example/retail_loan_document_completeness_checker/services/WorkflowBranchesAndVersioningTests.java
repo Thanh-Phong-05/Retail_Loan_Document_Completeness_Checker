@@ -4,6 +4,7 @@ import io.camunda.zeebe.client.ZeebeClient;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
+import org.w3c.dom.Element;
 
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayInputStream;
@@ -31,6 +32,13 @@ class WorkflowBranchesAndVersioningTests {
         assertThat(bpmnDoc.getDocumentElement().getTagName()).isEqualTo("bpmn:definitions");
         assertThat(dmnDoc.getDocumentElement().getTagName()).isEqualTo("definitions");
         assertThat(bpmnXml).contains("id=\"retail-loan-document-completeness\"");
+
+        var calledDecisions = bpmnDoc.getElementsByTagNameNS("http://camunda.org/schema/zeebe/1.0", "calledDecision");
+        var decisions = dmnDoc.getElementsByTagNameNS(dmnDoc.getDocumentElement().getNamespaceURI(), "decision");
+        assertThat(calledDecisions.getLength()).isEqualTo(1);
+        assertThat(decisions.getLength()).isEqualTo(1);
+        assertThat(((Element) calledDecisions.item(0)).getAttribute("decisionId"))
+                .isEqualTo(((Element) decisions.item(0)).getAttribute("id"));
     }
 
     @Test
@@ -40,7 +48,6 @@ class WorkflowBranchesAndVersioningTests {
         // 1. Bỏ rẽ tắt tự động duyệt sau DMN & đồng bộ biến output completenessDecision
         assertThat(bpmnXml).doesNotContain("Gateway_1d3m1te");
         assertThat(bpmnXml).contains("type=\"ocr-check\"");
-        assertThat(bpmnXml).contains("decisionId=\"retail_loan_completeness\"");
         assertThat(bpmnXml).contains("resultVariable=\"completenessDecision\"");
 
         // 2. Đầy đủ các nhánh quyết định của cán bộ & duyệt ngoại lệ 2 cấp (CAT-01)
@@ -62,7 +69,7 @@ class WorkflowBranchesAndVersioningTests {
     }
 
     @Test
-    void zeebeRuntimeSupportsAll6BranchesAndVersionUpgradePinning() throws Exception {
+    void zeebeReopensStaffReviewAndPinsInstancesAcrossVersionUpgrade() throws Exception {
         Assumptions.assumeTrue(
                 "true".equalsIgnoreCase(System.getenv("ZEEBE_LIVE_TEST")),
                 "Set ZEEBE_LIVE_TEST=true with Docker Zeebe running to execute CAT-01 & CAT-04 live runtime tests"
@@ -97,6 +104,32 @@ class WorkflowBranchesAndVersioningTests {
                     .send()
                     .join();
             assertThat(inFlightInstance.getVersion()).isEqualTo(versionV);
+
+            var firstOcrJobs = client.newActivateJobsCommand().jobType("ocr-check")
+                    .maxJobsToActivate(1).timeout(Duration.ofSeconds(30))
+                    .requestTimeout(Duration.ofSeconds(10)).send().join().getJobs();
+            assertThat(firstOcrJobs).singleElement().satisfies(job ->
+                    assertThat(job.getProcessInstanceKey()).isEqualTo(inFlightInstance.getProcessInstanceKey()));
+            client.newCompleteCommand(firstOcrJobs.get(0).getKey())
+                    .variables(Map.of(
+                            "nationalIdStatus", "VALID",
+                            "laborContractStatus", "VALID",
+                            "bankStatementStatus", "VALID",
+                            "loanApplicationStatus", "VALID"
+                    ))
+                    .send().join();
+
+            // A READY decision must reach staff review, where STALE can open a new OCR cycle.
+            client.newPublishMessageCommand().messageName("MSG_DOSSIER_STALE_REOPEN")
+                    .correlationKey("APP-CAT04-INFLIGHT").timeToLive(Duration.ofSeconds(30))
+                    .send().join();
+            var reopenedOcrJobs = client.newActivateJobsCommand().jobType("ocr-check")
+                    .maxJobsToActivate(1).timeout(Duration.ofSeconds(30))
+                    .requestTimeout(Duration.ofSeconds(10)).send().join().getJobs();
+            assertThat(reopenedOcrJobs).singleElement().satisfies(job -> {
+                assertThat(job.getProcessInstanceKey()).isEqualTo(inFlightInstance.getProcessInstanceKey());
+                assertThat(job.getVariablesAsMap()).containsEntry("cycleNumber", 2);
+            });
 
             // 3. Nâng cấp phiên bản mới (Version V + 1) để kiểm chứng CAT-04 (Version Pinning)
             String upgradedBpmn = Files.readString(Path.of("workflow/retail_loan_process.bpmn"), StandardCharsets.UTF_8)

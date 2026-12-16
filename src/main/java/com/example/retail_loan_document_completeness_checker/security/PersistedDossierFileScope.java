@@ -31,22 +31,25 @@ public class PersistedDossierFileScope implements DossierFileScope {
     public boolean mayRead(Authentication actor, String applicationId) {
         if (!isIdentified(actor)) return false;
 
-        boolean isOfficerOrChecker = hasRole(actor, "OFFICER") || hasRole(actor, "CHECKER");
+        boolean isStaff = hasRole(actor, "OFFICER")
+                || hasRole(actor, "REVIEWER")
+                || hasRole(actor, "CHECKER");
         Optional<Application> found = applications.findById(applicationId);
 
-        // Nếu hồ sơ chưa tồn tại: cho phép OFFICER đi tiếp để tầng Service trả về 404 Not Found chuẩn xác;
+        // Nếu hồ sơ chưa tồn tại: cho phép cán bộ nghiệp vụ đi tiếp để tầng Service trả về 404 Not Found;
         // còn CUSTOMER bị từ chối (403) để tránh dò mã hồ sơ.
         if (found.isEmpty()) {
-            return isOfficerOrChecker;
+            return isStaff;
         }
 
         Application application = found.get();
         String actorLender = lenderContextResolver.resolveLenderId(actor);
-        if (!actorLender.equalsIgnoreCase(application.getLenderId())) {
+        String appLender = LenderContextResolver.normalizeLenderId(application.getLenderId());
+        if (!actorLender.equalsIgnoreCase(appLender)) {
             return false;
         }
 
-        if (isOfficerOrChecker) return true;
+        if (isStaff) return true;
         if (!hasRole(actor, "CUSTOMER")) return false;
         // Java equality is intentional: SQL Server's default collation may ignore case/accents.
         return actor.getName().equals(application.getOwnerSubject());

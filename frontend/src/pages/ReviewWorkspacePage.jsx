@@ -2,14 +2,21 @@
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
+  AlertTriangle,
   ArrowRight,
   CheckCircle2,
   ChevronRight,
   CircleAlert,
   CircleCheck,
   Clock,
+  Download,
   Eye,
   History,
+  Lock,
+  Pencil,
+  Printer,
+  ShieldCheck,
+  XCircle,
 } from "lucide-react";
 import AppLayout from "../components/AppLayout";
 import ConfirmHandoffModal from "../components/ConfirmHandoffModal";
@@ -29,6 +36,12 @@ import {
 } from "../constants/statusCodes";
 import { useAuth } from "../context/AuthContext";
 import { useDossiers } from "../context/DossierContext";
+import { useToast } from "../context/ToastContext";
+import {
+  createDossierException,
+  decideDossierException,
+  listDossierExceptions,
+} from "../services/dossierApi";
 
 function formatDateTimeVi(isoStr) {
   if (!isoStr) return "19/11/2026 14:32";
@@ -63,6 +76,7 @@ export default function ReviewWorkspacePage() {
   const { applicationId } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { showToast } = useToast();
   const {
     getDossier,
     fetchDossierDetail,
@@ -70,6 +84,8 @@ export default function ReviewWorkspacePage() {
     useMockApi,
     confirmHandoff,
     requestSupplement,
+    reviewDocument,
+    exportEvidence,
   } = useDossiers();
 
   // SUB-305.5: Đảm bảo hiển thị đúng hồ sơ
@@ -82,12 +98,115 @@ export default function ReviewWorkspacePage() {
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [supplementOpen, setSupplementOpen] = useState(false);
   const [actionSuccessMsg, setActionSuccessMsg] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [editingFileId, setEditingFileId] = useState(null);
+  const [editDocType, setEditDocType] = useState("");
+  const [editDecision, setEditDecision] = useState("ACCEPTED");
+  const [editNote, setEditNote] = useState("");
+  const [savingReview, setSavingReview] = useState(false);
+  const [exceptions, setExceptions] = useState([]);
+  const [showExForm, setShowExForm] = useState(false);
+  const [exDocType, setExDocType] = useState("LABOR_CONTRACT");
+  const [exBasis, setExBasis] = useState("");
+  const [exDays, setExDays] = useState(14);
+  const [savingEx, setSavingEx] = useState(false);
+
+  const loadExceptions = async () => {
+    if (!applicationId || useMockApi) return;
+    try {
+      const list = await listDossierExceptions(applicationId);
+      setExceptions(Array.isArray(list) ? list : []);
+    } catch {
+      // Ignore if endpoint unavailable
+    }
+  };
+
+  useEffect(() => {
+    loadExceptions();
+  }, [applicationId, useMockApi]);
+
+  const handleCreateException = async (e) => {
+    e.preventDefault();
+    if (!exBasis.trim() || savingEx) return;
+    setSavingEx(true);
+    try {
+      await createDossierException(applicationId, {
+        docType: exDocType,
+        basis: exBasis.trim(),
+        expiryDays: Number(exDays) || 14,
+      });
+      setExBasis("");
+      setShowExForm(false);
+      await loadExceptions();
+      showToast(
+        "Đã tạo đề xuất ngoại lệ",
+        "Đề xuất đang chờ Reviewer khác phê duyệt (Maker-Checker).",
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        "Không thể tạo ngoại lệ",
+        err?.response?.data?.detail || err?.message || "Vui lòng kiểm tra lại.",
+        "error"
+      );
+    } finally {
+      setSavingEx(false);
+    }
+  };
+
+  const handleDecideException = async (exceptionId, decision) => {
+    if (savingEx) return;
+    setSavingEx(true);
+    try {
+      await decideDossierException(applicationId, exceptionId, {
+        decision,
+        note:
+          decision === "APPROVED"
+            ? "Đã phê duyệt ngoại lệ trong phạm vi cho phép."
+            : "Từ chối đề xuất ngoại lệ.",
+      });
+      await loadExceptions();
+      showToast(
+        decision === "APPROVED" ? "Đã phê duyệt ngoại lệ" : "Đã từ chối ngoại lệ",
+        "Trạng thái ngoại lệ và Audit Log đã được cập nhật.",
+        decision === "APPROVED" ? "success" : "warning"
+      );
+    } catch (err) {
+      showToast(
+        "Không thể phê duyệt ngoại lệ",
+        err?.response?.data?.detail || err?.message || "Không đủ quyền.",
+        "error"
+      );
+    } finally {
+      setSavingEx(false);
+    }
+  };
 
   useEffect(() => {
     if (applicationId && !useMockApi) {
       fetchDossierDetail(applicationId).catch(() => {});
     }
   }, [applicationId, useMockApi]);
+
+  const hasPendingOcr = useMemo(
+    () =>
+      Boolean(
+        dossier?.documents?.length &&
+          dossier.documents.some(
+            (doc) => normalizeDocStatus(doc.status) === "PENDING"
+          )
+      ),
+    [dossier]
+  );
+
+  // Auto-refresh every 3s while AI/OCR is still processing uploaded files
+  useEffect(() => {
+    if (!applicationId || useMockApi || !hasPendingOcr) return undefined;
+    const timer = window.setInterval(() => {
+      fetchDossierDetail(applicationId).catch(() => {});
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [applicationId, useMockApi, hasPendingOcr]);
 
   const checklistItems = useMemo(() => {
     if (!dossier) return [];
@@ -157,28 +276,37 @@ export default function ReviewWorkspacePage() {
       document: doc,
     };
   });
-  extras.forEach((doc, idx) => {
-    const status = normalizeDocStatus(doc.status);
-    const docType = normalizeDocType(doc.docType);
+    const isAllAwaitingOcr =
+      extras.length > 0 &&
+      ordered.every((item) => !item.document) &&
+      extras.every((doc) => normalizeDocStatus(doc.status) === "PENDING");
 
-    ordered.push({
-      key: doc.fileId || `extra-${idx}`,
-      title:
-        docType === "UNKNOWN"
-          ? `Chưa phân loại: ${doc.fileName}`
-          : `Tài liệu bổ sung: ${doc.fileName}`,
-      docType,
-      status,
-      reason: getDocumentReason(doc, status),
-      pageAnchor: normalizePageAnchor(
-        doc.pageAnchor,
-        doc.pageCount
-      ),
-      document: doc,
+    const finalItems = isAllAwaitingOcr ? [] : ordered;
+
+    extras.forEach((doc, idx) => {
+      const status = normalizeDocStatus(doc.status);
+      const docType = normalizeDocType(doc.docType);
+
+      finalItems.push({
+        key: doc.fileId || `extra-${idx}`,
+        title:
+          docType === "UNKNOWN"
+            ? status === "PENDING"
+              ? `Đang phân loại AI: ${doc.fileName}`
+              : `Chưa phân loại: ${doc.fileName}`
+            : `Tài liệu bổ sung: ${doc.fileName}`,
+        docType,
+        status,
+        reason: getDocumentReason(doc, status),
+        pageAnchor: normalizePageAnchor(
+          doc.pageAnchor,
+          doc.pageCount
+        ),
+        document: doc,
+      });
     });
-  });
 
-    return ordered;
+    return finalItems;
   }, [dossier,actualPageCounts]);
 
   // Select default document (prefer first error doc if any, else first doc)
@@ -275,17 +403,18 @@ const handleConfirmHandoff = async (note) => {
   });
 
   if (useMockApi || result?.state === "COMPLETED") {
-    setActionSuccessMsg(
-      `Đã xác nhận bàn giao hồ sơ ${dossier.applicationId} thành công.`
-    );
+    const msg = `Đã xác nhận bàn giao hồ sơ ${dossier.applicationId} thành công`;
+    setActionSuccessMsg(msg);
+    showToast("Bàn giao tín dụng thành công", msg, "success");
     return;
   }
 
   if (result?.httpStatus === 202) {
-    setActionSuccessMsg(
+    const msg =
       `Backend đã tiếp nhận yêu cầu xác nhận hồ sơ ${dossier.applicationId}. ` +
-      `Trạng thái: ${result.state || "PENDING"}. Chưa hoàn tất bàn giao.`
-    );
+      `Trạng thái: ${result.state || "PENDING"}. Chưa hoàn tất bàn giao.`;
+    setActionSuccessMsg(msg);
+    showToast("Đã tiếp nhận xác nhận (202)", msg, "info");
     return;
   }
 
@@ -302,13 +431,150 @@ const handleConfirmHandoff = async (note) => {
       reason,
       missingDocuments,
     });
-    setActionSuccessMsg(
-      `Đã gửi yêu cầu bổ sung cho hồ sơ ${dossier.applicationId} (INCOMPLETE).`
-    );
+    const msg = `Đã gửi yêu cầu bổ sung cho hồ sơ ${dossier.applicationId} (INCOMPLETE).`;
+    setActionSuccessMsg(msg);
+    showToast("Đã gửi yêu cầu bổ sung", msg, "warning");
   };
 
   const isAlreadyReady =
     dossier.completenessStatus === "READY_FOR_CREDIT_REVIEW";
+  const isIncomplete = dossier.completenessStatus === "INCOMPLETE";
+
+  const handleSelectTabDocument = (doc, targetPage = 1) => {
+    setSelectedFileId(doc.fileId);
+    setCurrentPage(targetPage || 1);
+  };
+
+  const handleExportJson = async () => {
+    if (!dossier || exporting) return;
+    setExporting(true);
+    try {
+      const pkg = await exportEvidence(dossier.applicationId);
+      const blob = new Blob([JSON.stringify(pkg, null, 2)], {
+        type: "application/json;charset=utf-8",
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `Evidence_${dossier.applicationId}_v${dossier.version}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(
+        "Đã xuất gói bằng chứng JSON",
+        `Tệp Evidence_${dossier.applicationId}_v${dossier.version}.json đã được tải xuống.`,
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        "Không thể xuất gói bằng chứng",
+        err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
+        "error"
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handlePrintEvidenceReport = async () => {
+    if (!dossier || exporting) return;
+    setExporting(true);
+    try {
+      const pkg = await exportEvidence(dossier.applicationId);
+      const esc = (v) =>
+        String(v ?? "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;");
+      const docRows = (pkg.documents || [])
+        .map(
+          (d, i) => `<tr>
+            <td>${i + 1}</td>
+            <td>${esc(d.fileName)}<br/><small style="color:#64748b">SHA-256: ${esc((d.fileHashSha256 || "").slice(0, 16))}…</small></td>
+            <td>${esc(d.effectiveDocType)}${d.reviewerOverrideDocType ? ` <small>(AI: ${esc(d.machineDocType)})</small>` : ""}</td>
+            <td>${esc(d.machineStatus)} / Tr.${esc(d.pageAnchor || 1)}</td>
+            <td>${esc(d.reviewerDecision || "Chưa ghi đè")}${d.reviewerNote ? `<br/><small>${esc(d.reviewerNote)}</small>` : ""}</td>
+            <td>${esc(d.reason || "-")}</td>
+          </tr>`
+        )
+        .join("");
+      const auditRows = (pkg.auditTrail || [])
+        .map(
+          (a) => `<tr><td>${esc(formatDateTimeVi(a.createdAt))}</td><td><strong>${esc(a.action)}</strong></td><td>${esc(a.details)}</td></tr>`
+        )
+        .join("");
+      const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"/>
+        <title>Báo cáo bằng chứng ${esc(pkg.scope?.applicationId)}</title>
+        <style>
+          body{font-family:Segoe UI,Arial,sans-serif;color:#0f172a;padding:28px;font-size:12px;line-height:1.5}
+          h1{font-size:20px;margin:0 0 4px} .meta{color:#475569;margin-bottom:16px}
+          .banner{background:#fef3c7;border:1px solid #f59e0b;padding:10px 12px;border-radius:6px;margin:12px 0;font-size:11px}
+          table{width:100%;border-collapse:collapse;margin:12px 0 20px}
+          th,td{border:1px solid #cbd5e1;padding:6px 8px;text-align:left;vertical-align:top}
+          th{background:#f1f5f9;font-weight:600}
+        </style></head><body>
+        <h1>BÁO CÁO BẰNG CHỨNG TÍNH ĐẦY ĐỦ HỒ SƠ VAY</h1>
+        <div class="meta">Mã hồ sơ: <strong>${esc(pkg.scope?.applicationId)}</strong> · Người vay: <strong>${esc(pkg.scope?.applicantName)}</strong> · Phiên bản: <strong>v${esc(pkg.scope?.dossierVersion)}</strong> · Trạng thái: <strong>${esc(pkg.scope?.completenessStatus)}</strong>${pkg.scope?.readinessStale ? " · <strong style='color:#b45309'>STALE (Cần rà soát lại)</strong>" : ""}<br/>
+        Mã xuất: ${esc(pkg.exportMetadata?.exportId)} · Thời điểm xuất: ${esc(formatDateTimeVi(pkg.exportMetadata?.exportedAt))} · Người xuất: ${esc(pkg.exportMetadata?.exportedBy)} · Policy: v${esc(pkg.exportMetadata?.policyVersion)}</div>
+        <div class="banner"><strong>Lưu ý pháp lý (RFP):</strong> ${esc(pkg.exportMetadata?.disclaimer)}</div>
+        <h3>1. Danh mục chứng từ & Đối chiếu AI / Cán bộ</h3>
+        <table><thead><tr><th>#</th><th>Tệp & SHA-256</th><th>Loại giấy tờ</th><th>AI / Trang</th><th>Cán bộ duyệt</th><th>Ghi chú AI</th></tr></thead><tbody>${docRows}</tbody></table>
+        <h3>2. Nhật ký kiểm toán (Audit Trail)</h3>
+        <table><thead><tr><th>Thời gian</th><th>Sự kiện</th><th>Chi tiết</th></tr></thead><tbody>${auditRows}</tbody></table>
+        </body></html>`;
+      const win = window.open("", "_blank", "width=1024,height=768");
+      if (win) {
+        win.document.open();
+        win.document.write(html);
+        win.document.close();
+        win.focus();
+        win.print();
+      }
+    } catch (err) {
+      showToast(
+        "Không thể tạo báo cáo in",
+        err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
+        "error"
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const openInlineReview = (doc) => {
+    setEditingFileId(doc.fileId);
+    setEditDocType(doc.reviewerOverrideDocType || doc.docType || "NATIONAL_ID");
+    setEditDecision(doc.reviewerDecision || "ACCEPTED");
+    setEditNote(doc.reviewerNote || "");
+  };
+
+  const handleSaveInlineReview = async (doc, overridePayload) => {
+    if (!dossier || !doc?.fileId || savingReview) return;
+    setSavingReview(true);
+    try {
+      const payload = overridePayload || {
+        decision: editDecision,
+        overrideDocType: editDocType || null,
+        note: editNote,
+      };
+      await reviewDocument(dossier.applicationId, doc.fileId, payload);
+      setEditingFileId(null);
+      showToast(
+        "Đã lưu kết quả rà soát",
+        `Cập nhật xác minh cho tệp ${doc.fileName} (đã ghi Audit Log).`,
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        "Không thể lưu rà soát chứng từ",
+        err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
+        "error"
+      );
+    } finally {
+      setSavingReview(false);
+    }
+  };
 
   return (
     <AppLayout>
@@ -345,24 +611,73 @@ const handleConfirmHandoff = async (note) => {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={handleExportJson}
+              title="Xuất gói bằng chứng JSON (DAT 01–06)"
+              className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <Download className="size-3.5" aria-hidden="true" />
+              <span>Xuất JSON</span>
+            </button>
+            <button
+              type="button"
+              disabled={exporting}
+              onClick={handlePrintEvidenceReport}
+              title="In / Lưu báo cáo bằng chứng PDF"
+              className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <Printer className="size-3.5" aria-hidden="true" />
+              <span>In PDF</span>
+            </button>
             <button
               type="button"
               onClick={() => setSupplementOpen(true)}
-              className="h-[44px] px-4 rounded-[6px] border border-[#E2E8F0] bg-white hover:bg-[#F8FAFC] text-[12px] font-semibold text-[#475569] transition-colors"
+              className={`h-10 px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ${
+                isIncomplete
+                  ? "bg-rose-600 hover:bg-rose-700 text-white shadow-sm ring-4 ring-rose-600/15"
+                  : "border border-slate-300 bg-white hover:bg-slate-50 text-slate-700"
+              }`}
             >
-              Yêu cầu bổ sung
+              {isIncomplete && (
+                <AlertTriangle className="size-4" aria-hidden="true" />
+              )}
+              <span>
+                {isIncomplete ? "Yêu cầu bổ sung ngay" : "Yêu cầu bổ sung"}
+              </span>
             </button>
             <button
               type="button"
               onClick={() => setConfirmOpen(true)}
-              className="h-[44px] px-[18px] rounded-[6px] bg-[#0284C7] hover:bg-[#0369A1] text-[12px] font-semibold text-white inline-flex items-center gap-2 transition-colors"
+              className={`h-10 px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ${
+                isIncomplete
+                  ? "bg-slate-200 hover:bg-slate-300/80 text-slate-600"
+                  : "bg-sky-700 hover:bg-sky-800 text-white shadow-sm"
+              }`}
             >
-              <span>Xác nhận &amp; Chuyển xử lý</span>
-              <ArrowRight className="size-4" />
+              {isIncomplete && <Lock className="size-3.5" aria-hidden="true" />}
+              <span>
+                {isIncomplete
+                  ? "Xác nhận bàn giao (Chưa đủ điều kiện)"
+                  : "Xác nhận & Chuyển xử lý"}
+              </span>
+              {!isIncomplete && (
+                <ArrowRight className="size-4" aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>
+
+        {dossier.readinessStale && (
+          <div className="rounded-[10px] border border-amber-300 bg-amber-50 px-4 py-3 flex items-center gap-2.5 text-[12px] text-amber-900">
+            <AlertTriangle className="size-4 text-amber-600 shrink-0" />
+            <span>
+              <strong>STALE — Cần rà soát lại:</strong> Xác nhận sẵn sàng ở phiên bản trước đã hết hiệu lực do hồ sơ vừa cập nhật phiên bản mới (v{dossier.version}). Bản ghi xác nhận lịch sử vẫn được giữ nguyên để kiểm toán.
+            </span>
+          </div>
+        )}
 
         {(actionSuccessMsg || isAlreadyReady) && (
           <div className="rounded-[10px] border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3 flex items-center gap-2.5 text-[12px] text-[#15803D]">
@@ -374,16 +689,42 @@ const handleConfirmHandoff = async (note) => {
           </div>
         )}
 
-        {/* Main 2-Column Review Workspace */}
-        <div className="grid grid-cols-1 lg:grid-cols-[435px_1fr] gap-6 items-stretch">
+        {/* Main 2-Column Review Workspace (minmax(0,1fr) prevents right-edge overflow on laptops) */}
+        <div className="grid grid-cols-1 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[400px_minmax(0,1fr)] gap-5 items-stretch min-w-0">
           {/* Left Checklist Card */}
-          <section className="bg-white border border-[#E2E8F0] rounded-[12px] flex flex-col justify-between overflow-hidden">
+          <section className="min-w-0 bg-white border border-[#E2E8F0] rounded-[12px] flex flex-col justify-between overflow-hidden">
             <div>
-              {/* Checklist Heading */}
-              <div className="px-[22px] pt-[18px] pb-4 border-b border-[#E2E8F0] flex flex-col gap-2">
-                <h2 className="text-[16px] font-semibold text-[#0F172A]">
-                  Checklist Rà soát Hồ sơ ({REQUIRED_DOC_ORDER.length} mục bắt buộc)
-                </h2>
+              {/* Checklist Heading + Coverage Progress */}
+              <div className="px-[22px] pt-[18px] pb-4 border-b border-slate-200 flex flex-col gap-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-[15px] font-semibold text-slate-900">
+                    Checklist rà soát ({REQUIRED_DOC_ORDER.length} nhóm chứng từ)
+                  </h2>
+                  <span
+                    className={`text-[12px] font-bold tabular-nums ${
+                      validCount === REQUIRED_DOC_ORDER.length
+                        ? "text-emerald-700"
+                        : "text-rose-600"
+                    }`}
+                  >
+                    {validCount}/{REQUIRED_DOC_ORDER.length} Hợp lệ
+                  </span>
+                </div>
+
+                <div className="h-2 w-full rounded-full bg-slate-100 overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      validCount === REQUIRED_DOC_ORDER.length
+                        ? "bg-emerald-500"
+                        : "bg-amber-500"
+                    }`}
+                    style={{
+                      width: `${Math.round(
+                        (validCount / REQUIRED_DOC_ORDER.length) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
                   <span className="font-semibold text-[#15803D]">
@@ -413,11 +754,11 @@ const handleConfirmHandoff = async (note) => {
                   <span className="size-1.5 rounded-full bg-[#0284C7] shrink-0" />
                   <Clock className="size-3 shrink-0" />
                   <span>
-                    Thời gian đánh giá:{" "}
+                    Thời gian kiểm tra:{" "}
                     {formatDateTimeVi(
                       dossier.evaluatedAt || dossier.versionCreatedAt
                     )}{" "}
-                    · AI/OCR &amp; DMN (Phiên bản v{dossier.version})
+                    · Phiên bản v{dossier.version}
                   </span>
                 </div>
               </div>
@@ -477,42 +818,340 @@ const handleConfirmHandoff = async (note) => {
                       >
                         {item.reason}
                       </p>
-                      {/* SUB-305.6: Error page navigation */}
-                      {item.document && (
-                        <>
-                          {!isValid &&
-                            item.status !== "PENDING" &&
-                            item.pageAnchor === null && (
-                              <p className="text-[12px] text-[#B45309]">
-                                Không xác định được trang lỗi.
-                              </p>
-                            )}
+                      {/* Metadata Strip: OCR Confidence + SHA-256 Verified (or Missing) */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 text-[10px]">
+                        <div className="flex items-center gap-1.5 font-mono">
+                          {item.document ? (
+                            <>
+                              {typeof item.document.confidence === "number" && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-semibold tabular-nums">
+                                  OCR {Math.round(item.document.confidence <= 1 ? item.document.confidence * 100 : item.document.confidence)}%
+                                </span>
+                              )}
+                              {item.document.fileHashSha256 ? (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 font-semibold">
+                                  SHA-256 ✓
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">
+                                  Đã tải lên
+                                </span>
+                              )}
+                              {item.document.pageCount > 0 && (
+                                <span className="text-slate-400 tabular-nums">
+                                  {item.document.pageCount} trang
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            <span className="px-1.5 py-0.5 rounded bg-rose-50 text-rose-700 font-semibold">
+                              Chưa có tệp
+                            </span>
+                          )}
+                        </div>
 
+                        {item.document && (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
                               handleJumpToPage(item);
                             }}
-                            className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[#0284C7] hover:underline w-fit"
+                            className="inline-flex items-center gap-1 text-[11px] font-bold text-sky-600 hover:underline"
                           >
-                            <Eye className="size-[15px]" />
-
+                            <Eye className="size-3.5" aria-hidden="true" />
                             <span>
                               {!isValid &&
                               item.status !== "PENDING" &&
                               item.pageAnchor !== null
                                 ? `Xem lỗi tại Trang ${item.pageAnchor} →`
-                                : "Xem tài liệu →"}
+                                : "Xem PDF →"}
                             </span>
                           </button>
-                        </>
+                        )}
+                      </div>
+                      {item.document &&
+                        !isValid &&
+                        item.status !== "PENDING" &&
+                        item.pageAnchor === null && (
+                          <p className="text-[11px] text-amber-700">
+                            Không xác định được trang lỗi.
+                          </p>
+                        )}
+
+                      {/* P1.2 Human-in-the-loop Review Strip */}
+                      {item.document && item.status !== "PENDING" && (
+                        <div
+                          className="pt-2 border-t border-slate-100 flex flex-col gap-2"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+                              {item.document.reviewerDecision === "ACCEPTED" ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 font-semibold">
+                                  <ShieldCheck className="size-3" />
+                                  Cán bộ đã duyệt
+                                </span>
+                              ) : item.document.reviewerDecision === "REJECTED" ? (
+                                <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-rose-100 text-rose-800 font-semibold">
+                                  <XCircle className="size-3" />
+                                  Cán bộ từ chối
+                                </span>
+                              ) : (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-medium">
+                                  AI đề xuất
+                                </span>
+                              )}
+                              {item.document.reviewerOverrideDocType && (
+                                <span className="px-1.5 py-0.5 rounded bg-sky-50 text-sky-700 font-medium">
+                                  Đã đổi loại
+                                </span>
+                              )}
+                            </div>
+
+                            {!isAlreadyReady && (
+                              <div className="flex items-center gap-1.5">
+                                {item.document.reviewerDecision !== "ACCEPTED" && (
+                                  <button
+                                    type="button"
+                                    disabled={savingReview}
+                                    onClick={() =>
+                                      handleSaveInlineReview(item.document, {
+                                        decision: "ACCEPTED",
+                                        overrideDocType:
+                                          item.document.reviewerOverrideDocType || null,
+                                        note:
+                                          item.document.reviewerNote ||
+                                          "Cán bộ xác nhận chứng từ đạt yêu cầu.",
+                                      })
+                                    }
+                                    className="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold transition-colors"
+                                  >
+                                    Chấp nhận
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    editingFileId === item.document.fileId
+                                      ? setEditingFileId(null)
+                                      : openInlineReview(item.document)
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-medium transition-colors"
+                                >
+                                  <Pencil className="size-2.5" />
+                                  <span>Sửa</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+
+                          {item.document.reviewerNote && (
+                            <p className="text-[11px] text-slate-600 bg-slate-50 rounded-md px-2 py-1">
+                              <strong>Ghi chú ({item.document.reviewedBy || "cán bộ"}):</strong>{" "}
+                              {item.document.reviewerNote}
+                            </p>
+                          )}
+
+                          {editingFileId === item.document.fileId && (
+                            <div className="rounded-lg border border-sky-200 bg-sky-50/50 p-2.5 flex flex-col gap-2">
+                              <div className="grid grid-cols-2 gap-2">
+                                <select
+                                  value={editDocType}
+                                  onChange={(e) => setEditDocType(e.target.value)}
+                                  className="h-8 px-2 rounded-md border border-slate-200 bg-white text-[11px] text-slate-800"
+                                >
+                                  <option value="NATIONAL_ID">1. CCCD / CMND</option>
+                                  <option value="LABOR_CONTRACT">2. Hợp đồng lao động</option>
+                                  <option value="BANK_STATEMENT">3. Sao kê lương</option>
+                                  <option value="LOAN_APPLICATION">4. Đơn đăng ký vay</option>
+                                </select>
+                                <select
+                                  value={editDecision}
+                                  onChange={(e) => setEditDecision(e.target.value)}
+                                  className="h-8 px-2 rounded-md border border-slate-200 bg-white text-[11px] text-slate-800"
+                                >
+                                  <option value="ACCEPTED">Chấp nhận (Đạt)</option>
+                                  <option value="REJECTED">Từ chối (Cần bổ sung)</option>
+                                </select>
+                              </div>
+                              <input
+                                type="text"
+                                value={editNote}
+                                onChange={(e) => setEditNote(e.target.value)}
+                                placeholder="Nhập lý do xác nhận / sửa phân loại..."
+                                className="h-8 px-2.5 rounded-md border border-slate-200 bg-white text-[11px] text-slate-800"
+                              />
+                              <div className="flex justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingFileId(null)}
+                                  className="px-2.5 py-1 rounded-md text-[11px] text-slate-600 hover:bg-slate-200/70"
+                                >
+                                  Hủy
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={savingReview}
+                                  onClick={() => handleSaveInlineReview(item.document)}
+                                  className="px-3 py-1 rounded-md bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold disabled:opacity-50"
+                                >
+                                  {savingReview ? "Đang lưu..." : "Lưu rà soát"}
+                                </button>
+                              </div>
+                            </div>
+                          )}
+                        </div>
                       )}
 
                     </div>
                   );
                 })}
               </div>
+            </div>
+
+            {/* P2.1 Maker-Checker Policy Exceptions Card (RFP REV 02, REV 05) */}
+            <div className="bg-white border border-slate-200 rounded-xl shadow-[0_1px_2px_rgba(15,23,42,0.03)] p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-[13px] font-semibold text-slate-900">
+                    Ngoại lệ chính sách (Maker-Checker)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Không áp dụng cho CCCD bắt buộc · Người đề xuất không tự duyệt
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowExForm((v) => !v)}
+                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[11px] font-semibold text-slate-700"
+                >
+                  {showExForm ? "Đóng" : "+ Đề xuất"}
+                </button>
+              </div>
+
+              {showExForm && (
+                <form
+                  onSubmit={handleCreateException}
+                  className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 flex flex-col gap-2"
+                >
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      value={exDocType}
+                      onChange={(e) => setExDocType(e.target.value)}
+                      className="h-8 px-2 rounded-md border border-slate-200 bg-white text-[11px]"
+                    >
+                      <option value="LABOR_CONTRACT">Hợp đồng lao động</option>
+                      <option value="BANK_STATEMENT">Sao kê lương</option>
+                      <option value="LOAN_APPLICATION">Đơn đăng ký vay</option>
+                      <option value="NATIONAL_ID">CCCD (sẽ bị chặn theo luật)</option>
+                    </select>
+                    <input
+                      type="number"
+                      min={1}
+                      max={90}
+                      value={exDays}
+                      onChange={(e) => setExDays(e.target.value)}
+                      placeholder="Hạn (ngày)"
+                      className="h-8 px-2 rounded-md border border-slate-200 bg-white text-[11px]"
+                    />
+                  </div>
+                  <input
+                    type="text"
+                    required
+                    value={exBasis}
+                    onChange={(e) => setExBasis(e.target.value)}
+                    placeholder="Cơ sở & lý do đề xuất ngoại lệ..."
+                    className="h-8 px-2.5 rounded-md border border-slate-200 bg-white text-[11px]"
+                  />
+                  <div className="flex justify-end">
+                    <button
+                      type="submit"
+                      disabled={savingEx}
+                      className="px-3 py-1 rounded-md bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold disabled:opacity-50"
+                    >
+                      {savingEx ? "Đang gửi..." : "Gửi đề xuất ngoại lệ"}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {exceptions.length === 0 ? (
+                <p className="text-[11px] text-slate-500">
+                  Chưa có ngoại lệ nào cho hồ sơ này.
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {exceptions.map((ex) => {
+                    const isSelf =
+                      user?.identifier?.toLowerCase() ===
+                      ex.requestedBy?.toLowerCase();
+                    return (
+                      <div
+                        key={ex.exceptionId}
+                        className="rounded-lg border border-slate-200 p-2.5 flex flex-col gap-1.5 text-[11px]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-semibold text-slate-800">
+                            {DOC_TYPE_META[ex.docType]?.shortTitle || ex.docType}
+                          </span>
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-semibold text-[10px] ${
+                              ex.status === "APPROVED"
+                                ? "bg-emerald-50 text-emerald-700"
+                                : ex.status === "REJECTED" || ex.status === "EXPIRED"
+                                  ? "bg-rose-50 text-rose-700"
+                                  : "bg-amber-50 text-amber-700"
+                            }`}
+                          >
+                            {ex.status}
+                          </span>
+                        </div>
+                        <p className="text-slate-600">{ex.basis}</p>
+                        <div className="text-[10px] text-slate-400">
+                          Đề xuất: <strong>{ex.requestedBy}</strong>
+                          {ex.approvedBy ? (
+                            <>
+                              {" "}
+                              · Duyệt: <strong>{ex.approvedBy}</strong>
+                            </>
+                          ) : null}
+                          {" · "}Hạn: {formatDateTimeVi(ex.expiresAt)}
+                        </div>
+                        {ex.status === "PENDING" && (
+                          <div className="flex items-center gap-1.5 pt-1">
+                            <button
+                              type="button"
+                              disabled={savingEx}
+                              onClick={() =>
+                                handleDecideException(ex.exceptionId, "APPROVED")
+                              }
+                              title={
+                                isSelf
+                                  ? "Maker-Checker: Người đề xuất không thể tự duyệt"
+                                  : "Phê duyệt ngoại lệ"
+                              }
+                              className="px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-semibold disabled:opacity-50"
+                            >
+                              Phê duyệt
+                            </button>
+                            <button
+                              type="button"
+                              disabled={savingEx}
+                              onClick={() =>
+                                handleDecideException(ex.exceptionId, "REJECTED")
+                              }
+                              className="px-2 py-0.5 rounded bg-rose-50 hover:bg-rose-100 text-rose-700 text-[10px] font-semibold disabled:opacity-50"
+                            >
+                              Từ chối
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* Bottom Disclaimer Box matching Figma */}
@@ -526,7 +1165,7 @@ const handleConfirmHandoff = async (note) => {
           </section>
 
           {/* Right PDF Viewer */}
-          <section className="min-h-[736px]">
+          <section className="min-w-0 min-h-[700px]">
             <DocumentPreviewCanvas
               key={JSON.stringify([
                 dossier.applicationId,
@@ -539,6 +1178,8 @@ const handleConfirmHandoff = async (note) => {
               applicationId={dossier.applicationId}
               applicantName={dossier.applicantName}
               document={activeDoc}
+              documents={dossier.documents || []}
+              onSelectDocument={handleSelectTabDocument}
               currentPage={currentPage}
               onPageChange={setCurrentPage}
               localFileUrl={
@@ -565,33 +1206,51 @@ const handleConfirmHandoff = async (note) => {
           </section>
         </div>
 
-        {/* Compact Audit Log History */}
+        {/* Vertical Audit Trail & Version Timeline */}
         {dossier.auditLogs?.length > 0 && (
-          <section className="bg-white border border-[#E2E8F0] rounded-[12px] p-5 flex flex-col gap-3">
-            <div className="flex items-center gap-2 text-[13px] font-semibold text-[#0F172A]">
-              <History className="size-4 text-[#0284C7]" />
-              <span>Nhật ký kiểm toán (Audit Logs)</span>
+          <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-card">
+            <div className="flex items-center justify-between mb-5">
+              <div className="flex items-center gap-2 text-[14px] font-bold text-slate-900">
+                <History className="size-4 text-sky-600" aria-hidden="true" />
+                <span>Lịch sử Phiên bản &amp; Nhật ký kiểm toán (Audit Trail)</span>
+              </div>
+              <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                {dossier.auditLogs.length} sự kiện
+              </span>
             </div>
-            <div className="flex flex-col gap-2">
-              {dossier.auditLogs.map((log) => (
-                <div
-                  key={log.auditLogId}
-                  className="text-[12px] flex flex-wrap items-center justify-between gap-2 border-b border-[#F1F5F9] last:border-b-0 pb-2 last:pb-0"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#F8FAFC] border border-[#E2E8F0] text-[#475569]">
+            <div className="relative pl-5 border-l-2 border-slate-200 flex flex-col gap-4">
+              {dossier.auditLogs.map((log, idx) => {
+                const act = String(log.action || "").toUpperCase();
+                const dotCol = act.includes("INCOMPLETE") || act.includes("SUPPLEMENT")
+                  ? "bg-rose-500"
+                  : act.includes("CONFIRM") || act.includes("READY")
+                  ? "bg-emerald-500"
+                  : act.includes("OCR") || act.includes("DMN")
+                  ? "bg-sky-500"
+                  : "bg-slate-400";
+                return (
+                  <div key={log.auditLogId || idx} className="relative">
+                    <span
+                      className={`absolute -left-[25px] top-1 size-3 rounded-full ring-4 ring-white ${dotCol}`}
+                      aria-hidden="true"
+                    />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[12px] font-semibold text-slate-900">
+                        {log.actor || "Hệ thống"}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400 tabular-nums">
+                        {formatDateTimeVi(log.createdAt)}
+                      </span>
+                    </div>
+                    <span className="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-mono text-slate-600">
                       {log.action}
                     </span>
-                    <span className="font-medium text-[#0F172A]">
-                      {log.actor}:
-                    </span>
-                    <span className="text-[#475569]">{log.details}</span>
+                    <p className="text-[12px] text-slate-600 mt-1 leading-snug">
+                      {log.details}
+                    </p>
                   </div>
-                  <span className="text-[11px] text-[#64748B]">
-                    {formatDateTimeVi(log.createdAt)}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </section>
         )}

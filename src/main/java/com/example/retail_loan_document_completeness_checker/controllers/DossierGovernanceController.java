@@ -2,7 +2,6 @@ package com.example.retail_loan_document_completeness_checker.controllers;
 
 import com.example.retail_loan_document_completeness_checker.dto.ExceptionGovernanceDtos.CreateExceptionRequest;
 import com.example.retail_loan_document_completeness_checker.dto.ExceptionGovernanceDtos.DecideExceptionRequest;
-import com.example.retail_loan_document_completeness_checker.dto.ExceptionGovernanceDtos.DecisionHistoryDto;
 import com.example.retail_loan_document_completeness_checker.dto.ExceptionGovernanceDtos.ExceptionRequestDto;
 import com.example.retail_loan_document_completeness_checker.dto.SnapshotSealResponse;
 import com.example.retail_loan_document_completeness_checker.dto.SnapshotVerifyResponse;
@@ -23,8 +22,6 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-
-import java.util.List;
 
 @Validated
 @RestController
@@ -60,7 +57,7 @@ public class DossierGovernanceController {
         return ResponseEntity.ok(snapshotService.verifySnapshot(applicationId, version, authentication));
     }
 
-    @PostMapping(value = "/exceptions", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(value = "/governance/exceptions", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ExceptionRequestDto> requestException(
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             @Valid @RequestBody CreateExceptionRequest request,
@@ -70,7 +67,7 @@ public class DossierGovernanceController {
                 .body(exceptionReviewService.requestException(applicationId, request, authentication));
     }
 
-    @PostMapping(value = "/exceptions/{exceptionId}/decision", consumes = MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(value = "/governance/exceptions/{exceptionId}/decision", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<ExceptionRequestDto> decideException(
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String exceptionId,
@@ -80,8 +77,8 @@ public class DossierGovernanceController {
         return ResponseEntity.ok(exceptionReviewService.decideException(applicationId, exceptionId, request, authentication));
     }
 
-    @GetMapping("/exceptions")
-    public ResponseEntity<List<ExceptionRequestDto>> getExceptions(
+    @GetMapping("/governance/exceptions")
+    public ResponseEntity<?> getExceptions(
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             Authentication authentication
     ) {
@@ -89,7 +86,7 @@ public class DossierGovernanceController {
     }
 
     @GetMapping("/decision-history")
-    public ResponseEntity<List<DecisionHistoryDto>> getDecisionHistory(
+    public ResponseEntity<?> getDecisionHistory(
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             Authentication authentication
     ) {

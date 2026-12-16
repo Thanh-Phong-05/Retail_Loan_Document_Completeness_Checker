@@ -15,7 +15,8 @@ public record DossierResponse(
         Instant versionCreatedAt,
         CompletenessStatus completenessStatus,
         List<DocumentResponse> documents,
-        String lenderId
+        String lenderId,
+        boolean readinessStale
 ) {
     public DossierResponse(
             String applicationId,
@@ -36,7 +37,58 @@ public record DossierResponse(
                 versionCreatedAt,
                 completenessStatus,
                 documents,
-                "LENDER_DEFAULT"
+                "LENDER_DEFAULT",
+                false
+        );
+    }
+
+    public DossierResponse(
+            String applicationId,
+            String productType,
+            String applicantName,
+            LocalDate submissionDate,
+            int version,
+            Instant versionCreatedAt,
+            CompletenessStatus completenessStatus,
+            List<DocumentResponse> documents,
+            String lenderId
+    ) {
+        this(
+                applicationId,
+                productType,
+                applicantName,
+                submissionDate,
+                version,
+                versionCreatedAt,
+                completenessStatus,
+                documents,
+                lenderId,
+                false
+        );
+    }
+
+    public DossierResponse(
+            String applicationId,
+            String productType,
+            String applicantName,
+            LocalDate submissionDate,
+            int version,
+            Instant versionCreatedAt,
+            CompletenessStatus completenessStatus,
+            List<DocumentResponse> documents,
+            boolean readinessStale
+    ) {
+        this(
+                applicationId,
+                productType,
+                applicantName,
+                submissionDate,
+                version,
+                versionCreatedAt,
+                completenessStatus,
+                documents,
+                "LENDER_DEFAULT",
+                readinessStale
         );
     }
 }
