@@ -15,6 +15,9 @@ public class Application {
     @Column(name = "application_id", length = 50)
     private String applicationId;
 
+    @Column(name = "lender_id", length = 50)
+    private String lenderId = "LENDER_DEFAULT";
+
     @Column(name = "product_type", nullable = false, length = 100)
     private String productType;
 
@@ -35,6 +38,9 @@ public class Application {
     @Column(name = "completeness_status", length = 40)
     private CompletenessStatus completenessStatus;
 
+    @Column(name = "ai_auto_approve_blocked")
+    private Boolean aiAutoApproveBlocked = Boolean.TRUE;
+
     @OneToMany(mappedBy = "application", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<DossierVersion> dossierVersions = new ArrayList<>();
 
@@ -42,6 +48,13 @@ public class Application {
 
     public String getApplicationId() { return applicationId; }
     public void setApplicationId(String applicationId) { this.applicationId = applicationId; }
+
+    public String getLenderId() {
+        return (lenderId == null || lenderId.isBlank()) ? "LENDER_DEFAULT" : lenderId;
+    }
+    public void setLenderId(String lenderId) {
+        this.lenderId = (lenderId == null || lenderId.isBlank()) ? "LENDER_DEFAULT" : lenderId.trim().toUpperCase();
+    }
 
     public String getProductType() { return productType; }
     public void setProductType(String productType) { this.productType = productType; }
@@ -57,6 +70,13 @@ public class Application {
 
     public CompletenessStatus getCompletenessStatus() { return completenessStatus; }
     public void setCompletenessStatus(CompletenessStatus completenessStatus) { this.completenessStatus = completenessStatus; }
+
+    public boolean isAiAutoApproveBlocked() {
+        return aiAutoApproveBlocked == null || aiAutoApproveBlocked;
+    }
+    public void setAiAutoApproveBlocked(Boolean aiAutoApproveBlocked) {
+        this.aiAutoApproveBlocked = aiAutoApproveBlocked == null ? Boolean.TRUE : aiAutoApproveBlocked;
+    }
 
     public List<DossierVersion> getDossierVersions() { return dossierVersions; }
 

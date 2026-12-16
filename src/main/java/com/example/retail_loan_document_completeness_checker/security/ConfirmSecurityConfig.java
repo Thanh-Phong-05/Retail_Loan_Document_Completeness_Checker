@@ -85,19 +85,31 @@ public class ConfirmSecurityConfig {
         return new InMemoryUserDetailsManager(
                 User.withUsername("reviewer")
                         .password("{noop}reviewer123")
-                        .roles("REVIEWER")
+                        .authorities("ROLE_REVIEWER", "ROLE_OFFICER", "LENDER_DEFAULT")
                         .build(),
                 User.withUsername("officer")
                         .password("{noop}officer123")
-                        .roles("OFFICER")
+                        .authorities("ROLE_OFFICER", "LENDER_DEFAULT")
+                        .build(),
+                User.withUsername("checker")
+                        .password("{noop}checker123")
+                        .authorities("ROLE_CHECKER", "ROLE_OFFICER", "LENDER_DEFAULT")
+                        .build(),
+                User.withUsername("reviewer_vcb")
+                        .password("{noop}reviewer123")
+                        .authorities("ROLE_REVIEWER", "ROLE_OFFICER", "LENDER_VCB")
+                        .build(),
+                User.withUsername("reviewer_bidv")
+                        .password("{noop}reviewer123")
+                        .authorities("ROLE_REVIEWER", "ROLE_OFFICER", "LENDER_BIDV")
                         .build(),
                 User.withUsername("customer")
                         .password("{noop}customer123")
-                        .roles("CUSTOMER")
+                        .authorities("ROLE_CUSTOMER", "LENDER_DEFAULT")
                         .build(),
                 User.withUsername("079099001234")
                         .password("{noop}customer123")
-                        .roles("CUSTOMER")
+                        .authorities("ROLE_CUSTOMER", "LENDER_DEFAULT")
                         .build()
         );
     }

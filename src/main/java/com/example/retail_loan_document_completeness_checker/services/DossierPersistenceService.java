@@ -5,12 +5,8 @@ import com.example.retail_loan_document_completeness_checker.dto.DossierResponse
 import com.example.retail_loan_document_completeness_checker.dto.ReviewDocumentRequest;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
 import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
-import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
-import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
-import com.example.retail_loan_document_completeness_checker.security.PiiMaskingUtil;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessResult;
@@ -27,14 +23,20 @@ import com.example.retail_loan_document_completeness_checker.repositories.Confir
 import com.example.retail_loan_document_completeness_checker.repositories.DocumentFileRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
+import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
+import com.example.retail_loan_document_completeness_checker.security.PiiMaskingUtil;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,6 +54,8 @@ public class DossierPersistenceService {
     private final DocumentFileRepository documentFileRepository;
     private final ConfirmOperationRepository confirmOperations;
     private final WorkflowCorrelationRepository workflowCorrelations;
+    private final LenderContextResolver lenderContextResolver;
+
     @Value("${app.camunda.enabled:false}")
     private boolean camundaEnabled;
     @Value("${app.camunda.process-id:retail-loan-document-completeness}")
@@ -66,7 +70,8 @@ public class DossierPersistenceService {
             AuditLogRepository auditLogRepository,
             DocumentFileRepository documentFileRepository,
             ConfirmOperationRepository confirmOperations,
-            WorkflowCorrelationRepository workflowCorrelations
+            WorkflowCorrelationRepository workflowCorrelations,
+            LenderContextResolver lenderContextResolver
     ) {
         this.applicationRepository = applicationRepository;
         this.dossierVersionRepository = dossierVersionRepository;
@@ -74,6 +79,19 @@ public class DossierPersistenceService {
         this.documentFileRepository = documentFileRepository;
         this.confirmOperations = confirmOperations;
         this.workflowCorrelations = workflowCorrelations;
+        this.lenderContextResolver = lenderContextResolver != null ? lenderContextResolver : new LenderContextResolver();
+    }
+
+    public DossierPersistenceService(
+            ApplicationRepository applicationRepository,
+            DossierVersionRepository dossierVersionRepository,
+            AuditLogRepository auditLogRepository,
+            DocumentFileRepository documentFileRepository,
+            ConfirmOperationRepository confirmOperations,
+            WorkflowCorrelationRepository workflowCorrelations
+    ) {
+        this(applicationRepository, dossierVersionRepository, auditLogRepository,
+                documentFileRepository, confirmOperations, workflowCorrelations, new LenderContextResolver());
     }
 
     public DossierPersistenceService(ApplicationRepository applicationRepository,
@@ -81,7 +99,7 @@ public class DossierPersistenceService {
                                      AuditLogRepository auditLogRepository,
                                      DocumentFileRepository documentFileRepository) {
         this(applicationRepository, dossierVersionRepository, auditLogRepository,
-                documentFileRepository, null, null);
+                documentFileRepository, null, null, new LenderContextResolver());
     }
 
     public DossierPersistenceService(
@@ -94,8 +112,12 @@ public class DossierPersistenceService {
 
     @Transactional
     public DossierResponse saveUpload(UploadDossierRequest request, List<StoredFile> storedFiles) {
+        String currentLenderId = lenderContextResolver.resolveCurrentLenderId();
         Optional<Application> existing = applicationRepository.findByIdForUpdate(request.applicationId());
-        Application application = existing.orElseGet(() -> newApplication(request));
+        Application application = existing.orElseGet(() -> newApplication(request, currentLenderId));
+        if (existing.isPresent()) {
+            lenderContextResolver.requireSameLender(application.getLenderId());
+        }
         bindUploadOwner(application, existing.isEmpty());
         if (confirmOperations != null && confirmOperations.existsByApplicationIdAndStateIn(
                 request.applicationId(), List.of(ConfirmOperation.State.PENDING,
@@ -110,6 +132,7 @@ public class DossierPersistenceService {
         application.setApplicantName(request.applicantName());
         application.setSubmissionDate(LocalDate.now());
         application.setCompletenessStatus(CompletenessStatus.INCOMPLETE);
+        application.setAiAutoApproveBlocked(Boolean.TRUE);
 
         int nextVersion = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(request.applicationId())
@@ -154,6 +177,7 @@ public class DossierPersistenceService {
     public DossierResponse getLatest(String applicationId) {
         Application application = applicationRepository.findById(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(application.getLenderId());
         DossierVersion version = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
@@ -167,11 +191,14 @@ public class DossierPersistenceService {
 
     @Transactional(readOnly = true)
     public List<DossierResponse> getAllLatest(String applicantName) {
+        String currentLenderId = lenderContextResolver.resolveCurrentLenderId();
         List<Application> applications = (applicantName == null || applicantName.isBlank())
                 ? applicationRepository.findAll()
                 : applicationRepository.findByApplicantNameContainingIgnoreCase(applicantName.trim());
 
         return applications.stream()
+                .filter(application -> currentLenderId.equalsIgnoreCase(
+                        LenderContextResolver.normalizeLenderId(application.getLenderId())))
                 .map(application -> dossierVersionRepository
                         .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(application.getApplicationId())
                         .map(version -> toResponse(application, version)))
@@ -185,9 +212,13 @@ public class DossierPersistenceService {
         if (documentFileRepository == null) {
             throw new DossierNotFoundException(applicationId);
         }
-        return documentFileRepository
+        DocumentFile file = documentFileRepository
                 .findByFileIdAndDossierVersionApplicationApplicationId(fileId, applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        if (file.getDossierVersion() != null && file.getDossierVersion().getApplication() != null) {
+            lenderContextResolver.requireSameLender(file.getDossierVersion().getApplication().getLenderId());
+        }
+        return file;
     }
 
     @Transactional
@@ -199,6 +230,7 @@ public class DossierPersistenceService {
     ) {
         Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(application.getLenderId());
         DossierVersion latestVersion = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
@@ -228,7 +260,6 @@ public class DossierPersistenceService {
         document.setReviewedBy(actorId);
         document.setReviewedAt(Instant.now());
 
-        // Re-evaluate pre-confirmation status (never auto-promote to READY_FOR_CREDIT_REVIEW)
         if (application.getCompletenessStatus() != CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             application.setCompletenessStatus(evaluateEffectivePreReviewStatus(latestVersion.getDocuments()));
         }
@@ -258,6 +289,7 @@ public class DossierPersistenceService {
     public Map<String, Object> exportEvidencePackage(String applicationId, String exportedBy) {
         Application application = applicationRepository.findById(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(application.getLenderId());
         DossierVersion version = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
@@ -273,6 +305,7 @@ public class DossierPersistenceService {
 
         Map<String, Object> scope = new LinkedHashMap<>();
         scope.put("applicationId", application.getApplicationId());
+        scope.put("lenderId", application.getLenderId());
         scope.put("productType", application.getProductType());
         scope.put("applicantName", application.getApplicantName());
         scope.put("dossierVersion", version.getVersionNumber());
@@ -282,7 +315,7 @@ public class DossierPersistenceService {
         scope.put("completenessStatus", application.getCompletenessStatus() != null ? application.getCompletenessStatus().name() : null);
         scope.put("readinessStale", stale);
 
-        List<Map<String, Object>> docs = version.getDocuments().stream()
+        var docs = version.getDocuments().stream()
                 .sorted(Comparator.comparing(DocumentFile::getFileId, Comparator.nullsLast(String::compareTo)))
                 .map(doc -> {
                     Map<String, Object> item = new LinkedHashMap<>();
@@ -307,26 +340,25 @@ public class DossierPersistenceService {
                 })
                 .toList();
 
-        List<Map<String, Object>> confirmations = confirmOperations == null
-                ? List.of()
-                : confirmOperations.findByApplicationIdOrderByCreatedAtDesc(applicationId).stream()
-                        .map(op -> {
-                            Map<String, Object> item = new LinkedHashMap<>();
-                            item.put("operationId", op.getId());
-                            item.put("dossierVersion", op.getDossierVersion());
-                            item.put("state", op.getState().name());
-                            item.put("reviewerName", op.getReviewerName());
-                            item.put("actorId", op.getActorId());
-                            item.put("actorRole", op.getActorRole());
-                            item.put("note", op.getNote());
-                            item.put("evidenceValidUntil", op.getEvidenceValidUntil() != null ? op.getEvidenceValidUntil().toString() : null);
-                            item.put("auditLogId", op.getAuditLogId());
-                            item.put("confirmedAt", op.getUpdatedAt() != null ? op.getUpdatedAt().toString() : null);
-                            return item;
-                        })
-                        .toList();
+        var confirmations = new ArrayList();
+        if (confirmOperations != null) {
+            for (var op : confirmOperations.findByApplicationIdOrderByCreatedAtDesc(applicationId)) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("operationId", op.getId());
+                item.put("dossierVersion", op.getDossierVersion());
+                item.put("state", op.getState().name());
+                item.put("reviewerName", op.getReviewerName());
+                item.put("actorId", op.getActorId());
+                item.put("actorRole", op.getActorRole());
+                item.put("note", op.getNote());
+                item.put("evidenceValidUntil", op.getEvidenceValidUntil() != null ? op.getEvidenceValidUntil().toString() : null);
+                item.put("auditLogId", op.getAuditLogId());
+                item.put("confirmedAt", op.getUpdatedAt() != null ? op.getUpdatedAt().toString() : null);
+                confirmations.add(item);
+            }
+        }
 
-        List<Map<String, Object>> auditTrail = auditLogRepository
+        var auditTrail = auditLogRepository
                 .findByApplicationApplicationIdOrderByCreatedAtAsc(applicationId).stream()
                 .map(log -> {
                     Map<String, Object> item = new LinkedHashMap<>();
@@ -392,9 +424,11 @@ public class DossierPersistenceService {
         );
     }
 
-    private Application newApplication(UploadDossierRequest request) {
+    private Application newApplication(UploadDossierRequest request, String lenderId) {
         Application application = new Application();
         application.setApplicationId(request.applicationId());
+        application.setLenderId(lenderId);
+        application.setAiAutoApproveBlocked(Boolean.TRUE);
         return application;
     }
 
@@ -407,13 +441,9 @@ public class DossierPersistenceService {
             throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "FILE_ACCESS_DENIED");
         }
         if (isNew) {
-            // Preserve legacy upload behavior for callers without a customer principal,
-            // but their files remain unassigned and inaccessible to all customers.
             application.setOwnerSubject(subject);
         } else if ((application.getOwnerSubject() != null || customer)
                 && (subject == null || !subject.equals(application.getOwnerSubject()))) {
-            // Runs under the existing write lock, before mutating metadata/version/audit.
-            // Neither an anonymous caller nor a staff role can replace a customer's upload.
             throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "FILE_ACCESS_DENIED");
         }
     }
@@ -437,7 +467,7 @@ public class DossierPersistenceService {
         auditLog.setAuditLogId(UUID.randomUUID().toString());
         auditLog.setAction("DOSSIER_UPLOADED");
         auditLog.setDetails("Created dossier version " + version.getVersionNumber()
-                + " with " + version.getDocuments().size() + " document(s)");
+                + " with " + version.getDocuments().size() + " document(s) [lender=" + application.getLenderId() + "]");
         auditLog.setCreatedAt(Instant.now());
         auditLog.setApplication(application);
         return auditLog;
@@ -474,6 +504,7 @@ public class DossierPersistenceService {
                 version.getCreatedAt(),
                 application.getCompletenessStatus(),
                 documents,
+                application.getLenderId(),
                 isReadinessStale(application)
         );
     }

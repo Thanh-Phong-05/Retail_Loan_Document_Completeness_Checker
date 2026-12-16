@@ -11,6 +11,7 @@ import com.example.retail_loan_document_completeness_checker.repositories.Applic
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -31,6 +32,7 @@ public class ConfirmService {
     private final ObjectProvider<ConfirmReviewFactsSource> reviewFactsSources;
     private final ObjectProvider<ConfirmWorkflowGateway> workflowGateways;
     private final ConfirmEligibilityService eligibility = new ConfirmEligibilityService();
+    private final LenderContextResolver lenderContextResolver = new LenderContextResolver();
 
     public ConfirmService(ConfirmAuthorizationService authorization,
                           ApplicationRepository applications,
@@ -53,9 +55,10 @@ public class ConfirmService {
                                           Authentication actor) {
         authorization.requireAccess(actor, applicationId);
 
-        // The upload path takes this same row lock for existing applications.
         Application application = applications.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(actor, application.getLenderId());
+
         var current = versions.findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         long currentVersion = current.getVersionNumber();
@@ -115,8 +118,6 @@ public class ConfirmService {
         } catch (RuntimeException exception) {
             throw workflowUnavailable();
         }
-        // A present task needs durable completion/recovery and a verified Camunda correlation contract.
-        // Until those exist, do not commit READY or claim that a NoOp adapter completed it.
         if (taskState != ConfirmWorkflowGateway.TaskState.VERIFIED_ABSENT) {
             throw workflowUnavailable();
         }
@@ -147,7 +148,6 @@ public class ConfirmService {
 
     private static String auditDetails(String applicationId, long version, CompletenessStatus previous,
                                        String actorId, String reviewerName, String note) {
-        // Length-prefixed values keep arbitrary punctuation and Unicode unambiguous without truncation.
         return "applicationId=" + applicationId.length() + ":" + applicationId
                 + ";version=" + version + ";before=" + previous
                 + ";after=READY_FOR_CREDIT_REVIEW;actor=" + actorId.length() + ":" + actorId

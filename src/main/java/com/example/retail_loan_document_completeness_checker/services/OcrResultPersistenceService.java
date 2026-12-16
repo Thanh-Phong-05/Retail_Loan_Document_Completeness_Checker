@@ -1,9 +1,9 @@
-
 package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeResponse;
 import com.example.retail_loan_document_completeness_checker.dto.OcrFileResult;
 import com.example.retail_loan_document_completeness_checker.dto.OcrPageResult;
+import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessResult;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
@@ -203,10 +203,16 @@ public class OcrResultPersistenceService {
         }
 
         // 6. All validations passed. Now update documents and save page results.
+        boolean allFilesPassedAi = true;
+
         for (PreparedFileResult prepared : preparedResults.values()) {
 
             DocumentFile document = prepared.document();
             OcrFileResult fileResult = prepared.fileResult();
+
+            if (prepared.status() != DocStatus.VALID) {
+                allFilesPassedAi = false;
+            }
 
             if (fileResult.sha256() != null
                     && !fileResult.sha256().isBlank()) {
@@ -221,10 +227,10 @@ public class OcrResultPersistenceService {
                     && fileResult.pageAnchor() > 0
                     ? fileResult.pageAnchor()
                     : fileResult.pages().stream()
-                            .map(OcrPageResult::pageAnchor)
-                            .filter(anchor -> anchor != null && anchor > 0)
-                            .findFirst()
-                            .orElse(1);
+                    .map(OcrPageResult::pageAnchor)
+                    .filter(anchor -> anchor != null && anchor > 0)
+                    .findFirst()
+                    .orElse(1);
             document.setPageAnchor(filePageAnchor);
 
             // Remove old page results
@@ -261,43 +267,16 @@ public class OcrResultPersistenceService {
             }
         }
 
-        // 7. Synchronize Application completenessStatus after OCR evaluation.
-        // Per RFP REV 02, machine evaluation never auto-promotes to READY_FOR_CREDIT_REVIEW;
-        // dossiers without hard missing/period-gap errors move to REVIEW_NEEDED for human confirmation.
-        if (version.getApplication() != null) {
-            version.getApplication().setCompletenessStatus(
-                    derivePreReviewStatus(preparedResults)
+        // Gỡ cơ chế tự động hợp thức hóa kết quả AI:
+        // Kể cả khi AI chấm 100% file hợp lệ, hồ sơ vẫn dừng ở trạng thái chờ cán bộ thẩm định (REVIEW_NEEDED),
+        // không bao giờ tự động chuyển sang READY_FOR_CREDIT_REVIEW.
+        Application application = version.getApplication();
+        if (application != null) {
+            application.setAiAutoApproveBlocked(Boolean.TRUE);
+            application.setCompletenessStatus(
+                    allFilesPassedAi ? CompletenessStatus.REVIEW_NEEDED : CompletenessStatus.INCOMPLETE
             );
         }
-    }
-
-    private CompletenessStatus derivePreReviewStatus(Map<String, PreparedFileResult> preparedResults) {
-        Map<DocType, DocStatus> byType = new LinkedHashMap<>();
-        for (PreparedFileResult prepared : preparedResults.values()) {
-            if (prepared.docType() != null && prepared.docType() != DocType.UNKNOWN) {
-                byType.merge(prepared.docType(), prepared.status(), (existing, incoming) ->
-                        existing == DocStatus.VALID ? existing : incoming);
-            }
-        }
-        Set<DocType> required = Set.of(
-                DocType.NATIONAL_ID,
-                DocType.LABOR_CONTRACT,
-                DocType.BANK_STATEMENT,
-                DocType.LOAN_APPLICATION
-        );
-        for (DocType req : required) {
-            DocStatus st = byType.get(req);
-            if (st == null) {
-                return CompletenessStatus.INCOMPLETE;
-            }
-            if (req == DocType.NATIONAL_ID && st == DocStatus.MISSING_BACK_SIDE) {
-                return CompletenessStatus.INCOMPLETE;
-            }
-            if (req == DocType.BANK_STATEMENT && st == DocStatus.PERIOD_GAP) {
-                return CompletenessStatus.INCOMPLETE;
-            }
-        }
-        return CompletenessStatus.REVIEW_NEEDED;
     }
 
     private record PreparedFileResult(

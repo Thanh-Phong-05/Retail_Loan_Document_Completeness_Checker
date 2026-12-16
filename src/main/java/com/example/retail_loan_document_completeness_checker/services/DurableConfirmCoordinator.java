@@ -15,6 +15,7 @@ import com.example.retail_loan_document_completeness_checker.repositories.Confir
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -33,10 +34,6 @@ import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 
-/**
- * Database admission and finalization are separate transactions. Camunda is called between them.
- * A lost response is reconciled from the same task key and operation marker; it is never blindly resent.
- */
 @Service
 @ConditionalOnProperty(name = "app.camunda.enabled", havingValue = "true")
 public class DurableConfirmCoordinator {
@@ -51,6 +48,7 @@ public class DurableConfirmCoordinator {
     private final Camunda85UserTaskClient tasks;
     private final TransactionTemplate transactions;
     private final ConfirmEligibilityService eligibility = new ConfirmEligibilityService();
+    private final LenderContextResolver lenderContextResolver = new LenderContextResolver();
 
     public DurableConfirmCoordinator(ConfirmAuthorizationService authorization,
                                      ApplicationRepository applications,
@@ -79,7 +77,6 @@ public class DurableConfirmCoordinator {
         try {
             recover(operationId);
         } catch (RuntimeException ignored) {
-            // Admission is already committed. The operation remains queryable and recoverable.
         }
         return status(applicationId, operationId, actor);
     }
@@ -105,6 +102,8 @@ public class DurableConfirmCoordinator {
         requireAccess(applicationId, actor);
         Application application = applications.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(actor, application.getLenderId());
+
         var current = versions.findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         long version = current.getVersionNumber();
@@ -183,7 +182,7 @@ public class DurableConfirmCoordinator {
                     "Authoritative review facts are unavailable");
         }
         var decision = eligibility.evaluate(new ConfirmEligibilityService.VersionFacts(
-                applicationId, version, version, reviewed.evaluationVersion()),
+                        applicationId, version, version, reviewed.evaluationVersion()),
                 reviewed.snapshot(), reviewed.checklist());
         if (decision != ConfirmEligibilityService.Decision.ELIGIBLE) {
             throw failure(decision == ConfirmEligibilityService.Decision.NOT_ELIGIBLE
@@ -236,9 +235,12 @@ public class DurableConfirmCoordinator {
                 return true;
             }));
             if (!claimed) return;
-            // Persist the completion intent before the remote command. A crash here is safely reconcilable.
             var result = tasks.complete(expected, lookup.taskKey(),
-                    java.util.Map.of("confirmOperationId", operationId, "handoffDecision", "CONFIRMED"));
+                    java.util.Map.of(
+                            "confirmOperationId", operationId,
+                            "handoffDecision", "CONFIRMED",
+                            "reviewAction", "APPROVED"
+                    ));
             transactions.executeWithoutResult(status -> {
                 ConfirmOperation locked = operations.findByIdForUpdate(operationId).orElseThrow();
                 if (locked.getState() == ConfirmOperation.State.COMPLETING) {
@@ -267,9 +269,8 @@ public class DurableConfirmCoordinator {
                 intervention(operationId, exception.code());
             } catch (RuntimeException exception) {
                 try { recordRecoverableError(operationId, "DB_FINALIZATION_FAILED"); }
-                catch (RuntimeException databaseUnavailable) { /* The durable row remains for retry. */ }
+                catch (RuntimeException databaseUnavailable) { }
             }
-            // A database exception leaves RECONCILING for a later retry; no second Camunda command is sent.
         }
     }
 
@@ -291,7 +292,7 @@ public class DurableConfirmCoordinator {
         if (!operation.getSnapshotManifest().equals(reviewed.snapshot().manifestHash())
                 || !operation.getSnapshotContext().equals(reviewed.snapshot().contextVersion())
                 || !operation.getEvidenceValidUntil().equals(
-                        persistedEvidenceExpiry(reviewed.snapshot().evidenceValidUntil()))
+                persistedEvidenceExpiry(reviewed.snapshot().evidenceValidUntil()))
                 || !operation.getReviewFingerprint().equals(fingerprint(reviewed))) {
             throw failure(HttpStatus.CONFLICT, "STALE_REVIEW_EVIDENCE", "Review evidence changed during confirmation");
         }
@@ -318,8 +319,6 @@ public class DurableConfirmCoordinator {
     }
 
     private static Instant persistedEvidenceExpiry(Instant expiry) {
-        // ConfirmOperations.evidence_valid_until is SQL Server datetime2(6).
-        // Normalize before persistence so reloading cannot make unchanged evidence appear stale.
         return expiry.truncatedTo(ChronoUnit.MICROS);
     }
 
@@ -355,7 +354,7 @@ public class DurableConfirmCoordinator {
             try { recover(operation.getId()); }
             catch (RuntimeException ignored) {
                 try { recordRecoverableError(operation.getId(), "RECOVERY_EXCEPTION"); }
-                catch (RuntimeException stillUnavailable) { /* Preserve the row for the next pass. */ }
+                catch (RuntimeException stillUnavailable) { }
             }
         }
     }

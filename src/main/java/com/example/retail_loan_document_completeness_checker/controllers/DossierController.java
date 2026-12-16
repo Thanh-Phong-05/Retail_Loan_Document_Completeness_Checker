@@ -7,17 +7,19 @@ import com.example.retail_loan_document_completeness_checker.dto.ReviewDocumentR
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
+import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
 import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
-import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
 import com.example.retail_loan_document_completeness_checker.services.ConfirmService;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
 import com.example.retail_loan_document_completeness_checker.services.DurableConfirmCoordinator;
+import com.example.retail_loan_document_completeness_checker.services.FieldVerificationService;
 import jakarta.validation.Valid;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
@@ -41,7 +43,6 @@ import org.springframework.web.multipart.MultipartFile;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 
 @Validated
 @RestController
@@ -53,6 +54,15 @@ public class DossierController {
     private final ObjectProvider<ConfirmService> confirmServices;
     private final ObjectProvider<DurableConfirmCoordinator> durableConfirm;
     private final DossierFileAuthorizationService fileAuthorization;
+
+    @Autowired
+    public DossierController(DossierService dossierService, Validator validator,
+                             ObjectProvider<ConfirmService> confirmServices,
+                             ObjectProvider<DurableConfirmCoordinator> durableConfirm,
+                             DossierFileAuthorizationService fileAuthorization,
+                             ObjectProvider<FieldVerificationService> fieldVerificationServices) {
+        this(dossierService, validator, confirmServices, durableConfirm, fileAuthorization);
+    }
 
     public DossierController(DossierService dossierService, Validator validator,
                              ObjectProvider<ConfirmService> confirmServices,
@@ -82,7 +92,6 @@ public class DossierController {
             @RequestBody ConfirmDossierRequest request,
             Authentication authentication
     ) {
-        // Class-level @Validated otherwise throws before this route can return a confirm-specific 400.
         if (!applicationId.matches("[A-Za-z0-9_-]{1,50}") || !validator.validate(request).isEmpty()) {
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                     HttpStatus.BAD_REQUEST, "The confirmation request is invalid");
@@ -186,7 +195,7 @@ public class DossierController {
     ) {
         boolean staff = PersistedDossierFileScope.isIdentified(authentication)
                 && (PersistedDossierFileScope.hasRole(authentication, "OFFICER")
-                        || PersistedDossierFileScope.hasRole(authentication, "REVIEWER"));
+                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER"));
         if (!staff) {
             throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "DOCUMENT_REVIEW_DENIED");
         }
@@ -196,13 +205,13 @@ public class DossierController {
     }
 
     @GetMapping(value = "/{applicationId}/export", produces = MediaType.APPLICATION_JSON_VALUE)
-    public ResponseEntity<Map<String, Object>> exportEvidencePackage(
+    public ResponseEntity<?> exportEvidencePackage(
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             Authentication authentication
     ) {
         fileAuthorization.requireRead(authentication, applicationId);
         String exportedBy = authentication != null ? authentication.getName() : "anonymous";
-        Map<String, Object> evidencePackage = dossierService.exportEvidencePackage(applicationId, exportedBy);
+        var evidencePackage = dossierService.exportEvidencePackage(applicationId, exportedBy);
         ContentDisposition disposition = ContentDisposition.attachment()
                 .filename("Evidence_" + applicationId + ".json", StandardCharsets.UTF_8)
                 .build();
