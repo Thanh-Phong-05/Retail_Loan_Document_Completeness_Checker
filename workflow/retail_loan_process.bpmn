@@ -1,103 +1,334 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:modeler="http://camunda.org/schema/modeler/1.0" id="Definitions_0buzho0" targetNamespace="http://bpmn.io/schema/bpmn" exporter="Camunda Modeler" exporterVersion="5.52.0" modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.10.0">
+<bpmn:definitions xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI" xmlns:dc="http://www.omg.org/spec/DD/20100524/DC" xmlns:zeebe="http://camunda.org/schema/zeebe/1.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:di="http://www.omg.org/spec/DD/20100524/DI" xmlns:modeler="http://camunda.org/schema/modeler/1.0" id="Definitions_Sprint4_Workflow" targetNamespace="http://bpmn.io/schema/bpmn" exporter="Camunda Modeler" exporterVersion="5.52.0" modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.5.0">
+  <bpmn:message id="Message_SupplementUploaded" name="msg_supplement_uploaded">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="= applicationId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmn:message id="Message_DossierStale" name="msg_dossier_stale">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="= applicationId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
   <bpmn:process id="retail-loan-document-completeness" name="Retail Loan Document Completeness Process" isExecutable="true">
-    <bpmn:startEvent id="StartEvent_1" name="Nhận hồ sơ">
-      <bpmn:outgoing>Flow_0s2zzzd</bpmn:outgoing>
+    <bpmn:startEvent id="StartEvent_1" name="Nhan ho so">
+      <bpmn:outgoing>Flow_Start_To_Ocr</bpmn:outgoing>
     </bpmn:startEvent>
-    <bpmn:sequenceFlow id="Flow_0s2zzzd" sourceRef="StartEvent_1" targetRef="Activity_1cuecnk" />
+    <bpmn:sequenceFlow id="Flow_Start_To_Ocr" sourceRef="StartEvent_1" targetRef="Activity_1cuecnk" />
     <bpmn:serviceTask id="Activity_1cuecnk" name="AI OCR Check">
       <bpmn:extensionElements>
-        <zeebe:taskDefinition type="ocr-check" />
+        <zeebe:taskDefinition type="ocr-check" retries="3" />
       </bpmn:extensionElements>
-      <bpmn:incoming>Flow_0s2zzzd</bpmn:incoming>
-      <bpmn:outgoing>Flow_19mflbo</bpmn:outgoing>
+      <bpmn:incoming>Flow_Start_To_Ocr</bpmn:incoming>
+      <bpmn:incoming>Flow_Supplement_To_Ocr</bpmn:incoming>
+      <bpmn:incoming>Flow_Reopen_To_Ocr</bpmn:incoming>
+      <bpmn:outgoing>Flow_Ocr_To_Dmn</bpmn:outgoing>
     </bpmn:serviceTask>
-    <bpmn:sequenceFlow id="Flow_19mflbo" sourceRef="Activity_1cuecnk" targetRef="Activity_1isyyu3" />
+    <bpmn:sequenceFlow id="Flow_Ocr_To_Dmn" sourceRef="Activity_1cuecnk" targetRef="Activity_1isyyu3" />
     <bpmn:businessRuleTask id="Activity_1isyyu3" name="Evaluate DMN">
       <bpmn:extensionElements>
-        <zeebe:calledDecision decisionId="loan_completeness_decision" resultVariable="overallStatus" />
+        <zeebe:calledDecision decisionId="retail_loan_completeness" resultVariable="completenessDecision" />
       </bpmn:extensionElements>
-      <bpmn:incoming>Flow_19mflbo</bpmn:incoming>
-      <bpmn:outgoing>Flow_03ns8i2</bpmn:outgoing>
+      <bpmn:incoming>Flow_Ocr_To_Dmn</bpmn:incoming>
+      <bpmn:outgoing>Flow_Dmn_To_StaffReview</bpmn:outgoing>
     </bpmn:businessRuleTask>
-    <bpmn:exclusiveGateway id="Gateway_1d3m1te" default="Flow_0s6anwx">
-      <bpmn:incoming>Flow_03ns8i2</bpmn:incoming>
-      <bpmn:outgoing>Flow_0gcvgk9</bpmn:outgoing>
-      <bpmn:outgoing>Flow_0s6anwx</bpmn:outgoing>
-    </bpmn:exclusiveGateway>
-    <bpmn:sequenceFlow id="Flow_03ns8i2" sourceRef="Activity_1isyyu3" targetRef="Gateway_1d3m1te" />
-    <bpmn:endEvent id="Event_17rzuno" name="End Event">
-      <bpmn:incoming>Flow_1r53c3f</bpmn:incoming>
-      <bpmn:incoming>Flow_0gcvgk9</bpmn:incoming>
-    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_Dmn_To_StaffReview" sourceRef="Activity_1isyyu3" targetRef="Activity_0462f5z" />
     <bpmn:userTask id="Activity_0462f5z" name="Staff Review">
       <bpmn:extensionElements>
         <zeebe:userTask />
+        <zeebe:assignmentDefinition candidateGroups="REVIEWER" />
       </bpmn:extensionElements>
-      <bpmn:incoming>Flow_0s6anwx</bpmn:incoming>
-      <bpmn:outgoing>Flow_1r53c3f</bpmn:outgoing>
+      <bpmn:incoming>Flow_Dmn_To_StaffReview</bpmn:incoming>
+      <bpmn:incoming>Flow_ExceptionRejected_To_Staff</bpmn:incoming>
+      <bpmn:outgoing>Flow_Staff_To_Gateway</bpmn:outgoing>
     </bpmn:userTask>
-    <bpmn:sequenceFlow id="Flow_0gcvgk9" sourceRef="Gateway_1d3m1te" targetRef="Event_17rzuno">
-      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= overallStatus = "READY_FOR_CREDIT_REVIEW"</bpmn:conditionExpression>
+    <bpmn:boundaryEvent id="Timer_StaffReviewExpired" name="Qua han SLA" attachedToRef="Activity_0462f5z">
+      <bpmn:outgoing>Flow_StaffTimer_To_Expired</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_Staff">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">= if reviewSlaDuration != null then reviewSlaDuration else "PT72H"</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="Gateway_StaffDecision" name="Quyet dinh" default="Flow_Decision_Approved">
+      <bpmn:incoming>Flow_Staff_To_Gateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_Decision_Approved</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Decision_Rejected</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Decision_RequestMore</bpmn:outgoing>
+      <bpmn:outgoing>Flow_Decision_Escalated</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="Flow_Staff_To_Gateway" sourceRef="Activity_0462f5z" targetRef="Gateway_StaffDecision" />
+    <bpmn:sequenceFlow id="Flow_Decision_Approved" name="APPROVED" sourceRef="Gateway_StaffDecision" targetRef="Event_17rzuno" />
+    <bpmn:sequenceFlow id="Flow_Decision_Rejected" name="REJECTED" sourceRef="Gateway_StaffDecision" targetRef="EndEvent_Rejected">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= reviewAction = "REJECTED"</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
-    <bpmn:sequenceFlow id="Flow_1r53c3f" sourceRef="Activity_0462f5z" targetRef="Event_17rzuno" />
-    <bpmn:sequenceFlow id="Flow_0s6anwx" sourceRef="Gateway_1d3m1te" targetRef="Activity_0462f5z" />
+    <bpmn:sequenceFlow id="Flow_Decision_RequestMore" name="REQUEST_MORE_EVIDENCE" sourceRef="Gateway_StaffDecision" targetRef="Task_WaitSupplement">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= reviewAction = "REQUEST_MORE_EVIDENCE"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:receiveTask id="Task_WaitSupplement" name="Cho bo sung chung tu" messageRef="Message_SupplementUploaded">
+      <bpmn:incoming>Flow_Decision_RequestMore</bpmn:incoming>
+      <bpmn:outgoing>Flow_Supplement_To_Ocr</bpmn:outgoing>
+    </bpmn:receiveTask>
+    <bpmn:boundaryEvent id="Timer_SupplementExpired" name="Qua han bo sung" attachedToRef="Task_WaitSupplement">
+      <bpmn:outgoing>Flow_SupplementTimer_To_Expired</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_Supplement">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">= if supplementSlaDuration != null then supplementSlaDuration else "PT72H"</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="Msg_SupplementStale" name="Bo sung STALE" attachedToRef="Task_WaitSupplement">
+      <bpmn:outgoing>Flow_SupplementStale_To_Reopen</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MsgDef_SupplementStale" messageRef="Message_2dbb9dk" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="Flow_Supplement_To_Ocr" sourceRef="Task_WaitSupplement" targetRef="Activity_1cuecnk" />
+    <bpmn:sequenceFlow id="Flow_Decision_Escalated" name="ESCALATED" sourceRef="Gateway_StaffDecision" targetRef="Task_ExceptionApproval">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= reviewAction = "ESCALATED"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:userTask id="Task_ExceptionApproval" name="Duyet ngoai le 2 cap">
+      <bpmn:extensionElements>
+        <zeebe:userTask />
+        <zeebe:assignmentDefinition candidateGroups="EXCEPTION_APPROVER" />
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_Decision_Escalated</bpmn:incoming>
+      <bpmn:outgoing>Flow_Exception_To_Gateway</bpmn:outgoing>
+    </bpmn:userTask>
+    <bpmn:boundaryEvent id="Timer_ExceptionExpired" name="Qua han ngoai le" attachedToRef="Task_ExceptionApproval">
+      <bpmn:outgoing>Flow_ExceptionTimer_To_Expired</bpmn:outgoing>
+      <bpmn:timerEventDefinition id="TimerDef_Exception">
+        <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">= if exceptionSlaDuration != null then exceptionSlaDuration else "PT48H"</bpmn:timeDuration>
+      </bpmn:timerEventDefinition>
+    </bpmn:boundaryEvent>
+    <bpmn:boundaryEvent id="Msg_ExceptionStale" name="Ngoai le STALE" attachedToRef="Task_ExceptionApproval">
+      <bpmn:outgoing>Flow_ExceptionStale_To_Reopen</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MsgDef_ExceptionStale" messageRef="Message_2dbb9dk" />
+    </bpmn:boundaryEvent>
+    <bpmn:exclusiveGateway id="Gateway_ExceptionDecision" name="Ket qua ngoai le" default="Flow_ExceptionRejected_To_Staff">
+      <bpmn:incoming>Flow_Exception_To_Gateway</bpmn:incoming>
+      <bpmn:outgoing>Flow_ExceptionApproved_To_End</bpmn:outgoing>
+      <bpmn:outgoing>Flow_ExceptionRejected_To_Staff</bpmn:outgoing>
+    </bpmn:exclusiveGateway>
+    <bpmn:sequenceFlow id="Flow_Exception_To_Gateway" sourceRef="Task_ExceptionApproval" targetRef="Gateway_ExceptionDecision" />
+    <bpmn:sequenceFlow id="Flow_ExceptionApproved_To_End" name="EXCEPTION_APPROVED" sourceRef="Gateway_ExceptionDecision" targetRef="Event_17rzuno">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= exceptionAction = "EXCEPTION_APPROVED"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
+    <bpmn:sequenceFlow id="Flow_ExceptionRejected_To_Staff" name="EXCEPTION_REJECTED" sourceRef="Gateway_ExceptionDecision" targetRef="Activity_0462f5z" />
+    <bpmn:scriptTask id="Task_PrepareReopenCycle" name="Mo lai chu ky (STALE Reopen)">
+      <bpmn:extensionElements>
+        <zeebe:script expression="= if cycleNumber != null then cycleNumber + 1 else 2" resultVariable="cycleNumber" />
+        <zeebe:ioMapping>
+          <zeebe:output source="= currentCycleId" target="previousCycleId" />
+          <zeebe:output source="= &#34;REOPENED&#34;" target="cycleStatus" />
+        </zeebe:ioMapping>
+      </bpmn:extensionElements>
+      <bpmn:incoming>Flow_SupplementStale_To_Reopen</bpmn:incoming>
+      <bpmn:incoming>Flow_ExceptionStale_To_Reopen</bpmn:incoming>
+      <bpmn:incoming>Flow_StaffStale_To_Reopen</bpmn:incoming>
+      <bpmn:outgoing>Flow_Reopen_To_Ocr</bpmn:outgoing>
+    </bpmn:scriptTask>
+    <bpmn:sequenceFlow id="Flow_SupplementStale_To_Reopen" sourceRef="Msg_SupplementStale" targetRef="Task_PrepareReopenCycle" />
+    <bpmn:sequenceFlow id="Flow_ExceptionStale_To_Reopen" sourceRef="Msg_ExceptionStale" targetRef="Task_PrepareReopenCycle" />
+    <bpmn:sequenceFlow id="Flow_Reopen_To_Ocr" sourceRef="Task_PrepareReopenCycle" targetRef="Activity_1cuecnk" />
+    <bpmn:endEvent id="Event_17rzuno" name="Confirmed Ready">
+      <bpmn:incoming>Flow_Decision_Approved</bpmn:incoming>
+      <bpmn:incoming>Flow_ExceptionApproved_To_End</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="EndEvent_Rejected" name="Rejected">
+      <bpmn:incoming>Flow_Decision_Rejected</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:endEvent id="EndEvent_Expired" name="Expired">
+      <bpmn:incoming>Flow_StaffTimer_To_Expired</bpmn:incoming>
+      <bpmn:incoming>Flow_SupplementTimer_To_Expired</bpmn:incoming>
+      <bpmn:incoming>Flow_ExceptionTimer_To_Expired</bpmn:incoming>
+    </bpmn:endEvent>
+    <bpmn:sequenceFlow id="Flow_StaffTimer_To_Expired" sourceRef="Timer_StaffReviewExpired" targetRef="EndEvent_Expired" />
+    <bpmn:sequenceFlow id="Flow_SupplementTimer_To_Expired" sourceRef="Timer_SupplementExpired" targetRef="EndEvent_Expired" />
+    <bpmn:sequenceFlow id="Flow_ExceptionTimer_To_Expired" sourceRef="Timer_ExceptionExpired" targetRef="EndEvent_Expired" />
+    <bpmn:boundaryEvent id="Msg_StaffReviewStale" name="Ho so STALE" attachedToRef="Activity_0462f5z">
+      <bpmn:outgoing>Flow_StaffStale_To_Reopen</bpmn:outgoing>
+      <bpmn:messageEventDefinition id="MsgDef_StaffStale" messageRef="Message_2dbb9dk" />
+    </bpmn:boundaryEvent>
+    <bpmn:sequenceFlow id="Flow_StaffStale_To_Reopen" sourceRef="Msg_StaffReviewStale" targetRef="Task_PrepareReopenCycle" />
   </bpmn:process>
-  <bpmndi:BPMNDiagram id="BPMNDiagram_1">
-    <bpmndi:BPMNPlane id="BPMNPlane_1" bpmnElement="retail-loan-document-completeness">
+  <bpmn:message id="Message_2dbb9dk" name="MSG_DOSSIER_STALE_REOPEN">
+    <bpmn:extensionElements>
+      <zeebe:subscription correlationKey="=applicationId" />
+    </bpmn:extensionElements>
+  </bpmn:message>
+  <bpmndi:BPMNDiagram id="BPMNDiagram_Sprint4">
+    <bpmndi:BPMNPlane id="BPMNPlane_Sprint4" bpmnElement="retail-loan-document-completeness">
       <bpmndi:BPMNShape id="StartEvent_1_di" bpmnElement="StartEvent_1">
-        <dc:Bounds x="192" y="132" width="36" height="36" />
+        <dc:Bounds x="152" y="252" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Activity_1cuecnk_di" bpmnElement="Activity_1cuecnk">
+        <dc:Bounds x="250" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Activity_1isyyu3_di" bpmnElement="Activity_1isyyu3">
+        <dc:Bounds x="410" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Activity_0462f5z_di" bpmnElement="Activity_0462f5z">
+        <dc:Bounds x="570" y="230" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_StaffDecision_di" bpmnElement="Gateway_StaffDecision" isMarkerVisible="true">
+        <dc:Bounds x="745" y="245" width="50" height="50" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="181" y="108" width="58" height="14" />
+          <dc:Bounds x="713" y="295" width="54" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Activity_0iva6cs_di" bpmnElement="Activity_1cuecnk">
-        <dc:Bounds x="160" y="260" width="100" height="80" />
-        <bpmndi:BPMNLabel />
+      <bpmndi:BPMNShape id="Task_WaitSupplement_di" bpmnElement="Task_WaitSupplement">
+        <dc:Bounds x="720" y="80" width="100" height="80" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Activity_05f0u06_di" bpmnElement="Activity_1isyyu3">
-        <dc:Bounds x="160" y="420" width="100" height="80" />
-        <bpmndi:BPMNLabel />
+      <bpmndi:BPMNShape id="Task_ExceptionApproval_di" bpmnElement="Task_ExceptionApproval">
+        <dc:Bounds x="720" y="380" width="100" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Gateway_ExceptionDecision_di" bpmnElement="Gateway_ExceptionDecision" isMarkerVisible="true">
+        <dc:Bounds x="915" y="395" width="50" height="50" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Task_PrepareReopenCycle_di" bpmnElement="Task_PrepareReopenCycle">
+        <dc:Bounds x="410" y="510" width="100" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Event_17rzuno_di" bpmnElement="Event_17rzuno">
-        <dc:Bounds x="742" y="442" width="36" height="36" />
+        <dc:Bounds x="1102" y="252" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EndEvent_Rejected_di" bpmnElement="EndEvent_Rejected">
+        <dc:Bounds x="1102" y="152" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="EndEvent_Expired_di" bpmnElement="EndEvent_Expired">
+        <dc:Bounds x="1102" y="532" width="36" height="36" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Msg_StaffReviewStale_di" bpmnElement="Msg_StaffReviewStale">
+        <dc:Bounds x="572" y="292" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="735" y="485" width="51" height="14" />
+          <dc:Bounds x="517" y="328" width="66" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Gateway_1d3m1te_di" bpmnElement="Gateway_1d3m1te" isMarkerVisible="true">
-        <dc:Bounds x="365" y="435" width="50" height="50" />
+      <bpmndi:BPMNShape id="Msg_ExceptionStale_di" bpmnElement="Msg_ExceptionStale">
+        <dc:Bounds x="702" y="442" width="36" height="36" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNShape id="Activity_0r50l5g_di" bpmnElement="Activity_0462f5z">
-        <dc:Bounds x="520" y="530" width="100" height="80" />
-        <bpmndi:BPMNLabel />
+      <bpmndi:BPMNShape id="Timer_ExceptionExpired_di" bpmnElement="Timer_ExceptionExpired">
+        <dc:Bounds x="802" y="442" width="36" height="36" />
       </bpmndi:BPMNShape>
-      <bpmndi:BPMNEdge id="Flow_0s2zzzd_di" bpmnElement="Flow_0s2zzzd">
-        <di:waypoint x="210" y="168" />
-        <di:waypoint x="210" y="260" />
+      <bpmndi:BPMNShape id="Msg_SupplementStale_di" bpmnElement="Msg_SupplementStale">
+        <dc:Bounds x="702" y="62" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="671" y="43" width="78" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_SupplementExpired_di" bpmnElement="Timer_SupplementExpired">
+        <dc:Bounds x="802" y="62" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="788" y="43" width="85" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="Timer_StaffReviewExpired_di" bpmnElement="Timer_StaffReviewExpired">
+        <dc:Bounds x="632" y="292" width="36" height="36" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="626" y="342" width="67" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNEdge id="Flow_Start_To_Ocr_di" bpmnElement="Flow_Start_To_Ocr">
+        <di:waypoint x="188" y="270" />
+        <di:waypoint x="250" y="270" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_19mflbo_di" bpmnElement="Flow_19mflbo">
-        <di:waypoint x="210" y="340" />
-        <di:waypoint x="210" y="420" />
+      <bpmndi:BPMNEdge id="Flow_Ocr_To_Dmn_di" bpmnElement="Flow_Ocr_To_Dmn">
+        <di:waypoint x="350" y="270" />
+        <di:waypoint x="410" y="270" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_03ns8i2_di" bpmnElement="Flow_03ns8i2">
-        <di:waypoint x="260" y="460" />
-        <di:waypoint x="365" y="460" />
+      <bpmndi:BPMNEdge id="Flow_Dmn_To_StaffReview_di" bpmnElement="Flow_Dmn_To_StaffReview">
+        <di:waypoint x="510" y="270" />
+        <di:waypoint x="570" y="270" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_0s6anwx_di" bpmnElement="Flow_0s6anwx">
-        <di:waypoint x="390" y="485" />
-        <di:waypoint x="390" y="570" />
-        <di:waypoint x="520" y="570" />
+      <bpmndi:BPMNEdge id="Flow_Staff_To_Gateway_di" bpmnElement="Flow_Staff_To_Gateway">
+        <di:waypoint x="670" y="270" />
+        <di:waypoint x="745" y="270" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_1r53c3f_di" bpmnElement="Flow_1r53c3f">
-        <di:waypoint x="620" y="570" />
-        <di:waypoint x="686" y="570" />
-        <di:waypoint x="686" y="460" />
-        <di:waypoint x="742" y="460" />
+      <bpmndi:BPMNEdge id="Flow_Decision_Approved_di" bpmnElement="Flow_Decision_Approved">
+        <di:waypoint x="795" y="270" />
+        <di:waypoint x="1102" y="270" />
       </bpmndi:BPMNEdge>
-      <bpmndi:BPMNEdge id="Flow_0gcvgk9_di" bpmnElement="Flow_0gcvgk9">
-        <di:waypoint x="415" y="460" />
-        <di:waypoint x="742" y="460" />
+      <bpmndi:BPMNEdge id="Flow_Decision_Rejected_di" bpmnElement="Flow_Decision_Rejected">
+        <di:waypoint x="780" y="255" />
+        <di:waypoint x="880" y="170" />
+        <di:waypoint x="1102" y="170" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="840" y="200" width="59" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Decision_RequestMore_di" bpmnElement="Flow_Decision_RequestMore">
+        <di:waypoint x="770" y="245" />
+        <di:waypoint x="770" y="160" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="707" y="193" width="85" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Supplement_To_Ocr_di" bpmnElement="Flow_Supplement_To_Ocr">
+        <di:waypoint x="720" y="120" />
+        <di:waypoint x="300" y="120" />
+        <di:waypoint x="300" y="230" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Decision_Escalated_di" bpmnElement="Flow_Decision_Escalated">
+        <di:waypoint x="770" y="295" />
+        <di:waypoint x="770" y="380" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="737" y="342" width="65" height="14" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Exception_To_Gateway_di" bpmnElement="Flow_Exception_To_Gateway">
+        <di:waypoint x="820" y="420" />
+        <di:waypoint x="915" y="420" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ExceptionApproved_To_End_di" bpmnElement="Flow_ExceptionApproved_To_End">
+        <di:waypoint x="965" y="420" />
+        <di:waypoint x="1030" y="420" />
+        <di:waypoint x="1030" y="270" />
+        <di:waypoint x="1102" y="270" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="1006" y="335" width="78" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ExceptionRejected_To_Staff_di" bpmnElement="Flow_ExceptionRejected_To_Staff">
+        <di:waypoint x="940" y="395" />
+        <di:waypoint x="940" y="330" />
+        <di:waypoint x="620" y="330" />
+        <di:waypoint x="620" y="310" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="807" y="305" width="85" height="27" />
+        </bpmndi:BPMNLabel>
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_SupplementStale_To_Reopen_di" bpmnElement="Flow_SupplementStale_To_Reopen">
+        <di:waypoint x="702" y="80" />
+        <di:waypoint x="210" y="80" />
+        <di:waypoint x="210" y="550" />
+        <di:waypoint x="410" y="550" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ExceptionStale_To_Reopen_di" bpmnElement="Flow_ExceptionStale_To_Reopen">
+        <di:waypoint x="702" y="460" />
+        <di:waypoint x="640" y="460" />
+        <di:waypoint x="640" y="565" />
+        <di:waypoint x="510" y="565" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_Reopen_To_Ocr_di" bpmnElement="Flow_Reopen_To_Ocr">
+        <di:waypoint x="410" y="535" />
+        <di:waypoint x="300" y="535" />
+        <di:waypoint x="300" y="310" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_StaffTimer_To_Expired_di" bpmnElement="Flow_StaffTimer_To_Expired">
+        <di:waypoint x="650" y="328" />
+        <di:waypoint x="650" y="550" />
+        <di:waypoint x="1102" y="550" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_SupplementTimer_To_Expired_di" bpmnElement="Flow_SupplementTimer_To_Expired">
+        <di:waypoint x="838" y="80" />
+        <di:waypoint x="1180" y="80" />
+        <di:waypoint x="1180" y="550" />
+        <di:waypoint x="1138" y="550" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_ExceptionTimer_To_Expired_di" bpmnElement="Flow_ExceptionTimer_To_Expired">
+        <di:waypoint x="838" y="460" />
+        <di:waypoint x="980" y="460" />
+        <di:waypoint x="980" y="550" />
+        <di:waypoint x="1102" y="550" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_StaffStale_To_Reopen_di" bpmnElement="Flow_StaffStale_To_Reopen">
+        <di:waypoint x="590" y="328" />
+        <di:waypoint x="590" y="530" />
+        <di:waypoint x="510" y="530" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
