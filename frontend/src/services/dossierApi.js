@@ -183,6 +183,25 @@ export async function reviewDossierFile(
   return response.data;
 }
 
+// Vô hiệu hóa trạng thái sẵn sàng (STALE) theo 1 trong 5 mã nguyên nhân
+export async function invalidateDossier(
+  applicationId,
+  { staleReasonCode, reasonDetail, affectedDocumentTypes, triggeredBy, lenderId }
+) {
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/invalidate`,
+    {
+      staleReasonCode,
+      reasonDetail,
+      affectedDocumentTypes: affectedDocumentTypes || [],
+      triggeredBy,
+      lenderId,
+    }
+  );
+
+  return response.data;
+}
+
 // P1.1: Xuất gói bằng chứng chuẩn RFP (DAT 01-06 / ARC 05)
 export async function exportDossierEvidence(applicationId) {
   const response = await apiClient.get(
@@ -220,6 +239,36 @@ export async function decideDossierException(
     `/api/v1/dossiers/${encodeURIComponent(applicationId)}/exceptions/${encodeURIComponent(exceptionId)}/decide`,
     { decision, note }
   );
+  return response.data;
+}
+
+// Cán bộ xác nhận đã rà soát phần bị ảnh hưởng và mở lại lượt rà soát (STALE -> REVIEW_NEEDED)
+export async function reopenDossierReview(
+  applicationId,
+  { affectedSectionConfirmed, reviewerName, note, verifiedDocumentTypes, lenderId }
+) {
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/reopen-review`,
+    {
+      affectedSectionConfirmed,
+      reviewerName,
+      note,
+      verifiedDocumentTypes: verifiedDocumentTypes || [],
+      lenderId,
+    }
+  );
+
+  return response.data;
+}
+
+// Lấy lịch sử quyết định bất biến (chỉ đọc) từ Backend
+export async function getDecisionHistory(applicationId, lenderId) {
+  const params = lenderId ? { lenderId } : undefined;
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/decision-history`,
+    { params }
+  );
+
   return response.data;
 }
 

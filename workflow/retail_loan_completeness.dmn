@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/" xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/" xmlns:modeler="http://camunda.org/schema/modeler/1.0" id="Definitions_RetailLoan" name="DRD" namespace="http://camunda.org/schema/1.0/dmn" exporter="Camunda Modeler" exporterVersion="5.28.0" modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.6.0">
+<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" xmlns:dmndi="https://www.omg.org/spec/DMN/20191111/DMNDI/" xmlns:dc="http://www.omg.org/spec/DMN/20180521/DC/" xmlns:modeler="http://camunda.org/schema/modeler/1.0" id="Definitions_RetailLoan" name="DRD" namespace="http://camunda.org/schema/1.0/dmn" exporter="Camunda Modeler" exporterVersion="5.28.0" modeler:executionPlatform="Camunda Cloud" modeler:executionPlatformVersion="8.5.0">
   <decision id="loan_completeness_decision" name="Đánh giá tính đầy đủ hồ sơ vay">
     <decisionTable id="DecisionTable_1" hitPolicy="FIRST">
       <input id="Input_1" label="CCCD / CMND (nationalIdStatus)">
@@ -22,7 +22,35 @@
           <text>loanApplicationStatus</text>
         </inputExpression>
       </input>
-      <output id="Output_1" label="Trạng thái hồ sơ (overallStatus)" name="overallStatus" typeRef="string" />
+      <input id="Input_5" label="Mã nguyên nhân mất hiệu lực (staleReasonCode)">
+        <inputExpression id="InputExpression_5" typeRef="string">
+          <text>staleReasonCode</text>
+        </inputExpression>
+      </input>
+      <output id="Output_1" label="Trạng thái hồ sơ (completenessDecision)" name="completenessDecision" typeRef="string" />
+
+      <!-- Luật 0 (Ưu tiên cao nhất): Phát sinh 1 trong 5 sự kiện thay đổi sau khi đã sẵn sàng -> STALE -->
+      <rule id="DecisionRule_Stale">
+        <description>Vô hiệu hóa trạng thái sẵn sàng (STALE) khi phát sinh 1 trong 5 sự kiện thay đổi: FILE_ADDED_OR_REPLACED, MANIFEST_CHANGED, CONTEXT_CHANGED, POLICY_VERSION_CHANGED hoặc EVIDENCE_OR_EXCEPTION_EXPIRED</description>
+        <inputEntry id="UnaryTests_Stale_a">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_Stale_b">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_Stale_c">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_Stale_d">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_Stale_e">
+          <text>"FILE_ADDED_OR_REPLACED", "MANIFEST_CHANGED", "CONTEXT_CHANGED", "POLICY_VERSION_CHANGED", "EVIDENCE_OR_EXCEPTION_EXPIRED"</text>
+        </inputEntry>
+        <outputEntry id="LiteralExpression_Stale">
+          <text>"STALE"</text>
+        </outputEntry>
+      </rule>
 
       <!-- Luật 1: Thiếu giấy tờ hoặc thiếu trang/kỳ bắt buộc -> INCOMPLETE -->
       <rule id="DecisionRule_1">
@@ -37,6 +65,9 @@
           <text></text>
         </inputEntry>
         <inputEntry id="UnaryTests_1d">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_1e">
           <text></text>
         </inputEntry>
         <outputEntry id="LiteralExpression_1">
@@ -57,6 +88,9 @@
         <inputEntry id="UnaryTests_2d">
           <text></text>
         </inputEntry>
+        <inputEntry id="UnaryTests_2e">
+          <text></text>
+        </inputEntry>
         <outputEntry id="LiteralExpression_2">
           <text>"INCOMPLETE"</text>
         </outputEntry>
@@ -73,6 +107,9 @@
           <text>"MISSING", "PERIOD_GAP"</text>
         </inputEntry>
         <inputEntry id="UnaryTests_3d">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_3e">
           <text></text>
         </inputEntry>
         <outputEntry id="LiteralExpression_3">
@@ -92,6 +129,9 @@
         </inputEntry>
         <inputEntry id="UnaryTests_4d">
           <text>"MISSING"</text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_4e">
+          <text></text>
         </inputEntry>
         <outputEntry id="LiteralExpression_4">
           <text>"INCOMPLETE"</text>
@@ -113,6 +153,9 @@
         <inputEntry id="UnaryTests_5d">
           <text></text>
         </inputEntry>
+        <inputEntry id="UnaryTests_5e">
+          <text></text>
+        </inputEntry>
         <outputEntry id="LiteralExpression_5">
           <text>"REVIEW_NEEDED"</text>
         </outputEntry>
@@ -129,6 +172,9 @@
           <text></text>
         </inputEntry>
         <inputEntry id="UnaryTests_6d">
+          <text></text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_6e">
           <text></text>
         </inputEntry>
         <outputEntry id="LiteralExpression_6">
@@ -149,6 +195,9 @@
         <inputEntry id="UnaryTests_7d">
           <text></text>
         </inputEntry>
+        <inputEntry id="UnaryTests_7e">
+          <text></text>
+        </inputEntry>
         <outputEntry id="LiteralExpression_7">
           <text>"REVIEW_NEEDED"</text>
         </outputEntry>
@@ -167,14 +216,17 @@
         <inputEntry id="UnaryTests_8d">
           <text>"BLURRY", "MISSING_SIGNATURE"</text>
         </inputEntry>
+        <inputEntry id="UnaryTests_8e">
+          <text></text>
+        </inputEntry>
         <outputEntry id="LiteralExpression_8">
           <text>"REVIEW_NEEDED"</text>
         </outputEntry>
       </rule>
 
-      <!-- Luật 3: Cả 4 loại giấy tờ đều VALID -> READY_FOR_CREDIT_REVIEW -->
+      <!-- Luật 3: Cả 4 loại giấy tờ đều VALID và không có sự kiện STALE -> READY_FOR_CREDIT_REVIEW -->
       <rule id="DecisionRule_9">
-        <description>Toàn bộ 4 nhóm giấy tờ đạt chuẩn VALID</description>
+        <description>Toàn bộ 4 nhóm giấy tờ đạt chuẩn VALID và không có nguyên nhân STALE</description>
         <inputEntry id="UnaryTests_9a">
           <text>"VALID"</text>
         </inputEntry>
@@ -186,6 +238,9 @@
         </inputEntry>
         <inputEntry id="UnaryTests_9d">
           <text>"VALID"</text>
+        </inputEntry>
+        <inputEntry id="UnaryTests_9e">
+          <text></text>
         </inputEntry>
         <outputEntry id="LiteralExpression_9">
           <text>"READY_FOR_CREDIT_REVIEW"</text>
@@ -207,6 +262,9 @@
         <inputEntry id="UnaryTests_10d">
           <text></text>
         </inputEntry>
+        <inputEntry id="UnaryTests_10e">
+          <text></text>
+        </inputEntry>
         <outputEntry id="LiteralExpression_10">
           <text>"REVIEW_NEEDED"</text>
         </outputEntry>
@@ -214,8 +272,8 @@
     </decisionTable>
   </decision>
   <dmndi:DMNDI>
-    <dmndi:DMNDiagram>
-      <dmndi:DMNShape dmnElementRef="retail_loan_completeness">
+    <dmndi:DMNDiagram id="DMNDiagram_1">
+      <dmndi:DMNShape id="DMNShape_loan_completeness_decision" dmnElementRef="loan_completeness_decision">
         <dc:Bounds height="80" width="180" x="160" y="100" />
       </dmndi:DMNShape>
     </dmndi:DMNDiagram>

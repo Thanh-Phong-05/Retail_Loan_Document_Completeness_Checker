@@ -1,6 +1,7 @@
 package com.example.retail_loan_document_completeness_checker.models;
 
 import jakarta.persistence.*;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.List;
@@ -41,6 +42,23 @@ public class Application {
     @Column(name = "ai_auto_approve_blocked")
     private Boolean aiAutoApproveBlocked = Boolean.TRUE;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "stale_reason_code", length = 50)
+    private StaleReasonCode staleReasonCode;
+
+    @Nationalized
+    @Column(name = "stale_reason_detail", length = 500)
+    private String staleReasonDetail;
+
+    @Column(name = "stale_at")
+    private Instant staleAt;
+
+    @Column(name = "affected_document_types", length = 300)
+    private String affectedDocumentTypes;
+
+    @Column(name = "reopen_required_confirmation")
+    private Boolean reopenRequiredConfirmation;
+
     @OneToMany(mappedBy = "application", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<DossierVersion> dossierVersions = new ArrayList<>();
 
@@ -76,6 +94,29 @@ public class Application {
     }
     public void setAiAutoApproveBlocked(Boolean aiAutoApproveBlocked) {
         this.aiAutoApproveBlocked = aiAutoApproveBlocked == null ? Boolean.TRUE : aiAutoApproveBlocked;
+    }
+
+    public StaleReasonCode getStaleReasonCode() { return staleReasonCode; }
+    public void setStaleReasonCode(StaleReasonCode staleReasonCode) { this.staleReasonCode = staleReasonCode; }
+
+    public String getStaleReasonDetail() { return staleReasonDetail; }
+    public void setStaleReasonDetail(String staleReasonDetail) { this.staleReasonDetail = staleReasonDetail; }
+
+    public Instant getStaleAt() { return staleAt; }
+    public void setStaleAt(Instant staleAt) { this.staleAt = staleAt; }
+
+    public String getAffectedDocumentTypes() { return affectedDocumentTypes; }
+    public void setAffectedDocumentTypes(String affectedDocumentTypes) { this.affectedDocumentTypes = affectedDocumentTypes; }
+
+    public Boolean getReopenRequiredConfirmation() { return reopenRequiredConfirmation; }
+    public void setReopenRequiredConfirmation(Boolean reopenRequiredConfirmation) { this.reopenRequiredConfirmation = reopenRequiredConfirmation; }
+
+    public void clearActiveStaleState() {
+        this.staleReasonCode = null;
+        this.staleReasonDetail = null;
+        this.staleAt = null;
+        this.affectedDocumentTypes = null;
+        this.reopenRequiredConfirmation = false;
     }
 
     public List<DossierVersion> getDossierVersions() { return dossierVersions; }

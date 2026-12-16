@@ -30,6 +30,7 @@ import {
   DISCLAIMER_TEXT,
   DOC_TYPE_META,
   REQUIRED_DOC_ORDER,
+  STALE_REASON_META,
   normalizeDocStatus,
   normalizeDocType,
   normalizePageAnchor,
@@ -86,6 +87,7 @@ export default function ReviewWorkspacePage() {
     requestSupplement,
     reviewDocument,
     exportEvidence,
+    reopenReview,
   } = useDossiers();
 
   // SUB-305.5: Đảm bảo hiển thị đúng hồ sơ
@@ -110,6 +112,8 @@ export default function ReviewWorkspacePage() {
   const [exBasis, setExBasis] = useState("");
   const [exDays, setExDays] = useState(14);
   const [savingEx, setSavingEx] = useState(false);
+  const [staleAffectedChecked, setStaleAffectedChecked] = useState(false);
+  const [reopeningReview, setReopeningReview] = useState(false);
 
   const loadExceptions = async () => {
     if (!applicationId || useMockApi) return;
@@ -439,6 +443,38 @@ const handleConfirmHandoff = async (note) => {
   const isAlreadyReady =
     dossier.completenessStatus === "READY_FOR_CREDIT_REVIEW";
   const isIncomplete = dossier.completenessStatus === "INCOMPLETE";
+  const isStale = dossier.completenessStatus === "STALE";
+  const staleMeta = dossier.staleReasonCode
+    ? STALE_REASON_META[dossier.staleReasonCode]
+    : null;
+
+  const handleReopenFromStale = async () => {
+    if (!staleAffectedChecked || reopeningReview) return;
+    setReopeningReview(true);
+    setActionSuccessMsg("");
+    try {
+      await reopenReview(dossier.applicationId, {
+        affectedSectionConfirmed: true,
+        reviewerName: user?.fullName || "Alex Morgan",
+        note: `Đã kiểm tra lại phần bị ảnh hưởng (${
+          (dossier.affectedDocumentTypes || []).join(", ") || "toàn bộ hồ sơ"
+        }) sau sự kiện ${dossier.staleReasonCode || "STALE"}.`,
+        verifiedDocumentTypes: dossier.affectedDocumentTypes || [],
+      });
+      setStaleAffectedChecked(false);
+      const msg = `Đã mở lại lượt rà soát cho hồ sơ ${dossier.applicationId} (v${dossier.version}).`;
+      setActionSuccessMsg(msg);
+      showToast("Đã mở lại rà soát", msg, "info");
+    } catch (err) {
+      showToast(
+        "Không thể mở lại rà soát",
+        err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
+        "error"
+      );
+    } finally {
+      setReopeningReview(false);
+    }
+  };
 
   const handleSelectTabDocument = (doc, targetPage = 1) => {
     setSelectedFileId(doc.fileId);
@@ -650,32 +686,111 @@ const handleConfirmHandoff = async (note) => {
             </button>
             <button
               type="button"
-              onClick={() => setConfirmOpen(true)}
+              disabled={isStale}
+              onClick={() => !isStale && setConfirmOpen(true)}
+              title={
+                isStale
+                  ? "Nút xuất bàn giao cũ đã bị khóa do hồ sơ ở trạng thái STALE. Vui lòng xác nhận phần bị ảnh hưởng và mở lại rà soát trước."
+                  : undefined
+              }
               className={`h-10 px-4 rounded-xl text-[13px] font-semibold inline-flex items-center gap-2 transition-colors ${
-                isIncomplete
+                isStale
+                  ? "bg-purple-100 text-purple-700 border border-purple-300 cursor-not-allowed opacity-85"
+                  : isIncomplete
                   ? "bg-slate-200 hover:bg-slate-300/80 text-slate-600"
                   : "bg-sky-700 hover:bg-sky-800 text-white shadow-sm"
               }`}
             >
-              {isIncomplete && <Lock className="size-3.5" aria-hidden="true" />}
+              {(isIncomplete || isStale) && (
+                <Lock className="size-3.5" aria-hidden="true" />
+              )}
               <span>
-                {isIncomplete
+                {isStale
+                  ? "Đã khóa bàn giao cũ (STALE)"
+                  : isIncomplete
                   ? "Xác nhận bàn giao (Chưa đủ điều kiện)"
                   : "Xác nhận & Chuyển xử lý"}
               </span>
-              {!isIncomplete && (
+              {!isIncomplete && !isStale && (
                 <ArrowRight className="size-4" aria-hidden="true" />
               )}
             </button>
           </div>
         </div>
 
-        {dossier.readinessStale && (
+        {!isStale && dossier.readinessStale && (
           <div className="rounded-[10px] border border-amber-300 bg-amber-50 px-4 py-3 flex items-center gap-2.5 text-[12px] text-amber-900">
             <AlertTriangle className="size-4 text-amber-600 shrink-0" />
             <span>
               <strong>STALE — Cần rà soát lại:</strong> Xác nhận sẵn sàng ở phiên bản trước đã hết hiệu lực do hồ sơ vừa cập nhật phiên bản mới (v{dossier.version}). Bản ghi xác nhận lịch sử vẫn được giữ nguyên để kiểm toán.
             </span>
+          </div>
+        )}
+
+        {isStale && (
+          <div className="rounded-[12px] border border-[#D8B4FE] bg-[#FAF5FF] px-5 py-4 flex flex-col gap-3">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="size-5 text-[#7E22CE] shrink-0 mt-0.5" />
+                <div className="flex flex-col gap-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-[14px] font-bold text-[#581C87]">
+                      Trạng thái sẵn sàng bàn giao đã mất hiệu lực (STALE)
+                    </span>
+                    {dossier.staleReasonCode && (
+                      <span className="px-2 py-0.5 rounded bg-[#F3E8FF] border border-[#D8B4FE] text-[11px] font-mono font-semibold text-[#6B21A8]">
+                        {dossier.staleReasonCode}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[12px] text-[#6B21A8] leading-relaxed">
+                    <strong>Nguyên nhân:</strong>{" "}
+                    {staleMeta?.label || dossier.staleReasonCode || "Thay đổi dữ liệu hồ sơ"}
+                    {dossier.staleReasonDetail ? ` — ${dossier.staleReasonDetail}` : ""}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#7E22CE]">
+                    <span>
+                      <strong>Thời điểm gây STALE:</strong>{" "}
+                      {formatDateTimeVi(dossier.staleAt || dossier.versionCreatedAt)}
+                    </span>
+                    {dossier.affectedDocumentTypes?.length > 0 && (
+                      <span>
+                        <strong>Phần bị ảnh hưởng:</strong>{" "}
+                        {dossier.affectedDocumentTypes
+                          .map((code) => DOC_TYPE_META[code]?.shortTitle || code)
+                          .join(", ")}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#E9D5FF]">
+              <label className="inline-flex items-center gap-2 text-[12px] font-medium text-[#581C87] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={staleAffectedChecked}
+                  onChange={(e) => setStaleAffectedChecked(e.target.checked)}
+                  className="rounded border-purple-400 text-purple-700 focus:ring-purple-500"
+                />
+                <span>
+                  Tôi đã kiểm tra lại phần chứng từ/thông tin bị ảnh hưởng nêu trên
+                  (lịch sử quyết định cũ vẫn được giữ nguyên ở chế độ chỉ đọc).
+                </span>
+              </label>
+
+              <button
+                type="button"
+                disabled={!staleAffectedChecked || reopeningReview}
+                onClick={handleReopenFromStale}
+                className="px-4 py-2 rounded-lg bg-[#7E22CE] hover:bg-[#6B21A8] text-white text-[12px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {reopeningReview
+                  ? "Đang mở lại rà soát..."
+                  : "Xác nhận phần thay đổi & Mở lại rà soát"}
+              </button>
+            </div>
           </div>
         )}
 
@@ -1205,6 +1320,62 @@ const handleConfirmHandoff = async (note) => {
             />
           </section>
         </div>
+
+        {/* Immutable Read-Only Decision History */}
+        {dossier.decisionHistory?.length > 0 && (
+          <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-card">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2 text-[14px] font-bold text-slate-900">
+                <Lock className="size-4 text-purple-600" aria-hidden="true" />
+                <span>Lịch sử Quyết định (Bất biến · Chỉ đọc)</span>
+              </div>
+              <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-mono text-slate-600">
+                READ-ONLY · {dossier.decisionHistory.length} bản ghi
+              </span>
+            </div>
+            <div className="flex flex-col gap-3">
+              {dossier.decisionHistory.map((item) => (
+                <div
+                  key={item.decisionId}
+                  className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-3 flex flex-wrap items-start justify-between gap-2"
+                >
+                  <div className="flex flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <CompletenessStatusBadge
+                        status={item.decisionStatus}
+                        role="OFFICER"
+                      />
+                      <span className="text-[12px] font-semibold text-slate-800">
+                        Phiên bản v{item.dossierVersion} ·{" "}
+                        {item.reviewerName || item.decidedBy}
+                      </span>
+                      {item.staleReasonCode && (
+                        <span className="px-1.5 py-0.5 rounded bg-purple-100 text-[10px] font-mono text-purple-800">
+                          {item.staleReasonCode}
+                        </span>
+                      )}
+                    </div>
+                    {item.note && (
+                      <p className="text-[12px] text-slate-600">{item.note}</p>
+                    )}
+                    {item.affectedDocumentTypes?.length > 0 && (
+                      <p className="text-[11px] text-slate-500">
+                        Chứng từ bị ảnh hưởng:{" "}
+                        {item.affectedDocumentTypes.join(", ")}
+                      </p>
+                    )}
+                  </div>
+                  <div className="text-right text-[11px] font-mono text-slate-500">
+                    <div>{formatDateTimeVi(item.decidedAt)}</div>
+                    <div className="text-[10px] text-slate-400">
+                      Chỉ đọc · Không thể xóa/sửa
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
 
         {/* Vertical Audit Trail & Version Timeline */}
         {dossier.auditLogs?.length > 0 && (

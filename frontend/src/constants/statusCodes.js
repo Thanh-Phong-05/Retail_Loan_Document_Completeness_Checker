@@ -193,6 +193,49 @@ export const COMPLETENESS_STATUS_META = {
     textClass: "text-[#15803D]",
     dotClass: "bg-[#15803D]",
   },
+  STALE: {
+    code: "STALE",
+    label: "Mất hiệu lực (STALE)",
+    customerLabel: "Cần rà soát lại",
+    fullLabel: "Mất hiệu lực — Cần rà soát lại",
+    bgClass: "bg-[#FAF5FF]",
+    borderClass: "border-[#D8B4FE]",
+    textClass: "text-[#7E22CE]",
+    dotClass: "bg-[#9333EA]",
+  },
+};
+
+export const STALE_REASON_META = {
+  FILE_ADDED_OR_REPLACED: {
+    code: "FILE_ADDED_OR_REPLACED",
+    label: "Tệp chứng từ bị thêm mới / thay thế",
+    description:
+      "Khách hàng hoặc cán bộ đã tải lên tệp mới hoặc thay thế tệp chứng từ sau khi hồ sơ đã chốt sẵn sàng.",
+  },
+  MANIFEST_CHANGED: {
+    code: "MANIFEST_CHANGED",
+    label: "Danh mục tệp hồ sơ (Manifest) thay đổi",
+    description:
+      "Tập tệp thuộc phiên bản hồ sơ (manifest hash) đã thay đổi so với bản chụp đã thẩm định.",
+  },
+  CONTEXT_CHANGED: {
+    code: "CONTEXT_CHANGED",
+    label: "Ngữ cảnh / dữ liệu đầu vào hồ sơ thay đổi",
+    description:
+      "Dữ liệu đầu vào trọng yếu của hồ sơ (gói vay, thông tin khách hàng, hạn mức, kỳ hạn) đã thay đổi.",
+  },
+  POLICY_VERSION_CHANGED: {
+    code: "POLICY_VERSION_CHANGED",
+    label: "Phiên bản quy định / bảng luật DMN thay đổi",
+    description:
+      "Phiên bản chính sách tín dụng, danh mục chứng từ bắt buộc hoặc bảng luật DMN vừa được cập nhật.",
+  },
+  EVIDENCE_OR_EXCEPTION_EXPIRED: {
+    code: "EVIDENCE_OR_EXCEPTION_EXPIRED",
+    label: "Chứng từ hoặc phê duyệt ngoại lệ hết hạn",
+    description:
+      "Một hoặc nhiều chứng từ hoặc phê duyệt ngoại lệ trong hồ sơ đã hết hạn hiệu lực.",
+  },
 };
 
 export function normalizeDocType(rawType) {
