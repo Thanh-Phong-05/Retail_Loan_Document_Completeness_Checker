@@ -17,4 +17,10 @@ public interface ApplicationRepository extends JpaRepository<Application, String
     Optional<Application> findByIdForUpdate(@Param("applicationId") String applicationId);
 
     List<Application> findByApplicantNameContainingIgnoreCase(String applicantName);
+
+    @Query("select a from Application a where coalesce(a.lenderId, 'LENDER_DEFAULT') = :lenderId")
+    List<Application> findAllByLenderId(@Param("lenderId") String lenderId);
+
+    @Query("select a from Application a where coalesce(a.lenderId, 'LENDER_DEFAULT') = :lenderId and lower(a.applicantName) like lower(concat('%', :applicantName, '%'))")
+    List<Application> findAllByLenderIdAndApplicantName(@Param("lenderId") String lenderId, @Param("applicantName") String applicantName);
 }

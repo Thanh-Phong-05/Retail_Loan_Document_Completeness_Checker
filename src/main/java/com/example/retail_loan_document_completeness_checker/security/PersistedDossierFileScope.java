@@ -1,30 +1,55 @@
 package com.example.retail_loan_document_completeness_checker.security;
 
+import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.Optional;
+
 /** PO policy for reading/downloading files. Does not grant confirm or credit approval. */
 @Component
 public class PersistedDossierFileScope implements DossierFileScope {
     private final ApplicationRepository applications;
+    private final LenderContextResolver lenderContextResolver;
+
+    @Autowired
+    public PersistedDossierFileScope(ApplicationRepository applications, LenderContextResolver lenderContextResolver) {
+        this.applications = applications;
+        this.lenderContextResolver = lenderContextResolver;
+    }
 
     public PersistedDossierFileScope(ApplicationRepository applications) {
-        this.applications = applications;
+        this(applications, new LenderContextResolver());
     }
 
     @Override
     @Transactional(readOnly = true)
     public boolean mayRead(Authentication actor, String applicationId) {
         if (!isIdentified(actor)) return false;
-        if (hasRole(actor, "OFFICER")) return true;
+
+        boolean isOfficerOrChecker = hasRole(actor, "OFFICER") || hasRole(actor, "CHECKER");
+        Optional<Application> found = applications.findById(applicationId);
+
+        // Nếu hồ sơ chưa tồn tại: cho phép OFFICER đi tiếp để tầng Service trả về 404 Not Found chuẩn xác;
+        // còn CUSTOMER bị từ chối (403) để tránh dò mã hồ sơ.
+        if (found.isEmpty()) {
+            return isOfficerOrChecker;
+        }
+
+        Application application = found.get();
+        String actorLender = lenderContextResolver.resolveLenderId(actor);
+        if (!actorLender.equalsIgnoreCase(application.getLenderId())) {
+            return false;
+        }
+
+        if (isOfficerOrChecker) return true;
         if (!hasRole(actor, "CUSTOMER")) return false;
         // Java equality is intentional: SQL Server's default collation may ignore case/accents.
-        return applications.findById(applicationId)
-                .map(application -> actor.getName().equals(application.getOwnerSubject()))
-                .orElse(false);
+        return actor.getName().equals(application.getOwnerSubject());
     }
 
     public static boolean isIdentified(Authentication actor) {

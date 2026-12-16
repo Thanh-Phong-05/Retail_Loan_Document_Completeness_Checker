@@ -14,6 +14,29 @@ public record DossierResponse(
         int version,
         Instant versionCreatedAt,
         CompletenessStatus completenessStatus,
-        List<DocumentResponse> documents
+        List<DocumentResponse> documents,
+        String lenderId
 ) {
+    public DossierResponse(
+            String applicationId,
+            String productType,
+            String applicantName,
+            LocalDate submissionDate,
+            int version,
+            Instant versionCreatedAt,
+            CompletenessStatus completenessStatus,
+            List<DocumentResponse> documents
+    ) {
+        this(
+                applicationId,
+                productType,
+                applicantName,
+                submissionDate,
+                version,
+                versionCreatedAt,
+                completenessStatus,
+                documents,
+                "LENDER_DEFAULT"
+        );
+    }
 }
