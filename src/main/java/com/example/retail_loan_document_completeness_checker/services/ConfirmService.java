@@ -7,11 +7,15 @@ import com.example.retail_loan_document_completeness_checker.exceptions.DossierN
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
+import com.example.retail_loan_document_completeness_checker.models.DecisionHistory;
+import com.example.retail_loan_document_completeness_checker.models.DecisionType;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DecisionHistoryRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -30,7 +34,27 @@ public class ConfirmService {
     private final ConfirmEligibilityFactsProvider persistedFacts;
     private final ObjectProvider<ConfirmReviewFactsSource> reviewFactsSources;
     private final ObjectProvider<ConfirmWorkflowGateway> workflowGateways;
+    private final ObjectProvider<DecisionHistoryRepository> decisionHistories;
     private final ConfirmEligibilityService eligibility = new ConfirmEligibilityService();
+
+    @Autowired
+    public ConfirmService(ConfirmAuthorizationService authorization,
+                          ApplicationRepository applications,
+                          DossierVersionRepository versions,
+                          AuditLogRepository auditLogs,
+                          ConfirmEligibilityFactsProvider persistedFacts,
+                          ObjectProvider<ConfirmReviewFactsSource> reviewFactsSources,
+                          ObjectProvider<ConfirmWorkflowGateway> workflowGateways,
+                          ObjectProvider<DecisionHistoryRepository> decisionHistories) {
+        this.authorization = authorization;
+        this.applications = applications;
+        this.versions = versions;
+        this.auditLogs = auditLogs;
+        this.persistedFacts = persistedFacts;
+        this.reviewFactsSources = reviewFactsSources;
+        this.workflowGateways = workflowGateways;
+        this.decisionHistories = decisionHistories;
+    }
 
     public ConfirmService(ConfirmAuthorizationService authorization,
                           ApplicationRepository applications,
@@ -39,13 +63,8 @@ public class ConfirmService {
                           ConfirmEligibilityFactsProvider persistedFacts,
                           ObjectProvider<ConfirmReviewFactsSource> reviewFactsSources,
                           ObjectProvider<ConfirmWorkflowGateway> workflowGateways) {
-        this.authorization = authorization;
-        this.applications = applications;
-        this.versions = versions;
-        this.auditLogs = auditLogs;
-        this.persistedFacts = persistedFacts;
-        this.reviewFactsSources = reviewFactsSources;
-        this.workflowGateways = workflowGateways;
+        this(authorization, applications, versions, auditLogs, persistedFacts,
+                reviewFactsSources, workflowGateways, null);
     }
 
     @Transactional
@@ -66,6 +85,10 @@ public class ConfirmService {
         if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_ALREADY_CONFIRMED", "Dossier already confirmed",
                     "This dossier version has already been confirmed");
+        }
+        if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
+            throw failure(HttpStatus.CONFLICT, "DOSSIER_STALE_RECONFIRM_REQUIRED", "Dossier is STALE",
+                    "Hồ sơ đang ở trạng thái STALE; nút bàn giao cũ đã bị khóa. Cán bộ phải mở lại rà soát và xác nhận phần bị ảnh hưởng trước khi chốt lại.");
         }
 
         var stored = persistedFacts.read(applicationId, request.expectedVersion());
@@ -132,6 +155,7 @@ public class ConfirmService {
 
         Instant now = Instant.now();
         application.setCompletenessStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
+        application.clearActiveStaleState();
         applications.saveAndFlush(application);
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
@@ -140,6 +164,21 @@ public class ConfirmService {
         audit.setCreatedAt(now);
         audit.setApplication(application);
         auditLogs.saveAndFlush(audit);
+        DecisionHistoryRepository historyRepo = decisionHistories != null ? decisionHistories.getIfAvailable() : null;
+        if (historyRepo != null) {
+            DecisionHistory decisionRecord = new DecisionHistory();
+            decisionRecord.setDecisionId(UUID.randomUUID().toString());
+            decisionRecord.setApplication(application);
+            decisionRecord.setLenderId(DossierStaleService.DEFAULT_LENDER_ID);
+            decisionRecord.setDossierVersion((int) currentVersion);
+            decisionRecord.setDecisionType(DecisionType.SNAPSHOT_VERIFIED);
+            decisionRecord.setDecisionStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
+            decisionRecord.setDecidedBy(actorId);
+            decisionRecord.setReviewerName(request.reviewerName());
+            decisionRecord.setNote(request.note());
+            decisionRecord.setDecidedAt(now);
+            historyRepo.saveAndFlush(decisionRecord);
+        }
         return new ConfirmDossierResponse(applicationId, currentVersion,
                 CompletenessStatus.READY_FOR_CREDIT_REVIEW, audit.getAuditLogId(), now,
                 "VERIFIED_NO_OPEN_TASK");

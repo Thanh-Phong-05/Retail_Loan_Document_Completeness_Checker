@@ -8,14 +8,18 @@ import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
+import com.example.retail_loan_document_completeness_checker.models.DecisionHistory;
+import com.example.retail_loan_document_completeness_checker.models.DecisionType;
 import com.example.retail_loan_document_completeness_checker.models.WorkflowCorrelation;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.ConfirmOperationRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DecisionHistoryRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -51,6 +55,8 @@ public class DurableConfirmCoordinator {
     private final Camunda85UserTaskClient tasks;
     private final TransactionTemplate transactions;
     private final ConfirmEligibilityService eligibility = new ConfirmEligibilityService();
+    @Autowired(required = false)
+    private DecisionHistoryRepository decisionHistories;
 
     public DurableConfirmCoordinator(ConfirmAuthorizationService authorization,
                                      ApplicationRepository applications,
@@ -113,6 +119,10 @@ public class DurableConfirmCoordinator {
         }
         if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_ALREADY_CONFIRMED", "Dossier is already confirmed");
+        }
+        if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
+            throw failure(HttpStatus.CONFLICT, "DOSSIER_STALE_RECONFIRM_REQUIRED",
+                    "Dossier is STALE; reopen review and confirm affected section before re-confirming");
         }
         if (operations.findByApplicationIdAndDossierVersion(applicationId, version).isPresent()) {
             throw failure(HttpStatus.CONFLICT, "CONFIRM_IN_PROGRESS", "Confirmation already exists for this version");
@@ -302,6 +312,7 @@ public class DurableConfirmCoordinator {
             throw failure(HttpStatus.BAD_REQUEST, "CONFIRM_AUDIT_TOO_LONG", "Audit context exceeds storage limits");
         }
         application.setCompletenessStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
+        application.clearActiveStaleState();
         applications.saveAndFlush(application);
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
@@ -310,6 +321,20 @@ public class DurableConfirmCoordinator {
         audit.setCreatedAt(Instant.now());
         audit.setApplication(application);
         auditLogs.saveAndFlush(audit);
+        if (decisionHistories != null) {
+            DecisionHistory decisionRecord = new DecisionHistory();
+            decisionRecord.setDecisionId(UUID.randomUUID().toString());
+            decisionRecord.setApplication(application);
+            decisionRecord.setLenderId(DossierStaleService.DEFAULT_LENDER_ID);
+            decisionRecord.setDossierVersion((int) operation.getDossierVersion());
+            decisionRecord.setDecisionType(DecisionType.SNAPSHOT_VERIFIED);
+            decisionRecord.setDecisionStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
+            decisionRecord.setDecidedBy(operation.getActorId());
+            decisionRecord.setReviewerName(operation.getReviewerName());
+            decisionRecord.setNote(operation.getNote());
+            decisionRecord.setDecidedAt(audit.getCreatedAt());
+            decisionHistories.saveAndFlush(decisionRecord);
+        }
         operation.setAuditLogId(audit.getAuditLogId());
         operation.setState(ConfirmOperation.State.COMPLETED);
         operation.setLastError(null);

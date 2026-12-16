@@ -154,6 +154,51 @@ export async function getSupplementRequests(applicationId) {
   return response.data;
 }
 
+// Vô hiệu hóa trạng thái sẵn sàng (STALE) theo 1 trong 5 mã nguyên nhân
+export async function invalidateDossier(
+  applicationId,
+  { staleReasonCode, reasonDetail, affectedDocumentTypes, triggeredBy }
+) {
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/invalidate`,
+    {
+      staleReasonCode,
+      reasonDetail,
+      affectedDocumentTypes: affectedDocumentTypes || [],
+      triggeredBy,
+    }
+  );
+
+  return response.data;
+}
+
+// Cán bộ xác nhận đã rà soát phần bị ảnh hưởng và mở lại lượt rà soát (STALE -> REVIEW_NEEDED)
+export async function reopenDossierReview(
+  applicationId,
+  { affectedSectionConfirmed, reviewerName, note, verifiedDocumentTypes }
+) {
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/reopen-review`,
+    {
+      affectedSectionConfirmed,
+      reviewerName,
+      note,
+      verifiedDocumentTypes: verifiedDocumentTypes || [],
+    }
+  );
+
+  return response.data;
+}
+
+// Lấy lịch sử quyết định bất biến (chỉ đọc) từ Backend
+export async function getDecisionHistory(applicationId) {
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/decision-history`
+  );
+
+  return response.data;
+}
+
 // URL xem PDF thật từ Backend
 export function getDocumentFileUrl(applicationId, fileId) {
   return `${API_BASE_URL}/api/v1/dossiers/${encodeURIComponent(

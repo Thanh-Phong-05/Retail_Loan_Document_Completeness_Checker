@@ -37,6 +37,7 @@ export default function DashboardPage({ queueOnly = false }) {
       INCOMPLETE: dossiers.filter(
         (d) => d.completenessStatus === "INCOMPLETE"
       ).length,
+      STALE: dossiers.filter((d) => d.completenessStatus === "STALE").length,
     }),
     [dossiers]
   );
@@ -105,6 +106,15 @@ export default function DashboardPage({ queueOnly = false }) {
       pct: Math.round((counts.INCOMPLETE / Math.max(1, counts.ALL)) * 100),
       text: "text-rose-700",
       bar: "bg-rose-500",
+    },
+    {
+      key: "STALE",
+      label: "Mất hiệu lực (STALE)",
+      val: counts.STALE,
+      sub: "Cần mở lại rà soát",
+      pct: Math.round((counts.STALE / Math.max(1, counts.ALL)) * 100),
+      text: "text-purple-700",
+      bar: "bg-purple-600",
     },
   ];
 

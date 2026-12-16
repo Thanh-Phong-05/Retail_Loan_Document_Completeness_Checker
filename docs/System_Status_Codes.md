@@ -1,7 +1,8 @@
 # BẢNG QUY ƯỚC MÃ CHUẨN HỆ THỐNG (`System_Status_Codes.md`)
+**Phiên bản tài liệu:** 2.0 (Tương thích Camunda 8.5 — Bổ sung luồng `STALE`, mã nguyên nhân vô hiệu hóa & mở lại rà soát)  
 **Dự án:** Retail Loan Document Completeness Checker (BANK-AI-07)  
-**Mã Jira:** UNIT02-27 (Thuộc Epic/US: UNIT02-19 / [US-102])  
-**Phạm vi áp dụng:** Đồng bộ từ khóa tiếng Anh cố định giữa các team **AI/OCR**, **Backend**, **Camunda Workflow** và **Frontend**.
+**Mã Jira:** UNIT02-27 (Thuộc Epic/US: UNIT02-19 / [US-102]) & Luồng STALE / Reopen Review  
+**Phạm vi áp dụng:** Đồng bộ từ khóa tiếng Anh cố định giữa các team **AI/OCR**, **Backend**, **Camunda 8.5 Workflow/DMN** và **Frontend**.
 
 ---
 
@@ -24,69 +25,152 @@ Sử dụng để gắn nhãn kết quả kiểm tra từng file/trang tài li�
 | Mã trạng thái (`fileStatus`) | Mức độ | Mô tả chi tiết điều kiện | Hành động xử lý của hệ thống |
 | :--- | :--- | :--- | :--- |
 | `VALID` | Đạt chuẩn | Chứng từ hợp lệ, đầy đủ nội dung, hình ảnh rõ nét đạt ngưỡng tin cậy. | Cho phép đi tiếp qua bước tổng hợp đánh giá DMN. |
-| `MISSING_BACK_SIDE` | Lỗi thiếu | Thiếu ảnh chụp mặt sau của CCCD/CMND (`is_complete = false`). | Đánh dấu thiếu thành phần giấy tờ $\rightarrow$ đẩy về `INCOMPLETE`. |
-| `PERIOD_GAP` | Lỗi thiếu | Sao kê lương bị khuyết kỳ hạn, không đủ 03 tháng liên tiếp gần nhất. | Đánh dấu thiếu thành phần giấy tờ $\rightarrow$ đẩy về `INCOMPLETE`. |
-| `BLURRY` | Cảnh báo | Ảnh chụp bị mờ, lóa sáng, nghiêng lệch khiến AI không đọc chắc chắn nội dung. | Gắn cờ `needsReview = true` $\rightarrow$ đẩy sang `REVIEW_NEEDED`. |
-| `MISSING_SIGNATURE` | Cảnh báo | Thiếu chữ ký người vay (trên Đơn vay) hoặc thiếu dấu mộc/chữ ký công ty (trên HĐLĐ). | Gắn cờ `needsReview = true` $\rightarrow$ đẩy sang `REVIEW_NEEDED`. |
+| `MISSING_BACK_SIDE` | Lỗi thiếu | Thiếu ảnh chụp mặt sau của CCCD/CMND (`is_complete = false`). | Đánh dấu thiếu thành phần giấy tờ -> đẩy về `INCOMPLETE`. |
+| `PERIOD_GAP` | Lỗi thiếu | Sao kê lương bị khuyết kỳ hạn, không đủ 03 tháng liên tiếp gần nhất. | Đánh dấu thiếu thành phần giấy tờ -> đẩy về `INCOMPLETE`. |
+| `BLURRY` | Cảnh báo | Ảnh chụp bị mờ, lóa sáng, nghiêng lệch khiến AI không đọc chắc chắn nội dung. | Gắn cờ `needsReview = true` -> đẩy sang `REVIEW_NEEDED`. |
+| `MISSING_SIGNATURE` | Cảnh báo | Thiếu chữ ký người vay (trên Đơn vay) hoặc thiếu dấu mộc/chữ ký công ty (trên HĐLĐ). | Gắn cờ `needsReview = true` -> đẩy sang `REVIEW_NEEDED`. |
 | `PENDING` | Đang xử lý | Phân tích tài liệu chưa hoàn tất. | Giữ trạng thái chờ xử lý; không xem là hợp lệ. |
 | `UNKNOWN` | Chưa xác định | Checker trả trạng thái không được hỗ trợ hoặc không đủ dữ liệu để kết luận. | Yêu cầu rà soát thủ công; không xem là hợp lệ. |
 
 ---
 
 ## 3. Mã tổng kết trạng thái hồ sơ (`completenessStatus`)
-Sử dụng làm đầu ra của bảng quyết định DMN (`retail_loan_completeness.dmn`), trạng thái lưu bảng `completeness_results` và hiển thị trên Dashboard Frontend:
+Sử dụng làm đầu ra của bảng quyết định DMN (`workflow/retail_loan_completeness.dmn`, Decision ID: `loan_completeness_decision`), trạng thái lưu trên bảng `Applications` (`completeness_status`) và hiển thị trên Dashboard / Review Workspace Frontend:
 
 | Mã tổng kết (`completenessStatus`) | Trạng thái hiển thị | Điều kiện kích hoạt | Luồng xử lý tiếp theo |
 | :--- | :--- | :--- | :--- |
 | `INCOMPLETE` | Hồ sơ chưa đầy đủ | Thiếu ít nhất 1 trong 4 nhóm giấy tờ hoặc phát sinh lỗi `MISSING_BACK_SIDE`, `PERIOD_GAP`. | Kích hoạt luồng thông báo yêu cầu khách hàng bổ sung chứng từ (tạo phiên bản mới). |
-| `REVIEW_NEEDED` | Cần cán bộ rà soát | Đủ 4 nhóm giấy tờ nhưng có ít nhất 1 file ở trạng thái `BLURRY` hoặc `MISSING_SIGNATURE`. | Đẩy vào hàng đợi Tasklist để Cán bộ tín dụng kiểm tra trên màn hình Review Workspace. |
-| `READY_FOR_CREDIT_REVIEW` | Sẵn sàng thẩm định tín dụng | Toàn bộ 4 nhóm chứng từ đều đạt `VALID` và đã được Cán bộ tín dụng bấm nút **"Xác nhận"** bàn giao (Controlled Handoff). | Ghi nhận nhật ký vào bảng `AuditLogs` và chuyển hồ sơ sang bộ phận Thẩm định tín dụng. |
+| `REVIEW_NEEDED` | Cần cán bộ rà soát | Đủ 4 nhóm giấy tờ nhưng có ít nhất 1 file ở trạng thái `BLURRY`, `MISSING_SIGNATURE`, `PENDING`/`UNKNOWN`, hoặc hồ sơ vừa được cán bộ mở lại rà soát từ trạng thái `STALE`. | Đẩy vào hàng đợi Tasklist (`Staff Review`) để Cán bộ tín dụng kiểm tra trên màn hình Review Workspace. |
+| `READY_FOR_CREDIT_REVIEW` | Sẵn sàng thẩm định tín dụng | Toàn bộ 4 nhóm chứng từ đều đạt `VALID`, không có sự kiện `STALE` và đã được Cán bộ tín dụng bấm nút **"Xác nhận"** bàn giao (Controlled Handoff). | Ghi nhận quyết định bất biến vào bảng `DecisionHistory` và nhật ký `AuditLogs`, cho phép xuất bàn giao sang bộ phận Thẩm định tín dụng. |
+| `STALE` | Mất hiệu lực (Cần rà soát lại) | Hồ sơ đang ở trạng thái `READY_FOR_CREDIT_REVIEW` nhưng phát sinh **1 trong 5 sự kiện thay đổi** (xem Mục 4). | 1) Giữ nguyên bản ghi quyết định cũ ở chế độ **chỉ đọc** trong `DecisionHistory` & `AuditLogs`; 2) Chuyển trạng thái hiện hành sang `STALE` kèm mã nguyên nhân & thời điểm; 3) **Khóa nút xác nhận/xuất bàn giao cũ**; 4) Tạo lại tác vụ thẩm định (`Staff Review`) trên Camunda 8.5 gắn phiên bản hồ sơ mới nhất. |
 
 ---
 
-## 4. Ví dụ JSON chuẩn hóa trao đổi giữa các Service
+## 4. Mã nguyên nhân vô hiệu hóa trạng thái sẵn sàng (`staleReasonCode`) — Mới ở v2.0
+Mọi sự kiện làm mất hiệu lực quyết định `READY_FOR_CREDIT_REVIEW` bắt buộc phải đi kèm chính xác 1 trong 5 mã quy ước dưới đây. Các mã này được dùng đồng bộ trên **DMN (`staleReasonCode`)**, **Backend (`StaleReasonCode`)**, **Database (`Applications`, `DecisionHistory`, `AuditLogs`)** và **Frontend**:
+
+| STT | Mã nguyên nhân (`staleReasonCode`) | Nhãn hiển thị (VN) | Sự kiện kích hoạt | Hành động bắt buộc |
+| :---: | :--- | :--- | :--- | :--- |
+| 1 | `FILE_ADDED_OR_REPLACED` | Tệp chứng từ bị thêm mới / thay thế | Khách hàng hoặc cán bộ tải lên tệp mới hoặc thay thế tệp chứng từ sau khi hồ sơ đã chốt `READY_FOR_CREDIT_REVIEW` (VD: nộp lại Hợp đồng lao động mới). | Chuyển `STALE`, ghi rõ nhóm chứng từ bị ảnh hưởng (`affectedDocumentTypes`), chạy lại OCR/DMN & mở lại tác vụ rà soát trên Camunda 8.5. |
+| 2 | `MANIFEST_CHANGED` | Danh mục tệp hồ sơ (Manifest) thay đổi | Tập tệp thuộc phiên bản hồ sơ (`manifestHash`) bị thay đổi (thêm/xóa/thay đổi cấu trúc tệp so với bản chụp đã thẩm định). | Chuyển `STALE`, khóa bàn giao cũ, yêu cầu đối chiếu lại toàn bộ danh mục tệp của phiên bản mới nhất. |
+| 3 | `CONTEXT_CHANGED` | Ngữ cảnh / dữ liệu đầu vào hồ sơ thay đổi | Dữ liệu đầu vào trọng yếu của hồ sơ (`contextVersion`: gói vay `productType`, thông tin khách hàng, hạn mức, kỳ hạn...) thay đổi sau khi đã chốt sẵn sàng. | Chuyển `STALE`, khóa bàn giao cũ, yêu cầu cán bộ đối chiếu lại thông tin hồ sơ với chứng từ gốc. |
+| 4 | `POLICY_VERSION_CHANGED` | Phiên bản quy định / bảng luật DMN thay đổi | Phiên bản chính sách tín dụng, danh mục chứng từ bắt buộc hoặc bảng luật `retail_loan_completeness.dmn` vừa được nâng cấp. | Chuyển `STALE`, yêu cầu đánh giá lại hồ sơ theo phiên bản quy định mới nhất trước khi bàn giao. |
+| 5 | `EVIDENCE_OR_EXCEPTION_EXPIRED` | Chứng từ hoặc phê duyệt ngoại lệ hết hạn | Bằng chứng/chứng từ trong hồ sơ quá hạn hiệu lực (`evidenceValidUntil`, VD: HĐLĐ/CCCD hết hạn, sao kê quá 03 tháng) hoặc ngoại lệ được phê duyệt đã hết hạn (`ExceptionState.EXPIRED`). | Chuyển `STALE`, hiển thị rõ chứng từ/ngoại lệ hết hạn, yêu cầu cập nhật hoặc phê duyệt lại trước khi chốt. |
+
+> **Lưu ý tích hợp Camunda 8.5 (BPMN v4 & DMN `workflow/retail_loan_completeness.dmn`):**  
+> - Output chuẩn của bảng quyết định DMN là **`completenessDecision`** (tương thích với `resultVariable` trên BPMN v4).  
+> - Quy tắc `DecisionRule_Stale` nằm ở **vị trí đầu tiên** trong bảng quyết định có `hitPolicy="FIRST"`.  
+> - Khi `staleReasonCode` thuộc 1 trong 5 mã trên, DMN luôn trả `completenessDecision = "STALE"`.  
+> - Sự kiện mở lại rà soát từ trạng thái `STALE` phát message Camunda 8.5 tên **`MSG_DOSSIER_STALE_REOPEN`** với **`correlationKey = applicationId`** để kích hoạt lại tác vụ `Staff Review`.  
+> - Các biến rẽ nhánh & ngoại lệ chuẩn trên BPMN v4: `decision` / `reviewAction` (nhánh rà soát cán bộ), `exceptionDecision` / `exceptionAction` (nhánh phê duyệt/từ chối ngoại lệ).  
+> - Khi không có sự kiện STALE (`staleReasonCode` là `null`, `""`, hoặc `"NONE"`), DMN bỏ qua `DecisionRule_Stale` và đánh giá tiếp các luật kiểm tra 4 nhóm giấy tờ như cũ (tương thích ngược hoàn toàn).
+
+---
+
+## 5. Quy tắc vận hành STALE, Lịch sử bất biến & Mở lại rà soát
+
+### 5.1 Quy tắc bất biến lịch sử quyết định (Immutable Read-Only History), `lenderId` & 6 mã `decisionType`
+- Mọi quyết định lưu trong bảng `DecisionHistory` và `AuditLogs` ở chế độ **chỉ đọc (append-only)**: **cấm `UPDATE` và cấm `DELETE`** trên các bản ghi lịch sử quyết định đã ký.
+- Mỗi bản ghi `DecisionHistory` gắn cột **`lenderId`** (phục vụ phân quyền đa tổ chức / multi-tenant) và 1 trong **6 mã `decisionType` chuẩn hóa**:
+
+| Mã `decisionType` | Ý nghĩa nghiệp vụ |
+| :--- | :--- |
+| `SNAPSHOT_VERIFIED` | Xác nhận bản chụp hồ sơ đạt chuẩn (`READY_FOR_CREDIT_REVIEW`). |
+| `EXCEPTION_REQUESTED` | Gửi yêu cầu phê duyệt ngoại lệ cho chứng từ/quy tắc. |
+| `EXCEPTION_APPROVED` | Phê duyệt ngoại lệ (`exceptionDecision` / `exceptionAction`). |
+| `EXCEPTION_REJECTED` | Từ chối ngoại lệ (`exceptionDecision` / `exceptionAction`). |
+| `MARKED_STALE` | Vô hiệu hóa trạng thái sẵn sàng sang `STALE` kèm 1 trong 5 `staleReasonCode`. |
+| `REOPENED` | Cán bộ xác nhận phần bị ảnh hưởng và mở lại lượt rà soát (`STALE` -> `REVIEW_NEEDED`). |
+
+- Khi xảy ra sự kiện STALE, hệ thống **chèn thêm** một bản ghi mới (`decisionType = "MARKED_STALE"`, `decisionStatus = "STALE"`, kèm `lenderId`, `previousDecisionId`, `staleReasonCode`, `affectedDocumentTypes`, `decidedAt`) và giữ nguyên tuyệt đối bản ghi `SNAPSHOT_VERIFIED` trước đó.
+- Luồng upload/thay thế chứng từ gọi hàm trigger tách biệt **`DossierStaleService.triggerFileAddedOrReplaced(...)`** để tự động kích hoạt `FILE_ADDED_OR_REPLACED` và phát message `MSG_DOSSIER_STALE_REOPEN`.
+
+### 5.2 Kịch bản chuẩn minh họa (`APP-2026-007`)
+1. **09:00 sáng:** Cán bộ chốt hồ sơ `APP-2026-007` (v1) đạt chuẩn -> `completenessStatus = READY_FOR_CREDIT_REVIEW`, tạo bản ghi lịch sử quyết định bất biến #1 (`READY_FOR_CREDIT_REVIEW`, 09:00).
+2. **10:30 sáng:** Khách hàng nộp thay thế bản **Hợp đồng lao động** mới (v2) hoặc hệ thống phát sự kiện `POST /api/v1/dossiers/APP-2026-007/invalidate` với `staleReasonCode = "FILE_ADDED_OR_REPLACED"`, `affectedDocumentTypes = ["LABOR_CONTRACT"]`.
+3. **Phản ứng tức thời của hệ thống:**
+   - Giữ nguyên bản ghi duyệt lúc 09:00 trong `DecisionHistory` và `AuditLogs` (chỉ đọc).
+   - Ghi nhận bản ghi `STALE` mới lúc 10:30 kèm nguyên nhân `FILE_ADDED_OR_REPLACED`.
+   - Chuyển `Applications.completeness_status` sang `STALE`, bật cờ `reopenRequiredConfirmation = true`.
+   - **Khóa nút xác nhận/xuất bàn giao cũ** (cả trên UI và chặn tại API `POST /confirm` với mã lỗi `409 DOSSIER_STALE_RECONFIRM_REQUIRED`).
+   - Mở lại lượt rà soát mới gắn phiên bản hồ sơ mới nhất và tạo lại tác vụ thẩm định trên Camunda 8.5.
+4. **Mở lại rà soát & Chốt lại:** Cán bộ kiểm tra rõ nguyên nhân & thời điểm gây STALE, xác nhận đã rà soát phần bị ảnh hưởng (`LABOR_CONTRACT`) qua `POST /api/v1/dossiers/APP-2026-007/reopen-review` -> trạng thái chuyển sang `REVIEW_NEEDED` -> sau khi đủ 4/4 chứng từ `VALID`, cán bộ bấm xác nhận chốt lại `READY_FOR_CREDIT_REVIEW` cho phiên bản mới nhất.
+
+### 5.3 Các API liên quan đến STALE & Lịch sử quyết định
+- `POST /api/v1/dossiers/{applicationId}/invalidate` — Vô hiệu hóa trạng thái `READY_FOR_CREDIT_REVIEW` sang `STALE` theo 1 trong 5 `staleReasonCode` (hỗ trợ tùy chọn `lenderId`).
+- `POST /api/v1/dossiers/{applicationId}/reopen-review` — Cán bộ xác nhận đã kiểm tra phần bị ảnh hưởng và mở lại lượt rà soát (`STALE` -> `REVIEW_NEEDED`).
+- `GET /api/v1/dossiers/{applicationId}/decision-history?lenderId=...` — Lấy danh sách lịch sử quyết định bất biến (chế độ chỉ đọc, hỗ trợ lọc theo `lenderId`).
+
+---
+
+## 6. Ví dụ JSON chuẩn hóa trao đổi giữa các Service
+
+### 6.1 JSON Hồ sơ ở trạng thái `STALE` (Backend -> Frontend)
 ```json
 {
-  "dossierId": "DOS-20261115-001",
-  "versionId": "VER-01",
-  "completenessStatus": "REVIEW_NEEDED",
+  "applicationId": "APP-2026-007",
+  "productType": "UNSECURED_SALARIED_LOAN",
+  "applicantName": "Nguyễn Văn A",
+  "submissionDate": "2026-12-15",
+  "version": 2,
+  "versionCreatedAt": "2026-12-15T03:30:00Z",
+  "completenessStatus": "STALE",
+  "staleReasonCode": "FILE_ADDED_OR_REPLACED",
+  "staleReasonDetail": "Khách hàng nộp thay thế bản Hợp đồng lao động mới lúc 10:30.",
+  "staleAt": "2026-12-15T03:30:00Z",
+  "affectedDocumentTypes": ["LABOR_CONTRACT"],
+  "reopenRequiredConfirmation": true,
   "documents": [
     {
-      "documentClass": "NATIONAL_ID",
-      "fileStatus": "VALID",
+      "fileId": "FILE-007-V2-LC",
+      "docType": "LABOR_CONTRACT",
+      "fileName": "2_HopDongLaoDong_Moi_NguyenVanA.pdf",
+      "status": "PENDING",
       "missingPeriod": null,
       "pageAnchor": 1,
-      "reason": "Đã kiểm tra đủ hai mặt."
+      "reason": "Chứng từ mới thay thế — cần rà soát lại."
+    }
+  ],
+  "decisionHistory": [
+    {
+      "decisionId": "dec-1030-stale",
+      "applicationId": "APP-2026-007",
+      "lenderId": "DEFAULT_LENDER",
+      "dossierVersion": 2,
+      "decisionType": "MARKED_STALE",
+      "decisionStatus": "STALE",
+      "decidedBy": "system",
+      "reviewerName": "Hệ thống kiểm soát thay đổi",
+      "staleReasonCode": "FILE_ADDED_OR_REPLACED",
+      "affectedDocumentTypes": ["LABOR_CONTRACT"],
+      "note": "Khách hàng nộp thay thế bản Hợp đồng lao động mới lúc 10:30.",
+      "previousDecisionId": "dec-0900-ready",
+      "decidedAt": "2026-12-15T03:30:00Z",
+      "readOnly": true
     },
     {
-      "documentClass": "BANK_STATEMENT",
-      "fileStatus": "PERIOD_GAP",
-      "missingPeriod": "08/2026",
-      "pageAnchor": 2,
-      "reason": "Sao kê lương bị thiếu kỳ 08/2026."
-    },
-    {
-      "documentClass": "LABOR_CONTRACT",
-      "fileStatus": "MISSING_SIGNATURE",
-      "missingPeriod": null,
-      "pageAnchor": 4,
-      "reason": "Không tìm thấy chữ ký hoặc dấu mộc bắt buộc."
-    },
-    {
-      "documentClass": "LOAN_APPLICATION",
-      "fileStatus": "VALID",
-      "missingPeriod": null,
-      "pageAnchor": 5,
-      "reason": "Tài liệu đạt các kiểm tra hiện có."
+      "decisionId": "dec-0900-ready",
+      "applicationId": "APP-2026-007",
+      "lenderId": "DEFAULT_LENDER",
+      "dossierVersion": 1,
+      "decisionType": "SNAPSHOT_VERIFIED",
+      "decisionStatus": "READY_FOR_CREDIT_REVIEW",
+      "decidedBy": "officer",
+      "reviewerName": "Đặng Khánh Hợp",
+      "staleReasonCode": null,
+      "affectedDocumentTypes": [],
+      "note": "Chốt hồ sơ APP-2026-007 đạt chuẩn lúc 09:00.",
+      "previousDecisionId": null,
+      "decidedAt": "2026-12-15T02:00:00Z",
+      "readOnly": true
     }
   ]
 }
 ```
 
-### 4.1 JSON response của FastAPI OCR
-
+### 6.2 JSON response của FastAPI OCR
 `POST /api/ai/analyze` và `POST /api/ai/analyze-upload` trả cùng cấu trúc. `fileStatus`
-chỉ nhận các mã trong bảng trên; `documentClass` chỉ nhận bốn loại giấy tờ hoặc
+chỉ nhận các mã trong Mục 2; `documentClass` chỉ nhận bốn loại giấy tờ hoặc
 `UNKNOWN`. `pageAnchor` là số trang bắt đầu từ 1; các trường không áp dụng như
 `missingPeriod` có giá trị `null`.
 
@@ -117,3 +201,4 @@ chỉ nhận các mã trong bảng trên; `documentClass` chỉ nhận bốn lo�
     }
   ]
 }
+```

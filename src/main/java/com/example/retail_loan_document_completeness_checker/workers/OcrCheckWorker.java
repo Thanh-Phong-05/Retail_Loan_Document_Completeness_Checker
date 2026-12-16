@@ -3,6 +3,8 @@ package com.example.retail_loan_document_completeness_checker.workers;
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRequest;
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeResponse;
 import com.example.retail_loan_document_completeness_checker.dto.OcrFileRequest;
+import com.example.retail_loan_document_completeness_checker.models.Application;
+import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
@@ -189,7 +191,7 @@ public class OcrCheckWorker {
                 response.results().size()
         );
 
-        Map<String, Object> dmnVariables = buildDmnVariables(response);
+        Map<String, Object> dmnVariables = buildDmnVariables(response, version.getApplication());
 
         log.info("Prepared DMN variables: {}", dmnVariables);
 
@@ -225,7 +227,8 @@ public class OcrCheckWorker {
     }
 
     private Map<String, Object> buildDmnVariables(
-            OcrAnalyzeResponse response
+            OcrAnalyzeResponse response,
+            Application application
     ) {
         Map<String, String> documentStatuses = new HashMap<>();
 
@@ -278,6 +281,14 @@ public class OcrCheckWorker {
                 "loanApplicationStatus",
                 documentStatuses.getOrDefault("LOAN_APPLICATION", "MISSING")
         );
+
+        String staleReasonCode = "NONE";
+        if (application != null
+                && application.getCompletenessStatus() == CompletenessStatus.STALE
+                && application.getStaleReasonCode() != null) {
+            staleReasonCode = application.getStaleReasonCode().name();
+        }
+        dmnVariables.put("staleReasonCode", staleReasonCode);
 
         return dmnVariables;
     }

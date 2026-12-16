@@ -67,7 +67,10 @@ function getAnalysisReason(analysis, status) {
   }
 }
 
-function computeSummaryNote(docs = [], completenessStatus) {
+function computeSummaryNote(docs = [], completenessStatus, staleReasonCode) {
+  if (completenessStatus === "STALE") {
+    return `Hồ sơ mất hiệu lực (${staleReasonCode || "STALE"}) — Cần mở lại rà soát`;
+  }
   const issueDoc = docs.find(
     (doc) => doc.status && doc.status !== "VALID" && doc.status !== "PENDING"
   );
@@ -104,9 +107,18 @@ function normalizeBackendDossier(d) {
     branch: d.branch || "TP. Hồ Chí Minh",
     evaluatedAt: d.evaluatedAt || d.versionCreatedAt,
     summaryNote:
-      d.summaryNote || computeSummaryNote(docs, d.completenessStatus),
+      d.summaryNote ||
+      computeSummaryNote(docs, d.completenessStatus, d.staleReasonCode),
     documents: docs,
     auditLogs: d.auditLogs || [],
+    staleReasonCode: d.staleReasonCode || null,
+    staleReasonDetail: d.staleReasonDetail || null,
+    staleAt: d.staleAt || null,
+    affectedDocumentTypes: Array.isArray(d.affectedDocumentTypes)
+      ? d.affectedDocumentTypes
+      : [],
+    reopenRequiredConfirmation: Boolean(d.reopenRequiredConfirmation),
+    decisionHistory: Array.isArray(d.decisionHistory) ? d.decisionHistory : [],
   };
 }
 
@@ -203,9 +215,10 @@ export function DossierProvider({ children }) {
       return getDossier(applicationId);
     }
 
-    const [raw, supplementHistory] = await Promise.all([
+    const [raw, supplementHistory, decisionHistory] = await Promise.all([
       dossierApi.getDossierById(applicationId),
       dossierApi.getSupplementRequests(applicationId).catch(() => []),
+      dossierApi.getDecisionHistory(applicationId).catch(() => []),
     ]);
 
     const mappedAuditLogs =
@@ -222,9 +235,17 @@ export function DossierProvider({ children }) {
           }))
         : [];
 
+    const resolvedDecisionHistory =
+      Array.isArray(raw?.decisionHistory) && raw.decisionHistory.length > 0
+        ? raw.decisionHistory
+        : Array.isArray(decisionHistory)
+        ? decisionHistory
+        : [];
+
     const normalized = normalizeBackendDossier({
       ...raw,
       auditLogs: mappedAuditLogs,
+      decisionHistory: resolvedDecisionHistory,
     });
 
     setDossiers((prev) => {
@@ -487,10 +508,17 @@ export function DossierProvider({ children }) {
         }
       );
 
-      // Backend returns operation status, not dossier data
-      if (result.state === "COMPLETED") {
+      // Backend returns ConfirmOperationStatus (state=COMPLETED) when Camunda is enabled,
+      // or ConfirmDossierResponse (completenessStatus=READY_FOR_CREDIT_REVIEW) in local mode.
+      if (
+        result.state === "COMPLETED" ||
+        result.completenessStatus === "READY_FOR_CREDIT_REVIEW"
+      ) {
         await fetchDossierDetail(applicationId);
-        return result;
+        return {
+          ...result,
+          state: result.state || "COMPLETED",
+        };
       }
 
       // 202 Accepted: poll operation status until COMPLETED or timeout
@@ -624,6 +652,154 @@ export function DossierProvider({ children }) {
     return result;
   };
 
+  const invalidateDossier = async (
+    applicationId,
+    { staleReasonCode, reasonDetail, affectedDocumentTypes, triggeredBy }
+  ) => {
+    if (!useMockApi) {
+      const resp = await dossierApi.invalidateDossier(applicationId, {
+        staleReasonCode,
+        reasonDetail,
+        affectedDocumentTypes,
+        triggeredBy,
+      });
+      await fetchDossierDetail(applicationId).catch(() => {});
+      return resp;
+    }
+
+    const nowIso = new Date().toISOString();
+    let updated = null;
+    setDossiers((prev) =>
+      prev.map((d) => {
+        if (d.applicationId !== applicationId) return d;
+        const prevHistory = Array.isArray(d.decisionHistory)
+          ? d.decisionHistory
+          : [];
+        const hasReadyRecord = prevHistory.some(
+          (item) => item.decisionStatus === "READY_FOR_CREDIT_REVIEW"
+        );
+        const preservedHistory = hasReadyRecord
+          ? prevHistory
+          : [
+              {
+                decisionId: `dec-ready-${Date.now() - 1000}`,
+                applicationId,
+                dossierVersion: d.version,
+                decisionStatus: "READY_FOR_CREDIT_REVIEW",
+                decidedBy: "officer",
+                reviewerName: "Cán bộ tín dụng (bản ghi trước STALE)",
+                staleReasonCode: null,
+                affectedDocumentTypes: [],
+                note: "Quyết định chốt sẵn sàng trước thời điểm STALE.",
+                previousDecisionId: null,
+                decidedAt: d.evaluatedAt || d.versionCreatedAt || nowIso,
+                readOnly: true,
+              },
+              ...prevHistory,
+            ];
+        const staleRecord = {
+          decisionId: `dec-stale-${Date.now()}`,
+          applicationId,
+          dossierVersion: d.version,
+          decisionStatus: "STALE",
+          decidedBy: triggeredBy || "system",
+          reviewerName: triggeredBy || "Hệ thống kiểm soát thay đổi",
+          staleReasonCode,
+          affectedDocumentTypes: affectedDocumentTypes || [],
+          note: reasonDetail || staleReasonCode,
+          previousDecisionId: preservedHistory[0]?.decisionId || null,
+          decidedAt: nowIso,
+          readOnly: true,
+        };
+        updated = {
+          ...d,
+          completenessStatus: "STALE",
+          staleReasonCode,
+          staleReasonDetail: reasonDetail || staleReasonCode,
+          staleAt: nowIso,
+          affectedDocumentTypes: affectedDocumentTypes || [],
+          reopenRequiredConfirmation: true,
+          summaryNote: `Mất hiệu lực (${staleReasonCode}) — Cần mở lại rà soát`,
+          decisionHistory: [staleRecord, ...preservedHistory],
+          auditLogs: [
+            ...(d.auditLogs || []),
+            {
+              auditLogId: `log-stale-${Date.now()}`,
+              action: "DOSSIER_MARKED_STALE",
+              actor: triggeredBy || "system",
+              details: `[${staleReasonCode}] ${reasonDetail || ""}`.trim(),
+              createdAt: nowIso,
+            },
+          ],
+        };
+        return updated;
+      })
+    );
+    return updated;
+  };
+
+  const reopenReview = async (
+    applicationId,
+    { affectedSectionConfirmed, reviewerName, note, verifiedDocumentTypes }
+  ) => {
+    if (!useMockApi) {
+      const resp = await dossierApi.reopenDossierReview(applicationId, {
+        affectedSectionConfirmed,
+        reviewerName,
+        note,
+        verifiedDocumentTypes,
+      });
+      await fetchDossierDetail(applicationId).catch(() => {});
+      return resp;
+    }
+
+    const nowIso = new Date().toISOString();
+    let updated = null;
+    setDossiers((prev) =>
+      prev.map((d) => {
+        if (d.applicationId !== applicationId) return d;
+        const reopenRecord = {
+          decisionId: `dec-reopen-${Date.now()}`,
+          applicationId,
+          dossierVersion: d.version,
+          decisionStatus: "REVIEW_NEEDED",
+          decidedBy: reviewerName || "officer",
+          reviewerName: reviewerName || "Loan Officer",
+          staleReasonCode: d.staleReasonCode,
+          affectedDocumentTypes:
+            verifiedDocumentTypes || d.affectedDocumentTypes || [],
+          note:
+            note ||
+            "Đã xác nhận kiểm tra lại phần bị ảnh hưởng và mở lại lượt rà soát.",
+          previousDecisionId: d.decisionHistory?.[0]?.decisionId || null,
+          decidedAt: nowIso,
+          readOnly: true,
+        };
+        updated = {
+          ...d,
+          completenessStatus: "REVIEW_NEEDED",
+          reopenRequiredConfirmation: false,
+          summaryNote: "Đã mở lại rà soát sau STALE",
+          decisionHistory: [reopenRecord, ...(d.decisionHistory || [])],
+          auditLogs: [
+            ...(d.auditLogs || []),
+            {
+              auditLogId: `log-reopen-${Date.now()}`,
+              action: "REVIEW_REOPENED",
+              actor: reviewerName || "Loan Officer",
+              details:
+                note ||
+                "Cán bộ xác nhận đã kiểm tra phần bị ảnh hưởng và mở lại rà soát.",
+              createdAt: nowIso,
+            },
+          ],
+        };
+        return updated;
+      })
+    );
+    return updated;
+  };
+
   const resetDemoData = () => {
     setDossiers(INITIAL_MOCK_DOSSIERS);
     setDraftLoan(DEFAULT_DRAFT_LOAN);
@@ -653,6 +829,8 @@ export function DossierProvider({ children }) {
         submitUpload,
         confirmHandoff,
         requestSupplement,
+        invalidateDossier,
+        reopenReview,
         resetDemoData,
       }}
     >
