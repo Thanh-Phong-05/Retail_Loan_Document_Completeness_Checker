@@ -33,7 +33,12 @@ import unicodedata
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 
 import cv2
 import numpy as np
@@ -64,9 +69,11 @@ except ImportError:  # pragma: no cover
 try:
     from vietocr.tool.config import Cfg as VietOCRCfg  # type: ignore
     from vietocr.tool.predictor import Predictor as VietOCRPredictor  # type: ignore
-except ImportError:  # pragma: no cover
+    VIETOCR_IMPORT_ERROR: Optional[str] = None
+except ImportError as exc:  # pragma: no cover
     VietOCRCfg = None  # type: ignore
     VietOCRPredictor = None  # type: ignore
+    VIETOCR_IMPORT_ERROR = str(exc)
 
 
 # ==============================================================================
@@ -438,6 +445,39 @@ _NEXT_LABEL_BOUNDARY = (
 )
 
 
+_FIXED_FIELD_LABELS = {
+    "so",
+    "no",
+    "so no",
+    "so dinh danh",
+    "ho va ten",
+    "full name",
+    "ho va ten full name",
+    "ngay sinh",
+    "date of birth",
+    "ngay sinh date of birth",
+    "gioi tinh",
+    "sex",
+    "gioi tinh sex",
+    "que quan",
+    "place of origin",
+    "que quan place of origin",
+    "noi thuong tru",
+    "noi cu tru",
+    "place of residence",
+    "noi thuong tru place of residence",
+    "co gia tri den",
+    "date of expiry",
+    "co gia tri den date of expiry",
+    "dac diem nhan dang",
+    "personal identification",
+    "dac diem nhan dang personal identification",
+    "ngay thang nam",
+    "date month year",
+    "ngay thang nam date month year",
+}
+
+
 # Dedicated regex patterns separated by card type and field semantics
 OLD_CCCD_FRONT_PATTERNS: Dict[str, List[re.Pattern[str]]] = {
     "id_number": [
@@ -716,8 +756,43 @@ def _order_quad_points(pts: np.ndarray) -> np.ndarray:
     return rect
 
 
+_CARD_CROP_MARGIN_RATIO = 0.015
+
+
+def _strip_card_warp_margin(image: np.ndarray) -> np.ndarray:
+    height, width = image.shape[:2]
+    denominator = 1 + 2 * _CARD_CROP_MARGIN_RATIO
+    pad_x = max(1, int(round(width * _CARD_CROP_MARGIN_RATIO / denominator)))
+    pad_y = max(1, int(round(height * _CARD_CROP_MARGIN_RATIO / denominator)))
+    return image[pad_y : height - pad_y, pad_x : width - pad_x]
+
+
+def _expand_quad_at_largest_corner(
+    quad: np.ndarray, outer_quad: np.ndarray, min_area_growth: float = 0.04
+) -> np.ndarray:
+    original_area = abs(cv2.contourArea(quad))
+    if original_area <= 0:
+        return quad
+
+    best_quad = quad
+    best_growth = 0.0
+    for index in range(4):
+        candidate = quad.copy()
+        candidate[index] = outer_quad[index]
+        candidate_contour = candidate.reshape((-1, 1, 2))
+        if not cv2.isContourConvex(candidate_contour):
+            continue
+
+        growth = (abs(cv2.contourArea(candidate_contour)) - original_area) / original_area
+        if growth > best_growth:
+            best_quad = candidate
+            best_growth = growth
+
+    return best_quad if best_growth >= min_area_growth else quad
+
+
 def detect_and_warp_card(image: np.ndarray) -> Tuple[np.ndarray, bool, Optional[List[List[int]]]]:
-    """Detect ID card quadrilateral contour (rounded corners, low-contrast edges) and rectify perspective."""
+    """Detect and rectify the card while retaining a small margin around its borders."""
     h, w = image.shape[:2]
     scale = 900.0 / max(h, w) if max(h, w) > 900 else 1.0
     small = (
@@ -761,14 +836,20 @@ def detect_and_warp_card(image: np.ndarray) -> Tuple[np.ndarray, bool, Optional[
 
             peri = cv2.arcLength(cnt, True)
             approx = cv2.approxPolyDP(cnt, 0.025 * peri, True)
-            if len(approx) == 4 and cv2.isContourConvex(approx):
-                pts = (approx.reshape(4, 2) / scale).astype("float32")
-            elif 4 <= len(approx) <= 10:
-                box = cv2.boxPoints(rect)
-                pts = (box / scale).astype("float32")
-            else:
+            if not 4 <= len(approx) <= 10:
                 continue
 
+            outer_quad = _order_quad_points(
+                (cv2.boxPoints(rect) / scale).astype("float32")
+            )
+            if len(approx) == 4 and cv2.isContourConvex(approx):
+                pts = _order_quad_points(
+                    (approx.reshape(4, 2) / scale).astype("float32")
+                )
+                # Rounded corners can make one approximated vertex cut into the card.
+                pts = _expand_quad_at_largest_corner(pts, outer_quad)
+            else:
+                pts = outer_quad
             ordered = _order_quad_points(pts)
             area_ratio = area / small_area
             # Slight center bias to avoid partial background shapes touching image borders
@@ -791,16 +872,34 @@ def detect_and_warp_card(image: np.ndarray) -> Tuple[np.ndarray, bool, Optional[
     w_bot = np.linalg.norm(best_quad[2] - best_quad[3])
     h_left = np.linalg.norm(best_quad[3] - best_quad[0])
     h_right = np.linalg.norm(best_quad[2] - best_quad[1])
-    dst_w = max(int(round(max(w_top, w_bot))), 1)
-    dst_h = max(int(round(max(h_left, h_right))), 1)
+    edge_width = max(w_top, w_bot)
+    edge_height = max(h_left, h_right)
+    card_aspect_ratio = 85.6 / 54.0
+    if edge_width >= edge_height:
+        dst_w = max(int(round(max(edge_width, edge_height * card_aspect_ratio))), 1)
+        dst_h = max(int(round(dst_w / card_aspect_ratio)), 1)
+    else:
+        dst_h = max(int(round(max(edge_height, edge_width * card_aspect_ratio))), 1)
+        dst_w = max(int(round(dst_h / card_aspect_ratio)), 1)
 
+    margin_x = max(1, int(round(dst_w * _CARD_CROP_MARGIN_RATIO)))
+    margin_y = max(1, int(round(dst_h * _CARD_CROP_MARGIN_RATIO)))
     dst_pts = np.array(
-        [[0, 0], [dst_w - 1, 0], [dst_w - 1, dst_h - 1], [0, dst_h - 1]],
+        [
+            [margin_x, margin_y],
+            [margin_x + dst_w - 1, margin_y],
+            [margin_x + dst_w - 1, margin_y + dst_h - 1],
+            [margin_x, margin_y + dst_h - 1],
+        ],
         dtype="float32",
     )
     M = cv2.getPerspectiveTransform(best_quad, dst_pts)
     warped = cv2.warpPerspective(
-        image, M, (dst_w, dst_h), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REPLICATE
+        image,
+        M,
+        (dst_w + 2 * margin_x, dst_h + 2 * margin_y),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
     )
     quad_int = [[int(round(x)), int(round(y))] for x, y in best_quad]
     return warped, True, quad_int
@@ -976,33 +1075,19 @@ class TesseractEngine:
             self.init_error = f"Tesseract unavailable: {exc}"
             logger.warning(self.init_error)
 
-    def recognize(
-        self, variants: Dict[str, np.ndarray]
-    ) -> Dict[str, Any]:
-        """Run Tesseract OCR to extract structured line boxes, full text, and MRZ candidate crop."""
-        if not self.available:
-            return {
-                "available": False,
-                "error": self.init_error,
-                "raw_text": "",
-                "lines": [],
-                "mrz_raw_text": "",
-                "mean_confidence": 0.0,
-            }
-
-        img_for_ocr = variants["color_sharp"]
+    def _recognize_lines(self, image: np.ndarray, psm: int) -> List[OCRLineItem]:
         try:
             data = pytesseract.image_to_data(
-                img_for_ocr,
+                image,
                 lang=self.config.tesseract_lang,
-                config="--oem 3 --psm 6",
+                config=f"--oem 3 --psm {psm}",
                 output_type=Output.DICT,
             )
         except pytesseract.TesseractError:
             data = pytesseract.image_to_data(
-                img_for_ocr,
+                image,
                 lang="eng",
-                config="--oem 3 --psm 6",
+                config=f"--oem 3 --psm {psm}",
                 output_type=Output.DICT,
             )
 
@@ -1059,23 +1144,99 @@ class TesseractEngine:
                     confidence_method="tesseract_word_mean_prob",
                 )
             )
+        return line_items
 
-        # Dedicated high-contrast MRZ zone OCR on bottom 34% of card
-        gray_otsu = variants["otsu_bin"]
-        gh, gw = gray_otsu.shape[:2]
-        mrz_roi = gray_otsu[int(gh * 0.64) : gh, 0:gw]
-        mrz_raw = ""
-        try:
-            mrz_raw = pytesseract.image_to_string(
-                mrz_roi,
-                lang="eng",
-                config=(
-                    "--oem 3 --psm 6 "
-                    "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<"
-                ),
+    def recognize_gender_fallback(self, image: np.ndarray) -> List[OCRLineItem]:
+        """Recover a missed gender field label using sparse-layout OCR."""
+        if not self.available:
+            return []
+
+        line_items = self._recognize_lines(image, psm=11)
+        selected: List[OCRLineItem] = []
+        for index, item in enumerate(line_items):
+            normalized = normalize_vietnamese(item.text)
+            if "gioi tinh" not in normalized and not re.search(
+                r"\bsex\b", normalized
+            ):
+                continue
+            selected.append(item)
+            if _validate_gender(item.text) is not None:
+                continue
+
+            if index + 1 < len(line_items):
+                next_item = line_items[index + 1]
+                gap = next_item.bbox[1] - item.bbox[3]
+                if (
+                    0 <= gap <= max(20, item.bbox[3] - item.bbox[1])
+                    and _validate_gender(next_item.text) is not None
+                ):
+                    selected.append(next_item)
+        return selected
+
+    def recognize_sparse_layout(self, image: np.ndarray) -> List[OCRLineItem]:
+        """Recognize isolated text rows when the default layout merges adjacent fields."""
+        if not self.available:
+            return []
+        return self._recognize_lines(image, psm=11)
+
+    def recognize(
+        self, variants: Dict[str, np.ndarray]
+    ) -> Dict[str, Any]:
+        """Run Tesseract OCR to extract structured line boxes, full text, and MRZ candidate crop."""
+        if not self.available:
+            return {
+                "available": False,
+                "error": self.init_error,
+                "raw_text": "",
+                "lines": [],
+                "mrz_raw_text": "",
+                "mean_confidence": 0.0,
+            }
+
+        img_for_ocr = variants["color_sharp"]
+        line_items = self._recognize_lines(img_for_ocr, psm=6)
+
+        # Dedicated MRZ OCR: multiple preprocess modes and layout modes.
+        clahe_gray = variants["clahe_gray"]
+        gh, gw = clahe_gray.shape[:2]
+        mrz_region = clahe_gray[int(gh * 0.64):gh, 0:gw]
+        mrz_candidates: List[str] = []
+        if mrz_region.size:
+            kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], dtype=np.float32)
+            sharpened = cv2.filter2D(mrz_region, -1, kernel)
+            _, otsu_region = cv2.threshold(
+                mrz_region, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
             )
-        except Exception:
-            mrz_raw = ""
+            adaptive_region = cv2.adaptiveThreshold(
+                mrz_region,
+                255,
+                cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                cv2.THRESH_BINARY,
+                31,
+                9,
+            )
+            for proc in (mrz_region, sharpened, otsu_region, adaptive_region):
+                if proc.shape[1] < 1000:
+                    proc = cv2.resize(proc, None, fx=2.0, fy=2.0, interpolation=cv2.INTER_CUBIC)
+                for psm in (6, 7, 11):
+                    try:
+                        candidate = pytesseract.image_to_string(
+                            proc,
+                            lang="eng",
+                            config=(
+                                f"--oem 3 --psm {psm} "
+                                "-c tessedit_char_whitelist=ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789<"
+                            ),
+                        )
+                        candidate = normalize_ocr_text(candidate)
+                        if candidate.strip():
+                            mrz_candidates.append(candidate)
+                    except Exception:
+                        continue
+
+        mrz_raw = ""
+        for candidate in mrz_candidates:
+            mrz_raw = _select_mrz_candidate(mrz_raw, candidate)
 
         raw_text = "\n".join(li.text for li in line_items)
         mean_conf = (
@@ -1109,9 +1270,8 @@ class VietOCREngine:
 
     def _initialize(self) -> None:
         if VietOCRCfg is None or VietOCRPredictor is None:
-            self.init_error = (
-                "vietocr package is not installed. Install with: pip install vietocr"
-            )
+            detail = VIETOCR_IMPORT_ERROR or "VietOCR imports are unavailable"
+            self.init_error = f"VietOCR import failed: {detail}"
             logger.warning(self.init_error)
             return
 
@@ -1551,6 +1711,34 @@ def compute_mrz_check_digit(field_str: str) -> str:
     return str(total % 10)
 
 
+def _generate_mrz_evidence_candidates(line: str) -> List[str]:
+    """Create narrowly-scoped S/< candidates; never rewrite every S in the line."""
+    cleaned = re.sub(r"[^A-Z0-9<]", "", line.upper())
+    if len(cleaned) < 24:
+        return [cleaned]
+
+    # If the line already contains the structural << separator, preserve all S.
+    if "<<" in cleaned[:15]:
+        return [cleaned]
+
+    candidates = {cleaned}
+    positions = [i for i, ch in enumerate(cleaned) if ch == "S"]
+    for pos in positions:
+        candidate = cleaned[:pos] + "<" + cleaned[pos + 1 :]
+        if len(candidate) == 30:
+            candidates.add(candidate)
+
+    # Only evaluate pairs of S/< at likely filler/separator positions.
+    if len(positions) <= 4:
+        for i, pos1 in enumerate(positions):
+            for pos2 in positions[i + 1 :]:
+                candidate = list(cleaned)
+                candidate[pos1] = "<"
+                candidate[pos2] = "<"
+                candidates.add("".join(candidate))
+    return list(candidates)
+
+
 def _repair_mrz_line_context(line: str, line_idx: int) -> str:
     """Apply strict slot-aware character normalization on TD1 MRZ lines without inventing characters."""
     cleaned = re.sub(r"[^A-Z0-9<]", "", line.upper())
@@ -1577,15 +1765,8 @@ def _repair_mrz_line_context(line: str, line_idx: int) -> str:
                 chars[pos] = "O"
     elif line_idx == 2:
         # Line 3: Surname<<GivenNames<<< (letters and '<' only)
-        for pos in range(len(chars)):
-            if chars[pos] == "0":
-                chars[pos] = "O"
-            elif chars[pos] == "1":
-                chars[pos] = "I"
-            elif chars[pos] == "5":
-                chars[pos] = "S"
-            elif chars[pos] == "8":
-                chars[pos] = "B"
+        # Keep OCR glyphs intact; TD1 check digits do not validate this name line.
+        pass
     return "".join(chars)
 
 
@@ -1593,31 +1774,37 @@ def parse_and_validate_mrz(
     merged_text: str, dedicated_mrz_text: str = ""
 ) -> Dict[str, Any]:
     """Detect, normalize, validate structure & ICAO 9303 check digits for Vietnam TD1 3-line MRZ."""
-    # Prioritize clean merged_text lines first, then dedicated MRZ crop as fallback
-    combined_source = f"{merged_text}\n{dedicated_mrz_text}".strip()
+    # Prefer the dedicated MRZ crop; its OCR is isolated from other card text.
+    combined_source = f"{dedicated_mrz_text}\n{merged_text}".strip()
     candidate_lines: List[str] = []
     for raw_ln in combined_source.splitlines():
         compact = re.sub(r"\s+", "", raw_ln.upper())
-        # Strip stray 1-2 leading noise characters before known TD1 anchors
-        m_l1 = re.search(r"((?:IDVNM|I<VNM|1DVNM)[A-Z0-9<]{20,26})", compact)
-        if m_l1:
-            compact = m_l1.group(1)
-        else:
-            m_l2 = re.search(r"(\d{6}[0-9O][MF<]\d{6}[0-9O]VNM[A-Z0-9<]{8,13})", compact)
-            if m_l2:
-                compact = m_l2.group(1)
+        compact_variants = _generate_mrz_evidence_candidates(compact)
+        for variant in compact_variants:
+            compact_variant = variant
+            # Strip stray 1-2 leading noise characters before known TD1 anchors
+            m_l1 = re.search(
+                r"((?:IDVNM|I<VNM|1DVNM)[A-Z0-9<]{25})", compact_variant
+            )
+            if m_l1:
+                compact_variant = m_l1.group(1)
             else:
-                m_l3 = re.search(r"([A-Z]{2,}<<[A-Z0-9<]{10,26})", compact)
-                if m_l3:
-                    compact = m_l3.group(1)
+                m_l2 = re.search(
+                    r"(\d{6}[0-9O][MF<]\d{6}[0-9O]VNM[A-Z0-9<]{12})",
+                    compact_variant,
+                )
+                if m_l2:
+                    compact_variant = m_l2.group(1)
+                else:
+                    if len(compact_variant) != 30 or not re.fullmatch(
+                        r"[A-Z]{2,}<<[A-Z0-9<]{10,26}", compact_variant
+                    ):
+                        continue
 
-        if len(compact) >= 24 and (
-            "<<" in compact
-            or compact.startswith(("IDVNM", "I<VNM", "1DVNM"))
-            or re.match(r"^\d{6}[0-9O][MF<]\d{6}[0-9O]VNM", compact)
-        ):
-            candidate_lines.append(compact)
+            if len(compact_variant) == 30:
+                candidate_lines.append(compact_variant)
 
+    candidate_lines = list(dict.fromkeys(candidate_lines))
     if not candidate_lines:
         return {
             "mrz": {
@@ -1744,6 +1931,25 @@ def parse_and_validate_mrz(
         },
         "cross_check": cross_check,
     }
+
+
+def _mrz_candidate_rank(text: str) -> Tuple[int, int, int, float]:
+    mrz = parse_and_validate_mrz("", text)["mrz"]
+    valid_format = bool(mrz.get("valid_format"))
+    checksum_valid = bool(mrz.get("checksum_valid"))
+    return (
+        int(valid_format and checksum_valid),
+        int(valid_format),
+        int(checksum_valid),
+        float(mrz.get("confidence", 0.0)),
+    )
+
+
+def _select_mrz_candidate(primary: str, alternate: str) -> str:
+    """Prefer a dedicated MRZ OCR result only when its structure validates better."""
+    if _mrz_candidate_rank(alternate) > _mrz_candidate_rank(primary):
+        return alternate
+    return primary
 
 
 # ==============================================================================
@@ -1937,12 +2143,20 @@ def _validate_id_number(raw_id: Optional[str]) -> Optional[str]:
 def _validate_gender(raw_gender: Optional[str]) -> Optional[str]:
     if not raw_gender:
         return None
-    norm = normalize_vietnamese(raw_gender)
-    if re.search(r"\b(nam|male)\b", norm):
-        return "Nam"
-    if re.search(r"\b(nu|female)\b", norm):
-        return "Nữ"
-    return None
+    norm = normalize_vietnamese(raw_gender).casefold()
+    labeled_gender = re.search(
+        r"\b(?:gioi\s+tinh(?:\s*/\s*sex)?|sex)\b\s*[:.\-]?\s*"
+        r"(nu|nam|female|male)\b",
+        norm,
+    )
+    if labeled_gender:
+        token = labeled_gender.group(1)
+    else:
+        exact_gender = re.fullmatch(r"\s*(nu|nam|female|male)\s*", norm)
+        if not exact_gender:
+            return None
+        token = exact_gender.group(1)
+    return "Nữ" if token in {"nu", "female"} else "Nam"
 
 
 def _validate_nationality(raw_nat: Optional[str]) -> Optional[str]:
@@ -1966,7 +2180,65 @@ def _clean_text_value(val: Optional[str]) -> Optional[str]:
         approx_idx = max(1, int(round(len(val) * cut_ratio)))
         val = val[:approx_idx]
     cleaned = re.sub(r"\s+", " ", val).strip(" :.-,;|/")
-    return cleaned if len(cleaned) >= 2 else None
+    if len(cleaned) < 2:
+        return None
+    label_key = re.sub(r"[^a-z0-9]+", " ", normalize_vietnamese(cleaned)).strip()
+    return None if label_key in _FIXED_FIELD_LABELS else cleaned
+
+
+def _validate_free_text_value(
+    raw_text: Optional[str], max_length: int = 110
+) -> Optional[str]:
+    """Reject free-text OCR values dominated by noise or repeated field labels."""
+    cleaned = _clean_text_value(raw_text)
+    if not cleaned or len(cleaned) > max_length:
+        return None
+
+    normalized = normalize_vietnamese(cleaned)
+    if re.match(
+        r"^(?:place|residence|personal identification|date of|"
+        r"nationality|full name)\b",
+        normalized,
+    ):
+        return None
+    if re.search(
+        r"\b(?:so\s*/\s*no|so\s+dinh\s+danh|ho va ten|full name|"
+        r"ngay sinh|date of birth|gioi tinh|sex|quoc tich|nationality|"
+        r"que quan|place of origin|noi thuong tru|noi cu tru|"
+        r"place of residence|co gia tri den|date of expiry|"
+        r"dac diem nhan dang|personal identification|ngay thang nam|"
+        r"date month year|date of issue|idvnm)\b",
+        normalized,
+    ):
+        return None
+
+    char_count = max(1, len(cleaned))
+    letter_ratio = sum(char.isalpha() for char in cleaned) / char_count
+    punctuation_ratio = sum(
+        not char.isalnum() and not char.isspace() for char in cleaned
+    ) / char_count
+    if letter_ratio < 0.65 or punctuation_ratio > 0.12:
+        return None
+    if len(cleaned.split()) < 2:
+        return None
+    return cleaned
+
+
+def _bbox_touches_card_edge(
+    bbox: Optional[List[int]], card_shape: Tuple[int, int]
+) -> bool:
+    if bbox is None:
+        return True
+
+    card_h, card_w = card_shape[:2]
+    margin_x = max(2, int(card_w * 0.01))
+    margin_y = max(2, int(card_h * 0.01))
+    return (
+        bbox[0] <= margin_x
+        or bbox[1] <= margin_y
+        or bbox[2] >= card_w - margin_x
+        or bbox[3] >= card_h - margin_y
+    )
 
 
 def _validate_full_name(raw_name: Optional[str]) -> Optional[str]:
@@ -2022,13 +2294,97 @@ def _find_line_bbox_for_value(
 _LEADING_FIELD_LABELS_RE = re.compile(
     r"^(?:"
     r"qu[êe]\s+qu[áa]n\s*(?:/\s*place\s+of\s+origin)?|"
+    r"place\s+of\s+origin|"
     r"n[ơo]i\s+th[ườu][ờo]ng\s+tr[úu]\s*(?:/\s*place\s+of\s+residence)?|"
+    r"place\s+of\s+residence|"
     r"n[ơo]i\s+c[ưư]\s+tr[úu]\s*(?:/\s*place\s+of\s+residence)?|"
     r"n[ơo]i\s+đ[ăa]ng\s+k[ýy]\s+khai\s+sinh\s*(?:/\s*place\s+of\s+birth(?:\s+registration)?)?|"
+    r"place\s+of\s+birth(?:\s+registration)?|"
     r"đ[ặa]c\s+đi[ểe]m\s+nh[ậa]n\s+d[ạa]ng\s*(?:/\s*personal\s+identification)?"
+    r"|personal\s+identification"
     r")\s*[:.\-]?\s*",
     re.IGNORECASE,
 )
+
+_ALL_FIELD_LABELS = [
+    "so / no",
+    "so dinh danh ca nhan",
+    "ho va ten",
+    "full name",
+    "ho chu dem va ten khai sinh",
+    "ngay sinh",
+    "ngay thang nam sinh",
+    "date of birth",
+    "gioi tinh",
+    "sex",
+    "quoc tich",
+    "nationality",
+    "que quan",
+    "place of origin",
+    "noi thuong tru",
+    "place of residence",
+    "noi cu tru",
+    "noi dang ky khai sinh",
+    "place of birth",
+    "co gia tri den",
+    "date of expiry",
+    "dac diem nhan dang",
+    "personal identification",
+    "ngay thang nam",
+    "ngay thang nam cap",
+    "date of issue",
+    "ngay thang nam het han",
+]
+
+
+def _strip_label_phrases(text: str, label_keywords: List[str]) -> str:
+    normalized = normalize_vietnamese(text).casefold()
+    for keyword in sorted(label_keywords, key=len, reverse=True):
+        normalized_keyword = normalize_vietnamese(keyword).casefold()
+        if normalized_keyword:
+            normalized = re.sub(
+                rf"(?<![a-z0-9]){re.escape(normalized_keyword)}(?![a-z0-9])",
+                " ",
+                normalized,
+            )
+    return re.sub(r"[^a-z0-9]+", " ", normalized).strip()
+
+
+def _has_substantial_label_overlap(
+    bbox: List[int],
+    lines: List[Dict[str, Any]],
+    target_labels: List[str],
+    stop_labels: List[str],
+) -> bool:
+    candidate_height = max(1, bbox[3] - bbox[1])
+    candidate_width = max(1, bbox[2] - bbox[0])
+    for item in lines:
+        text = item["text"]
+        if match_keyword(text, target_labels) or fuzzy_match_keyword(
+            text, target_labels, 0.80
+        )["matched"]:
+            continue
+        if not (
+            match_keyword(text, stop_labels)
+            or fuzzy_match_keyword(text, stop_labels, 0.82)["matched"]
+        ):
+            continue
+
+        other_bbox = item["bbox"]
+        vertical_overlap = max(
+            0, min(bbox[3], other_bbox[3]) - max(bbox[1], other_bbox[1])
+        )
+        horizontal_overlap = max(
+            0, min(bbox[2], other_bbox[2]) - max(bbox[0], other_bbox[0])
+        )
+        other_width = max(1, other_bbox[2] - other_bbox[0])
+        if (
+            vertical_overlap / candidate_height >= 0.30
+            and horizontal_overlap / min(candidate_width, other_width) >= 0.30
+        ):
+            return True
+    return False
+
 
 def _spatial_extract_multilines(
     lines: List[Dict[str, Any]],
@@ -2106,9 +2462,98 @@ def _spatial_extract_multilines(
                     max(b[2] for b in boxes),
                     max(b[3] for b in boxes),
                 ]
+                if _has_substantial_label_overlap(
+                    merged_box, lines, label_keywords, stop_keywords
+                ):
+                    continue
                 avg_conf = sum(confs) / len(confs) if confs else item["confidence"]
                 return joined, merged_box, round(avg_conf, 4)
     return None
+
+
+def _extract_best_labeled_line_value(
+    lines: List[Dict[str, Any]],
+    label_keywords: List[str],
+    stop_keywords: List[str],
+    validator: Callable[[Optional[str]], Optional[str]],
+) -> Optional[Tuple[str, List[int], float]]:
+    candidates: List[Tuple[float, str, List[int], float]] = []
+    for label_line in lines:
+        if not (
+            match_keyword(label_line["text"], label_keywords)
+            or fuzzy_match_keyword(label_line["text"], label_keywords, 0.80)[
+                "matched"
+            ]
+        ):
+            continue
+
+        label_box = label_line["bbox"]
+        label_height = max(1, label_box[3] - label_box[1])
+        for value_line in lines:
+            value_box = value_line["bbox"]
+            target_label_match = match_keyword(
+                value_line["text"], label_keywords
+            ) or fuzzy_match_keyword(
+                value_line["text"], label_keywords, 0.80
+            )["matched"]
+            x_overlap = 0
+            min_width = 1
+            if value_line is not label_line:
+                if value_box[1] < label_box[1] - max(6, int(label_height * 0.25)):
+                    continue
+                if value_box[1] > label_box[3] + max(40, int(label_height * 1.5)):
+                    continue
+                if match_keyword(value_line["text"], stop_keywords) or fuzzy_match_keyword(
+                    value_line["text"], stop_keywords, 0.82
+                )["matched"]:
+                    continue
+
+                x_overlap = max(
+                    0, min(label_box[2], value_box[2]) - max(label_box[0], value_box[0])
+                )
+                min_width = max(
+                    1,
+                    min(label_box[2] - label_box[0], value_box[2] - value_box[0]),
+                )
+                if x_overlap / min_width < 0.1:
+                    continue
+
+            cleaned_text = _LEADING_FIELD_LABELS_RE.sub(
+                "", value_line["text"]
+            ).strip(" :.-")
+            candidate_text = value_line["text"]
+            if target_label_match:
+                candidate_text = _strip_label_phrases(
+                    candidate_text, label_keywords
+                )
+                if not candidate_text:
+                    continue
+                value = validator(candidate_text)
+            else:
+                value = validator(cleaned_text) or validator(value_line["text"])
+            if not value:
+                continue
+            if _has_substantial_label_overlap(
+                value_box, lines, label_keywords, stop_keywords
+            ):
+                continue
+
+            label_mid_y = (label_box[1] + label_box[3]) / 2.0
+            value_mid_y = (value_box[1] + value_box[3]) / 2.0
+            vertical_penalty = abs(value_mid_y - label_mid_y) / label_height
+            alignment = x_overlap / min_width if value_line is not label_line else 1.0
+            score = (
+                value_line["confidence"]
+                + 0.15 * alignment
+                - 0.05 * min(vertical_penalty, 2.0)
+            )
+            candidates.append((score, value, list(value_box), value_line["confidence"]))
+
+    if not candidates:
+        return None
+    _, value, bbox, confidence = max(candidates, key=lambda candidate: candidate[0])
+    return value, bbox, round(float(confidence), 4)
+
 
 def _extract_same_row_split_fields(
     lines: List[Dict[str, Any]], card_width: int
@@ -2177,25 +2622,7 @@ def extract_fields_for_side(
             },
         }
 
-    all_stop_labels = [
-        "so / no",
-        "so dinh danh ca nhan",
-        "ho va ten",
-        "ho chu dem va ten khai sinh",
-        "ngay sinh",
-        "ngay thang nam sinh",
-        "gioi tinh",
-        "quoc tich",
-        "que quan",
-        "noi thuong tru",
-        "noi cu tru",
-        "noi dang ky khai sinh",
-        "co gia tri den",
-        "dac diem nhan dang",
-        "ngay thang nam",
-        "ngay thang nam cap",
-        "ngay thang nam het han",
-    ]
+    all_stop_labels = _ALL_FIELD_LABELS
 
     split_hits = _extract_same_row_split_fields(lines, card_w)
 
@@ -2211,13 +2638,30 @@ def extract_fields_for_side(
             bbox = _find_line_bbox_for_value(lines, val_id, ["so / no", "so cccd"])
             _record("id_number", val_id, 0.96 if res_id["pattern_index"] == 0 else 0.88, "Số / No.", bbox)
 
-        res_name = extract_field_with_regex(
-            merged_text, OLD_CCCD_FRONT_PATTERNS["full_name"]
+        name_line = _extract_best_labeled_line_value(
+            lines,
+            ["ho va ten", "full name"],
+            all_stop_labels,
+            _validate_full_name,
         )
-        val_name = _validate_full_name(res_name["value"])
-        if val_name:
-            bbox = _find_line_bbox_for_value(lines, val_name, ["ho va ten", "full name"])
-            _record("full_name", val_name, 0.94, "Họ và tên / Full name", bbox)
+        if name_line:
+            _record(
+                "full_name",
+                name_line[0],
+                name_line[2],
+                "Họ và tên / Full name",
+                name_line[1],
+            )
+        else:
+            res_name = extract_field_with_regex(
+                merged_text, OLD_CCCD_FRONT_PATTERNS["full_name"]
+            )
+            val_name = _validate_full_name(res_name["value"])
+            if val_name:
+                bbox = _find_line_bbox_for_value(
+                    lines, val_name, ["ho va ten", "full name"]
+                )
+                _record("full_name", val_name, 0.94, "Họ và tên / Full name", bbox)
 
         if "date_of_birth" in split_hits:
             d_val, d_box, d_conf = split_hits["date_of_birth"]
@@ -2255,56 +2699,116 @@ def extract_fields_for_side(
                 bbox = _find_line_bbox_for_value(lines, val_n, ["quoc tich", "nationality"])
                 _record("nationality", val_n, 0.93, "Quốc tịch / Nationality", bbox)
 
-        sp_origin = _spatial_extract_multilines(
-            lines, ["que quan", "place of origin"], all_stop_labels, max_follow_lines=2
+        origin_line = _extract_best_labeled_line_value(
+            lines,
+            ["que quan", "place of origin"],
+            all_stop_labels,
+            _validate_free_text_value,
         )
-        if sp_origin:
+        if origin_line:
             _record(
                 "place_of_origin",
-                sp_origin[0],
-                sp_origin[2],
+                origin_line[0],
+                origin_line[2],
                 "Quê quán / Place of origin",
-                sp_origin[1],
+                origin_line[1],
             )
         else:
-            res_orig = extract_field_with_regex(
-                merged_text, OLD_CCCD_FRONT_PATTERNS["place_of_origin"]
+            sp_origin = _spatial_extract_multilines(
+                lines,
+                ["que quan", "place of origin"],
+                all_stop_labels,
+                max_follow_lines=2,
             )
-            val_orig = _clean_text_value(res_orig["value"])
-            if val_orig:
-                bbox = _find_line_bbox_for_value(lines, val_orig, ["que quan", "place of origin"])
-                _record("place_of_origin", val_orig, 0.86, "Quê quán / Place of origin", bbox)
+            origin_value = (
+                _validate_free_text_value(sp_origin[0]) if sp_origin else None
+            )
+            if origin_value and sp_origin:
+                _record(
+                    "place_of_origin",
+                    origin_value,
+                    sp_origin[2],
+                    "Quê quán / Place of origin",
+                    sp_origin[1],
+                )
+            else:
+                res_orig = extract_field_with_regex(
+                    merged_text, OLD_CCCD_FRONT_PATTERNS["place_of_origin"]
+                )
+                val_orig = _validate_free_text_value(res_orig["value"])
+                if val_orig:
+                    bbox = _find_line_bbox_for_value(
+                        lines, val_orig, ["que quan", "place of origin"]
+                    )
+                    if bbox is None or not _has_substantial_label_overlap(
+                        bbox,
+                        lines,
+                        ["que quan", "place of origin"],
+                        all_stop_labels,
+                    ):
+                        _record(
+                            "place_of_origin",
+                            val_orig,
+                            0.86,
+                            "Quê quán / Place of origin",
+                            bbox,
+                        )
 
-        sp_perm = _spatial_extract_multilines(
+        residence_line = _extract_best_labeled_line_value(
             lines,
             ["noi thuong tru", "place of residence"],
             all_stop_labels,
-            max_follow_lines=2,
+            _validate_free_text_value,
         )
-        if sp_perm:
+        if residence_line and not _bbox_touches_card_edge(
+            residence_line[1], card_shape
+        ):
             _record(
                 "permanent_residence",
-                sp_perm[0],
-                sp_perm[2],
+                residence_line[0],
+                residence_line[2],
                 "Nơi thường trú / Place of residence",
-                sp_perm[1],
+                residence_line[1],
             )
         else:
-            res_perm = extract_field_with_regex(
-                merged_text, OLD_CCCD_FRONT_PATTERNS["permanent_residence"]
+            sp_perm = _spatial_extract_multilines(
+                lines,
+                ["noi thuong tru", "place of residence"],
+                all_stop_labels,
+                max_follow_lines=2,
             )
-            val_perm = _clean_text_value(res_perm["value"])
-            if val_perm:
-                bbox = _find_line_bbox_for_value(
-                    lines, val_perm, ["noi thuong tru", "place of residence"]
-                )
+            residence_value = (
+                _validate_free_text_value(sp_perm[0]) if sp_perm else None
+            )
+            if (
+                residence_value
+                and sp_perm
+                and not _bbox_touches_card_edge(sp_perm[1], card_shape)
+            ):
                 _record(
                     "permanent_residence",
-                    val_perm,
-                    0.86,
+                    residence_value,
+                    sp_perm[2],
                     "Nơi thường trú / Place of residence",
-                    bbox,
+                    sp_perm[1],
                 )
+            else:
+                res_perm = extract_field_with_regex(
+                    merged_text, OLD_CCCD_FRONT_PATTERNS["permanent_residence"]
+                )
+                val_perm = _validate_free_text_value(res_perm["value"])
+                if val_perm:
+                    bbox = _find_line_bbox_for_value(
+                        lines, val_perm, ["noi thuong tru", "place of residence"]
+                    )
+                    if not _bbox_touches_card_edge(bbox, card_shape):
+                        _record(
+                            "permanent_residence",
+                            val_perm,
+                            0.86,
+                            "Nơi thường trú / Place of residence",
+                            bbox,
+                        )
 
     # ------------------------------------------------------------------
     # CASE B: CITIZEN_ID_CARD (CCCD mẫu cũ) — BACK
@@ -2316,10 +2820,13 @@ def extract_fields_for_side(
             all_stop_labels,
             max_follow_lines=2,
         )
-        if sp_ident:
+        identification_value = (
+            _validate_free_text_value(sp_ident[0]) if sp_ident else None
+        )
+        if identification_value and sp_ident:
             _record(
                 "personal_identification",
-                sp_ident[0],
+                identification_value,
                 sp_ident[2],
                 "Đặc điểm nhận dạng / Personal identification",
                 sp_ident[1],
@@ -2328,7 +2835,7 @@ def extract_fields_for_side(
             res_ident = extract_field_with_regex(
                 merged_text, OLD_CCCD_BACK_PATTERNS["personal_identification"]
             )
-            val_ident = _clean_text_value(res_ident["value"])
+            val_ident = _validate_free_text_value(res_ident["value"])
             if val_ident:
                 bbox = _find_line_bbox_for_value(
                     lines, val_ident, ["dac diem nhan dang", "personal identification"]
@@ -2376,6 +2883,21 @@ def extract_fields_for_side(
                     "coordinate_space": "processed_card",
                 },
             }
+            if (
+                mrz_parsed["mrz"]["valid_format"] is True
+                and mrz_parsed["mrz"]["checksum_valid"] is True
+            ):
+                mrz_name = _validate_full_name(
+                    mrz_parsed["cross_check"].get("full_name_ascii")
+                )
+                if mrz_name:
+                    _record(
+                        "full_name",
+                        mrz_name,
+                        0.82,
+                        "MRZ / Full name",
+                        mrz_bbox,
+                    )
             if mrz_parsed["mrz"]["checksum_valid"] is False:
                 warnings.append("MRZ check digit validation failed on back side.")
         else:
@@ -2401,21 +2923,36 @@ def extract_fields_for_side(
                 bbox,
             )
 
-        res_name = extract_field_with_regex(
-            merged_text, NEW_IDENTITY_FRONT_PATTERNS["full_name"]
+        name_line = _extract_best_labeled_line_value(
+            lines,
+            ["ho chu dem va ten khai sinh", "full name"],
+            all_stop_labels,
+            _validate_full_name,
         )
-        val_name = _validate_full_name(res_name["value"])
-        if val_name:
-            bbox = _find_line_bbox_for_value(
-                lines, val_name, ["ho chu dem va ten khai sinh", "full name"]
-            )
+        if name_line:
             _record(
                 "full_name",
-                val_name,
-                0.94,
+                name_line[0],
+                name_line[2],
                 "Họ, chữ đệm và tên khai sinh / Full name",
-                bbox,
+                name_line[1],
             )
+        else:
+            res_name = extract_field_with_regex(
+                merged_text, NEW_IDENTITY_FRONT_PATTERNS["full_name"]
+            )
+            val_name = _validate_full_name(res_name["value"])
+            if val_name:
+                bbox = _find_line_bbox_for_value(
+                    lines, val_name, ["ho chu dem va ten khai sinh", "full name"]
+                )
+                _record(
+                    "full_name",
+                    val_name,
+                    0.94,
+                    "Họ, chữ đệm và tên khai sinh / Full name",
+                    bbox,
+                )
 
         if "date_of_birth" in split_hits:
             d_val, d_box, d_conf = split_hits["date_of_birth"]
@@ -2477,10 +3014,15 @@ def extract_fields_for_side(
             all_stop_labels,
             max_follow_lines=2,
         )
-        if sp_res:
+        residence_value = _validate_free_text_value(sp_res[0]) if sp_res else None
+        if (
+            residence_value
+            and sp_res
+            and not _bbox_touches_card_edge(sp_res[1], card_shape)
+        ):
             _record(
                 "place_of_residence",
-                sp_res[0],
+                residence_value,
                 sp_res[2],
                 "Nơi cư trú / Place of residence",
                 sp_res[1],
@@ -2489,18 +3031,19 @@ def extract_fields_for_side(
             res_por = extract_field_with_regex(
                 merged_text, NEW_IDENTITY_BACK_PATTERNS["place_of_residence"]
             )
-            val_por = _clean_text_value(res_por["value"])
+            val_por = _validate_free_text_value(res_por["value"])
             if val_por:
                 bbox = _find_line_bbox_for_value(
                     lines, val_por, ["noi cu tru", "place of residence"]
                 )
-                _record(
-                    "place_of_residence",
-                    val_por,
-                    0.87,
-                    "Nơi cư trú / Place of residence",
-                    bbox,
-                )
+                if not _bbox_touches_card_edge(bbox, card_shape):
+                    _record(
+                        "place_of_residence",
+                        val_por,
+                        0.87,
+                        "Nơi cư trú / Place of residence",
+                        bbox,
+                    )
 
         sp_birth = _spatial_extract_multilines(
             lines,
@@ -2508,10 +3051,13 @@ def extract_fields_for_side(
             all_stop_labels,
             max_follow_lines=2,
         )
-        if sp_birth:
+        birth_place_value = (
+            _validate_free_text_value(sp_birth[0]) if sp_birth else None
+        )
+        if birth_place_value and sp_birth:
             _record(
                 "place_of_birth_registration",
-                sp_birth[0],
+                birth_place_value,
                 sp_birth[2],
                 "Nơi đăng ký khai sinh / Place of birth",
                 sp_birth[1],
@@ -2520,7 +3066,7 @@ def extract_fields_for_side(
             res_pob = extract_field_with_regex(
                 merged_text, NEW_IDENTITY_BACK_PATTERNS["place_of_birth_registration"]
             )
-            val_pob = _clean_text_value(res_pob["value"])
+            val_pob = _validate_free_text_value(res_pob["value"])
             if val_pob:
                 bbox = _find_line_bbox_for_value(
                     lines, val_pob, ["noi dang ky khai sinh", "place of birth"]
@@ -2698,6 +3244,122 @@ class VietnamIDCardChecker:
         self.tesseract = TesseractEngine(self.engine_config)
         self.vietocr = VietOCREngine(self.engine_config)
 
+    def _add_gender_fallback(
+        self,
+        merged_ocr: Dict[str, Any],
+        variants: Dict[str, np.ndarray],
+        side: CardSide,
+    ) -> None:
+        if side != CardSide.FRONT or _validate_gender(merged_ocr["merged_text"]):
+            return
+
+        fallback_lines = self.tesseract.recognize_gender_fallback(
+            variants["clahe_gray"]
+        )
+        fallback_text = "\n".join(item.text for item in fallback_lines)
+        if not fallback_lines or _validate_gender(fallback_text) is None:
+            return
+
+        for item in fallback_lines:
+            merged_ocr["lines"].append(
+                {
+                    "text": item.text,
+                    "bbox": item.bbox,
+                    "confidence": item.confidence,
+                    "selected_engine": "tesseract_fallback",
+                    "tesseract_text": item.text,
+                    "tesseract_confidence": item.confidence,
+                    "vietocr_text": None,
+                    "vietocr_confidence": None,
+                    "agreement": None,
+                }
+            )
+        merged_ocr["merged_text"] = "\n".join(
+            filter(None, [merged_ocr["merged_text"], fallback_text])
+        )
+
+    def _add_sparse_origin_candidates(
+        self,
+        merged_ocr: Dict[str, Any],
+        variants: Dict[str, np.ndarray],
+        doc_type: DocumentType,
+        side: CardSide,
+    ) -> Dict[str, Any]:
+        if (
+            doc_type != DocumentType.CITIZEN_ID_CARD
+            or side != CardSide.FRONT
+        ):
+            return merged_ocr
+
+        lines = merged_ocr.get("lines", [])
+        origin_labels = ["que quan", "place of origin"]
+        origin_label_lines = [
+            line
+            for line in lines
+            if match_keyword(line["text"], origin_labels)
+            or fuzzy_match_keyword(line["text"], origin_labels, 0.80)["matched"]
+        ]
+        if not origin_label_lines:
+            return merged_ocr
+
+        current_value = _extract_best_labeled_line_value(
+            lines,
+            origin_labels,
+            _ALL_FIELD_LABELS,
+            _validate_free_text_value,
+        )
+        if current_value:
+            return merged_ocr
+
+        origin_label = min(
+            origin_label_lines, key=lambda item: item["bbox"][1]
+        )
+        label_bbox = origin_label["bbox"]
+        label_height = max(1, label_bbox[3] - label_bbox[1])
+        min_y = label_bbox[1] - max(6, int(label_height * 0.25))
+        max_y = label_bbox[3] + max(45, int(label_height * 1.5))
+        sparse_lines = self.tesseract.recognize_sparse_layout(
+            variants["color_sharp"]
+        )
+
+        supplemental_lines: List[Dict[str, Any]] = []
+        for item in sparse_lines:
+            if item.bbox[3] < min_y or item.bbox[1] > max_y:
+                continue
+            if any(
+                match_keyword(item.text, [label])
+                or fuzzy_match_keyword(item.text, [label], 0.82)["matched"]
+                for label in _ALL_FIELD_LABELS
+            ):
+                continue
+            if _has_substantial_label_overlap(
+                item.bbox, lines, origin_labels, _ALL_FIELD_LABELS
+            ):
+                continue
+            if any(_bbox_iou(item.bbox, line["bbox"]) >= 0.60 for line in lines):
+                continue
+
+            supplemental_lines.append(
+                {
+                    "text": item.text,
+                    "bbox": item.bbox,
+                    "confidence": item.confidence,
+                    "selected_engine": "tesseract_sparse",
+                    "tesseract_text": item.text,
+                    "tesseract_confidence": item.confidence,
+                    "vietocr_text": None,
+                    "vietocr_confidence": None,
+                    "agreement": None,
+                }
+            )
+
+        if not supplemental_lines:
+            return merged_ocr
+        return {
+            **merged_ocr,
+            "lines": [*lines, *supplemental_lines],
+        }
+
     def _run_ocr_pipeline_on_image(
         self,
         page_index: int,
@@ -2737,10 +3399,15 @@ class VietnamIDCardChecker:
 
         doc_type = DocumentType(side_cls["document_type"])
         side = CardSide(side_cls["side"])
+        self._add_gender_fallback(merged_ocr, variants, side)
+
+        extraction_ocr = self._add_sparse_origin_candidates(
+            merged_ocr, variants, doc_type, side
+        )
         extraction = extract_fields_for_side(
             doc_type=doc_type,
             side=side,
-            merged_ocr=merged_ocr,
+            merged_ocr=extraction_ocr,
             page_index=page_index,
             card_shape=processed_card.shape[:2],
         )
@@ -2765,9 +3432,12 @@ class VietnamIDCardChecker:
     ) -> Dict[str, Any]:
         """Process a single image/page through preprocessing, quality check, dual OCR, and extraction."""
         warped_bgr, card_detected, quad_pts = detect_and_warp_card(raw_bgr)
+        if card_detected:
+            warped_bgr = _strip_card_warp_margin(warped_bgr)
         oriented_bgr, rotation_angle = auto_orient_card(warped_bgr)
+        target_width = self.quality_config.reference_width_px
         variants = build_ocr_image_variants(
-            oriented_bgr, target_width=self.quality_config.reference_width_px
+            oriented_bgr, target_width=target_width
         )
         processed_card = variants["color_sharp"]
 
@@ -2797,10 +3467,14 @@ class VietnamIDCardChecker:
 
         doc_type = DocumentType(side_cls["document_type"])
         side = CardSide(side_cls["side"])
+        self._add_gender_fallback(merged_ocr, variants, side)
+        extraction_ocr = self._add_sparse_origin_candidates(
+            merged_ocr, variants, doc_type, side
+        )
         extraction = extract_fields_for_side(
             doc_type=doc_type,
             side=side,
-            merged_ocr=merged_ocr,
+            merged_ocr=extraction_ocr,
             page_index=page_index,
             card_shape=processed_card.shape[:2],
         )
@@ -3009,11 +3683,20 @@ class VietnamIDCardChecker:
             warnings.extend(best_front["extraction"]["warnings"])
 
         if best_back:
+            front_name_present = merged_data["full_name"] is not None
             for k, v in best_back["extraction"]["fields"].items():
                 if not k.startswith("_") and k in merged_data:
+                    if k == "full_name" and front_name_present:
+                        continue
                     merged_data[k] = v
-            merged_field_conf.update(best_back["extraction"]["field_confidence"])
-            merged_field_sources.update(best_back["extraction"]["field_sources"])
+            for k, v in best_back["extraction"]["field_confidence"].items():
+                if k == "full_name" and front_name_present:
+                    continue
+                merged_field_conf[k] = v
+            for k, v in best_back["extraction"]["field_sources"].items():
+                if k == "full_name" and front_name_present:
+                    continue
+                merged_field_sources[k] = v
             warnings.extend(best_back["extraction"]["warnings"])
 
         # Cross-side identity verification (front vs back MRZ)

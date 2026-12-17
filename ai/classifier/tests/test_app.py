@@ -378,6 +378,51 @@ def test_unknown_image_is_promoted_when_id_checker_detects_back_side(monkeypatch
     assert [result.fileStatus for result in results] == ["VALID", "VALID"]
 
 
+def test_unknown_id_images_are_checked_as_a_group_without_classifier_hits(monkeypatch):
+    files = [
+        analyzer_app.FileData(
+            fileId=side,
+            fileName=f"{side}.jpg",
+            filePath=f"D:\\uploads\\{side}.jpg",
+        )
+        for side in ("front", "back")
+    ]
+    analyses = [
+        {
+            "error": None,
+            "sha256": f"{side}-hash",
+            "pages": [{
+                "pageAnchor": 1,
+                "documentClass": "UNKNOWN",
+                "confidence": 0.0,
+                "matchedKeywords": [],
+                "ocrUsed": True,
+                "needsReview": True,
+            }],
+        }
+        for side in ("front", "back")
+    ]
+    calls = []
+
+    def check_group(paths, include_ocr_text):
+        calls.append((paths, include_ocr_text))
+        return {
+            "status": "VALID",
+            "pageAnchor": {"front": [0], "back": [1]},
+        }
+
+    monkeypatch.setattr(analyzer_app, "check_id_card", check_group)
+
+    results = analyzer_app._analyze_files(files, analyses)
+
+    assert calls == [([file.filePath for file in files], False)]
+    assert [result.pages[0].documentClass for result in results] == [
+        "NATIONAL_ID",
+        "NATIONAL_ID",
+    ]
+    assert [result.fileStatus for result in results] == ["VALID", "VALID"]
+
+
 def test_statement_periods_are_checked_across_separate_files():
     files = [
         analyzer_app.FileData(

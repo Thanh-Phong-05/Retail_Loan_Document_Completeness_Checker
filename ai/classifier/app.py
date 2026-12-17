@@ -328,33 +328,23 @@ def _analyze_files(files: list[FileData], analyses: list[dict]) -> list[OcrFileR
             for page in analysis["pages"]
         )
     ]
-    recognized_id_exists = any(
-        not analysis.get("error")
-        and any(page["documentClass"] == "NATIONAL_ID" for page in analysis["pages"])
-        for analysis in normalized_analyses
-    )
-    has_unknown_id_candidate = any(
-        not analysis.get("error")
+    unknown_id_candidate_indices = [
+        index
+        for index, analysis in enumerate(normalized_analyses)
+        if not analysis.get("error")
         and analysis["pages"]
         and all(
             page["documentClass"] in {"NATIONAL_ID", "UNKNOWN"}
             for page in analysis["pages"]
         )
         and any(page["documentClass"] == "UNKNOWN" for page in analysis["pages"])
-        for analysis in normalized_analyses
-    )
+    ]
+    has_unknown_id_candidate = bool(unknown_id_candidate_indices)
     grouped_id_indices = pure_id_indices
-    if recognized_id_exists and has_unknown_id_candidate:
-        grouped_id_indices = [
-            index
-            for index, analysis in enumerate(normalized_analyses)
-            if not analysis.get("error")
-            and analysis["pages"]
-            and all(
-                page["documentClass"] in {"NATIONAL_ID", "UNKNOWN"}
-                for page in analysis["pages"]
-            )
-        ]
+    if has_unknown_id_candidate:
+        grouped_id_indices = sorted(
+            set(pure_id_indices) | set(unknown_id_candidate_indices)
+        )
 
     grouped_id_result = None
     if len(grouped_id_indices) > 1 or (

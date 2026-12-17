@@ -7,3 +7,7 @@ Pillow
 pytesseract
 PyMuPDF
 pytest
+vietocr
+torch
+torchvision
+setuptools<81
