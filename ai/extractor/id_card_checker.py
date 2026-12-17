@@ -450,15 +450,25 @@ _FIXED_FIELD_LABELS = {
     "no",
     "so no",
     "so dinh danh",
+    "so dinh danh ca nhan",
+    "personal identification number",
+    "so dinh danh ca nhan personal identification number",
     "ho va ten",
     "full name",
     "ho va ten full name",
+    "ho chu dem va ten khai sinh",
+    "ho chu dem va ten khai sinh full name",
     "ngay sinh",
+    "ngay thang nam sinh",
     "date of birth",
     "ngay sinh date of birth",
+    "ngay thang nam sinh date of birth",
     "gioi tinh",
     "sex",
     "gioi tinh sex",
+    "quoc tich",
+    "nationality",
+    "quoc tich nationality",
     "que quan",
     "place of origin",
     "que quan place of origin",
@@ -466,16 +476,85 @@ _FIXED_FIELD_LABELS = {
     "noi cu tru",
     "place of residence",
     "noi thuong tru place of residence",
+    "noi cu tru place of residence",
+    "noi dang ky khai sinh",
+    "place of birth",
+    "place of birth registration",
+    "noi dang ky khai sinh place of birth",
+    "noi dang ky khai sinh place of birth registration",
     "co gia tri den",
     "date of expiry",
     "co gia tri den date of expiry",
     "dac diem nhan dang",
     "personal identification",
     "dac diem nhan dang personal identification",
+    "diem nhan dang",
+    "ngon tro trai",
+    "ngon tro phai",
+    "left index finger",
+    "right index finger",
+    "ngon tro trai left index finger",
+    "ngon tro phai right index finger",
     "ngay thang nam",
+    "ngay thang nam cap",
+    "ngay thang nam het han",
     "date month year",
+    "date of issue",
     "ngay thang nam date month year",
+    "ngay thang nam cap date of issue",
+    "ngay thang nam het han date of expiry",
+    "cong hoa xa hoi chu nghia viet nam",
+    "doc lap tu do hanh phuc",
+    "socialist republic of vietnam",
+    "independence freedom happiness",
+    "can cuoc cong dan",
+    "can cuoc",
+    "citizen identity card",
+    "identity card",
+    "cuc truong cuc canh sat",
+    "bo cong an",
+    "ministry of public security",
 }
+
+_FUZZY_FIXED_LABEL_PHRASES = tuple(
+    sorted(p for p in _FIXED_FIELD_LABELS if len(p.split()) >= 2)
+)
+
+
+def _normalize_label_key(text: str) -> str:
+    """Normalize text for fixed-label detection, treating slash OCR confusions as spaces."""
+    norm = normalize_vietnamese(text)
+    norm = re.sub(r"(?<=\s)[il1|](?=\s)", " ", norm)
+    return re.sub(r"[^a-z0-9]+", " ", norm).strip()
+
+
+def _is_fixed_card_label(text: str) -> bool:
+    """Return True if text is a fixed card label, header, footer, or OCR-garbled variant thereof."""
+    key = _normalize_label_key(text)
+    if not key:
+        return True
+    if key in _FIXED_FIELD_LABELS:
+        return True
+
+    words = key.split()
+    if len(words) >= 2:
+        for phrase in _FUZZY_FIXED_LABEL_PHRASES:
+            phrase_words = phrase.split()
+            if abs(len(words) - len(phrase_words)) > 2:
+                continue
+            if abs(len(key) - len(phrase)) > max(5, int(len(phrase) * 0.35)):
+                continue
+            if difflib.SequenceMatcher(None, key, phrase).ratio() >= 0.85:
+                return True
+
+    # Also catch combined bilingual labels with minor OCR noise on one half
+    for phrase in _FUZZY_FIXED_LABEL_PHRASES:
+        if len(phrase) >= 10 and re.search(rf"\b{re.escape(phrase)}\b", key):
+            remainder = re.sub(rf"\b{re.escape(phrase)}\b", " ", key)
+            remainder = re.sub(r"\b[a-z0-9]{1,2}\b", " ", remainder).strip()
+            if len(remainder) < 3:
+                return True
+    return False
 
 
 # Dedicated regex patterns separated by card type and field semantics
@@ -745,15 +824,13 @@ def check_image_quality(
 
 
 def _order_quad_points(pts: np.ndarray) -> np.ndarray:
-    """Order 4 quadrilateral points as [top-left, top-right, bottom-right, bottom-left]."""
-    rect = np.zeros((4, 2), dtype="float32")
-    s = pts.sum(axis=1)
-    rect[0] = pts[np.argmin(s)]
-    rect[2] = pts[np.argmax(s)]
-    diff = np.diff(pts, axis=1)
-    rect[1] = pts[np.argmin(diff)]
-    rect[3] = pts[np.argmax(diff)]
-    return rect
+    """Order 4 quadrilateral points clockwise as [top-left, top-right, bottom-right, bottom-left]."""
+    arr = np.asarray(pts, dtype="float32").reshape(4, 2)
+    cx, cy = arr.mean(axis=0)
+    angles = np.arctan2(arr[:, 1] - cy, arr[:, 0] - cx)
+    cw_pts = arr[np.argsort(angles)]
+    tl_idx = int(np.lexsort((cw_pts[:, 1], cw_pts[:, 0] + cw_pts[:, 1]))[0])
+    return np.roll(cw_pts, -tl_idx, axis=0).astype("float32")
 
 
 _CARD_CROP_MARGIN_RATIO = 0.015
@@ -791,6 +868,54 @@ def _expand_quad_at_largest_corner(
     return best_quad if best_growth >= min_area_growth else quad
 
 
+def _build_card_candidate_masks(small: np.ndarray) -> List[np.ndarray]:
+    """Build complementary edge and foreground masks for card boundary detection."""
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(blurred)
+
+    binary_masks: List[np.ndarray] = []
+    close_k = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+    for low, high in ((30, 110), (50, 150), (75, 200)):
+        edges = cv2.Canny(blurred, low, high)
+        binary_masks.append(cv2.morphologyEx(edges, cv2.MORPH_CLOSE, close_k, iterations=2))
+
+    # CLAHE edge masks (clear a 3px border so photo-frame edges don't fuse into the card)
+    for low, high in ((25, 90), (45, 140)):
+        edges = cv2.Canny(clahe, low, high)
+        edges[:3, :] = 0
+        edges[-3:, :] = 0
+        edges[:, :3] = 0
+        edges[:, -3:] = 0
+        binary_masks.append(cv2.morphologyEx(edges, cv2.MORPH_CLOSE, close_k, iterations=2))
+
+    # Otsu brightness masks (both light-on-dark and dark-on-light backgrounds)
+    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
+    for flag in (cv2.THRESH_BINARY, cv2.THRESH_BINARY_INV):
+        _, otsu_mask = cv2.threshold(blurred, 0, 255, flag + cv2.THRESH_OTSU)
+        binary_masks.append(cv2.morphologyEx(otsu_mask, cv2.MORPH_OPEN, k_open, iterations=1))
+
+    # LAB color distance from image borders separates colored/white cards from uniform desks.
+    # Run CLOSE before a small OPEN so card boundaries are filled without shrinking edges inward.
+    lab = cv2.cvtColor(cv2.GaussianBlur(small, (5, 5), 0), cv2.COLOR_BGR2LAB)
+    border_pixels = np.concatenate(
+        [lab[0, :, :], lab[-1, :, :], lab[:, 0, :], lab[:, -1, :]],
+        axis=0,
+    ).astype(np.float32)
+    bg_median = np.median(border_pixels, axis=0)
+    dist = np.linalg.norm(lab.astype(np.float32) - bg_median, axis=2)
+    dist_u8 = cv2.normalize(dist, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
+    _, fg_mask = cv2.threshold(dist_u8, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+    fg_mask = cv2.morphologyEx(
+        fg_mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11)), iterations=2
+    )
+    fg_mask = cv2.morphologyEx(
+        fg_mask, cv2.MORPH_OPEN, cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5)), iterations=1
+    )
+    binary_masks.append(fg_mask)
+    return binary_masks
+
+
 def detect_and_warp_card(image: np.ndarray) -> Tuple[np.ndarray, bool, Optional[List[List[int]]]]:
     """Detect and rectify the card while retaining a small margin around its borders."""
     h, w = image.shape[:2]
@@ -800,43 +925,47 @@ def detect_and_warp_card(image: np.ndarray) -> Tuple[np.ndarray, bool, Optional[
         if scale < 1.0
         else image.copy()
     )
-    small_area = float(small.shape[0] * small.shape[1])
-    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    sh, sw = small.shape[:2]
+    small_area = float(sh * sw)
+    binary_masks = _build_card_candidate_masks(small)
 
-    binary_masks: List[np.ndarray] = []
-    for low, high in ((30, 110), (50, 150), (75, 200)):
-        edges = cv2.Canny(blurred, low, high)
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
-        binary_masks.append(cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel, iterations=2))
-
-    # Additional Otsu brightness mask (effective for light cards on dark desk mats)
-    _, otsu_mask = cv2.threshold(blurred, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    k_open = cv2.getStructuringElement(cv2.MORPH_RECT, (11, 11))
-    binary_masks.append(cv2.morphologyEx(otsu_mask, cv2.MORPH_OPEN, k_open, iterations=1))
-
-    candidates: List[Tuple[float, np.ndarray]] = []
+    tier1_candidates: List[Tuple[float, np.ndarray]] = []
+    tier2_candidates: List[Tuple[float, np.ndarray]] = []
     for mask in binary_masks:
         contours, _ = cv2.findContours(
             mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE
         )
         for cnt in sorted(contours, key=cv2.contourArea, reverse=True)[:8]:
-            area = cv2.contourArea(cnt)
-            if area < small_area * 0.16 or area > small_area * 0.95:
+            hull = cv2.convexHull(cnt)
+            raw_area = cv2.contourArea(cnt)
+            hull_area = cv2.contourArea(hull)
+            area = raw_area if raw_area >= hull_area * 0.88 else hull_area
+            if area < small_area * 0.14 or area > small_area * 0.95:
                 continue
-            rect = cv2.minAreaRect(cnt)
+
+            bx, by, bw, bh = cv2.boundingRect(hull)
+            touching_edges = sum(
+                (bx <= 3, by <= 3, bx + bw >= sw - 3, by + bh >= sh - 3)
+            )
+            if touching_edges >= 3 and (area / small_area) > 0.85:
+                continue
+
+            rect = cv2.minAreaRect(hull)
             (cx, cy), (rw, rh), _ = rect
             if rw < 10 or rh < 10:
                 continue
             rect_area = float(rw * rh)
+            raw_rectangularity = raw_area / rect_area
             rectangularity = area / rect_area
             aspect = max(rw, rh) / min(rw, rh)
-            if rectangularity < 0.85 or not (1.35 <= aspect <= 1.85):
+            # Keep lower bound > 4:3 (1.333) to reject full-frame photos and <= 1.85 to prevent over-stretched false crops.
+            if rectangularity < 0.78 or not (1.35 <= aspect <= 1.85):
                 continue
 
-            peri = cv2.arcLength(cnt, True)
-            approx = cv2.approxPolyDP(cnt, 0.025 * peri, True)
-            if not 4 <= len(approx) <= 10:
+            poly_source = hull if raw_area < hull_area * 0.90 else cnt
+            peri = cv2.arcLength(poly_source, True)
+            approx = cv2.approxPolyDP(poly_source, 0.025 * peri, True)
+            if not 4 <= len(approx) <= 12:
                 continue
 
             outer_quad = _order_quad_points(
@@ -852,18 +981,27 @@ def detect_and_warp_card(image: np.ndarray) -> Tuple[np.ndarray, bool, Optional[
                 pts = outer_quad
             ordered = _order_quad_points(pts)
             area_ratio = area / small_area
-            # Slight center bias to avoid partial background shapes touching image borders
             center_dist = math.hypot(
-                (cx / small.shape[1]) - 0.5, (cy / small.shape[0]) - 0.5
+                (cx / sw) - 0.5, (cy / sh) - 0.5
             )
             score = (
-                rectangularity * 1.5
-                + area_ratio
-                - abs(aspect - 1.586) * 0.4
+                rectangularity * 1.4
+                + area_ratio * 1.15
+                - abs(aspect - 1.586) * 0.55
                 - center_dist * 0.5
+                - (0.25 if touching_edges >= 3 else 0.0)
             )
-            candidates.append((score, ordered))
+            is_strict = (
+                raw_rectangularity >= 0.85
+                and 1.35 <= aspect <= 1.85
+                and 4 <= len(approx) <= 10
+            )
+            if is_strict:
+                tier1_candidates.append((score, ordered))
+            else:
+                tier2_candidates.append((score, ordered))
 
+    candidates = tier1_candidates or tier2_candidates
     if not candidates:
         return image, False, None
 
@@ -903,6 +1041,82 @@ def detect_and_warp_card(image: np.ndarray) -> Tuple[np.ndarray, bool, Optional[
     )
     quad_int = [[int(round(x)), int(round(y))] for x, y in best_quad]
     return warped, True, quad_int
+
+
+def _rotate_image_bound(image: np.ndarray, angle_ccw_deg: float) -> np.ndarray:
+    """Rotate image by an arbitrary angle without clipping corners, using border replication."""
+    h, w = image.shape[:2]
+    cx, cy = w / 2.0, h / 2.0
+    mat = cv2.getRotationMatrix2D((cx, cy), angle_ccw_deg, 1.0)
+    cos_val = abs(mat[0, 0])
+    sin_val = abs(mat[0, 1])
+    new_w = max(1, int(round(h * sin_val + w * cos_val)))
+    new_h = max(1, int(round(h * cos_val + w * sin_val)))
+    mat[0, 2] += (new_w / 2.0) - cx
+    mat[1, 2] += (new_h / 2.0) - cy
+    return cv2.warpAffine(
+        image,
+        mat,
+        (new_w, new_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+
+
+def _estimate_text_skew_angle(image: np.ndarray) -> float:
+    """Estimate dominant fine tilt (degrees) of text rows when card contour warp is unavailable."""
+    h, w = image.shape[:2]
+    if h < 40 or w < 40:
+        return 0.0
+    scale = 900.0 / max(h, w) if max(h, w) > 900 else 1.0
+    small = (
+        cv2.resize(image, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
+        if scale < 1.0
+        else image
+    )
+    sh, sw = small.shape[:2]
+    gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if len(small.shape) == 3 else small
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8)).apply(gray)
+    edges = cv2.Canny(clahe, 40, 130)
+    bar_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (max(15, sw // 36), 3))
+    bars = cv2.dilate(edges, bar_kernel, iterations=1)
+    contours, _ = cv2.findContours(bars, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+
+    angles: List[float] = []
+    weights: List[float] = []
+    for cnt in contours:
+        (_, _), (rw, rh), ang = cv2.minAreaRect(cnt)
+        long_side, short_side = max(rw, rh), min(rw, rh)
+        if short_side < 5 or long_side < sw * 0.08 or short_side > sh * 0.14:
+            continue
+        if long_side / short_side < 2.5:
+            continue
+        # Normalize long-axis angle into [-45, 45]
+        if rw < rh:
+            ang = ang - 90.0
+        while ang <= -45.0:
+            ang += 90.0
+        while ang > 45.0:
+            ang -= 90.0
+        if abs(ang) <= 25.0:
+            angles.append(float(ang))
+            weights.append(float(long_side))
+
+    if len(angles) < 5:
+        return 0.0
+    med = float(np.median(angles))
+    mad = float(np.median(np.abs(np.array(angles) - med)))
+    if mad > 3.0 or abs(med) < 1.5:
+        return 0.0
+    return med
+
+
+def _deskew_card_image(image: np.ndarray) -> Tuple[np.ndarray, float]:
+    """Apply conservative fine-angle deskew when dominant text-line tilt is consistent."""
+    skew_deg = _estimate_text_skew_angle(image)
+    if abs(skew_deg) < 1.5:
+        return image, 0.0
+    return _rotate_image_bound(image, skew_deg), round(skew_deg, 2)
 
 
 def _rotate_image_90(image: np.ndarray, angle_cw: int) -> np.ndarray:
@@ -1129,21 +1343,35 @@ class TesseractEngine:
             ),
         ):
             words_sorted = sorted(words, key=lambda w: w["bbox"][0])
-            line_text = " ".join(w["text"] for w in words_sorted)
-            x1 = min(w["bbox"][0] for w in words_sorted)
-            y1 = min(w["bbox"][1] for w in words_sorted)
-            x2 = max(w["bbox"][2] for w in words_sorted)
-            y2 = max(w["bbox"][3] for w in words_sorted)
-            mean_c = sum(w["conf"] for w in words_sorted) / len(words_sorted)
-            line_items.append(
-                OCRLineItem(
-                    text=line_text,
-                    bbox=[x1, y1, x2, y2],
-                    confidence=round(mean_c, 4),
-                    engine="tesseract",
-                    confidence_method="tesseract_word_mean_prob",
-                )
+            line_h = max(
+                max(w["bbox"][3] - w["bbox"][1] for w in words_sorted),
+                12,
             )
+            gap_threshold = max(line_h * 2.4, 42.0)
+            segments: List[List[Dict[str, Any]]] = [[words_sorted[0]]]
+            for nxt in words_sorted[1:]:
+                prev = segments[-1][-1]
+                if (nxt["bbox"][0] - prev["bbox"][2]) > gap_threshold:
+                    segments.append([nxt])
+                else:
+                    segments[-1].append(nxt)
+
+            for seg in segments:
+                line_text = " ".join(w["text"] for w in seg)
+                x1 = min(w["bbox"][0] for w in seg)
+                y1 = min(w["bbox"][1] for w in seg)
+                x2 = max(w["bbox"][2] for w in seg)
+                y2 = max(w["bbox"][3] for w in seg)
+                mean_c = sum(w["conf"] for w in seg) / len(seg)
+                line_items.append(
+                    OCRLineItem(
+                        text=line_text,
+                        bbox=[x1, y1, x2, y2],
+                        confidence=round(mean_c, 4),
+                        engine="tesseract",
+                        confidence_method="tesseract_word_mean_prob",
+                    )
+                )
         return line_items
 
     def recognize_gender_fallback(self, image: np.ndarray) -> List[OCRLineItem]:
@@ -2168,6 +2396,120 @@ def _validate_nationality(raw_nat: Optional[str]) -> Optional[str]:
     return None
 
 
+def _has_fixed_label_contamination(text: str) -> bool:
+    """Return True if text starts with or contains an exact or OCR-garbled fixed card label."""
+    if _is_fixed_card_label(text):
+        return True
+
+    key = _normalize_label_key(text)
+    if not key:
+        return True
+    if re.match(
+        r"^(?:place|pace|p1ace|piace|plce|residen[ct]e|origin|"
+        r"personal\s+ident|date\s+of|nationality|full\s+name|"
+        r"left\s+index|right\s+index|ministry\s+of)\b",
+        key,
+    ):
+        return True
+    if re.search(
+        r"\b(?:so\s*/\s*no|so\s+dinh\s+danh|ho va ten|ho chu dem|full name|"
+        r"ngay sinh|date of birth|gioi tinh|sex|quoc tich|nationality|"
+        r"que quan|place of origin|noi thuong tru|noi cu tru|"
+        r"place of residence|noi dang ky khai sinh|place of birth|"
+        r"co gia tri den|date of expiry|"
+        r"dac diem nhan dang|diem nhan dang|personal identification|"
+        r"ngon tro trai|ngon tro phai|left index finger|right index finger|"
+        r"ngay thang nam|date month year|date of issue|"
+        r"cuc truong|bo cong an|ministry of public|cong hoa xa hoi|"
+        r"doc lap tu do|can cuoc cong dan|idvnm)\b",
+        key,
+    ):
+        return True
+
+    words = key.split()
+    for phrase in _FUZZY_FIXED_LABEL_PHRASES:
+        p_words = phrase.split()
+        p_len = len(p_words)
+        if p_len < 2 or len(phrase) < 8:
+            continue
+        for win_len in range(max(2, p_len - 1), min(len(words), p_len + 1) + 1):
+            for idx in range(0, len(words) - win_len + 1):
+                window = " ".join(words[idx : idx + win_len])
+                if abs(len(window) - len(phrase)) > max(4, int(len(phrase) * 0.35)):
+                    continue
+                threshold = 0.78 if idx == 0 else 0.85
+                if difflib.SequenceMatcher(None, window, phrase).ratio() >= threshold:
+                    return True
+    return False
+
+
+def _strip_leading_fuzzy_label(
+    raw_text: str, label_keywords: Optional[Sequence[str]] = None
+) -> str:
+    """Strip leading exact or OCR-garbled fixed labels while preserving original Vietnamese accents."""
+    if not raw_text:
+        return ""
+    phrases = set(_FUZZY_FIXED_LABEL_PHRASES)
+    if label_keywords:
+        for kw in label_keywords:
+            nk = _normalize_label_key(kw)
+            if nk:
+                phrases.add(nk)
+        norm_kws = [_normalize_label_key(kw) for kw in label_keywords if _normalize_label_key(kw)]
+        for i, kw1 in enumerate(norm_kws):
+            for kw2 in norm_kws[i + 1 :]:
+                phrases.add(f"{kw1} {kw2}")
+                phrases.add(f"{kw2} {kw1}")
+    sorted_phrases = sorted((p for p in phrases if len(p) >= 5), key=len, reverse=True)
+
+    current = raw_text.strip(" :.-,;|/")
+    for _ in range(3):
+        spans = list(re.finditer(r"\S+", current))
+        if not spans:
+            return ""
+
+        token_infos: List[Tuple[int, int, str]] = []
+        for m in spans:
+            nk = _normalize_label_key(m.group(0))
+            if nk:
+                token_infos.append((m.start(), m.end(), nk))
+        if not token_infos:
+            return ""
+
+        cut_char_end: Optional[int] = None
+        max_k = min(len(token_infos), 10)
+        for k in range(max_k, 0, -1):
+            prefix = " ".join(t[2] for t in token_infos[:k])
+            if len(prefix) < 5:
+                continue
+            after_char = current[token_infos[k - 1][1] :].lstrip()
+            has_delim = current[token_infos[k - 1][1] : token_infos[k - 1][1] + 2].lstrip().startswith((":", "/", "-", "|"))
+            if k == 1 and not has_delim:
+                continue
+            for phrase in sorted_phrases:
+                p_words = phrase.split()
+                if abs(k - len(p_words)) > 1:
+                    continue
+                if abs(len(prefix) - len(phrase)) > max(4, int(len(phrase) * 0.35)):
+                    continue
+                min_ratio = 0.78 if len(phrase) >= 8 else 0.88
+                if difflib.SequenceMatcher(None, prefix, phrase).ratio() >= min_ratio:
+                    cut_char_end = token_infos[k - 1][1]
+                    break
+            if cut_char_end is not None:
+                break
+
+        if cut_char_end is None:
+            break
+        remainder = current[cut_char_end:].strip(" :.-,;|/")
+        # Also remove an isolated OCR'd slash separator ("I", "l", "|", "1") between label halves
+        remainder = re.sub(r"^[Il|1]\s+(?=[A-Za-zÀ-ỹ])", "", remainder)
+        if remainder == current:
+            break
+        current = remainder
+    return current
+
+
 def _clean_text_value(val: Optional[str]) -> Optional[str]:
     """Trim trailing field labels or stray punctuation from extracted Vietnamese text values."""
     if not val:
@@ -2182,8 +2524,7 @@ def _clean_text_value(val: Optional[str]) -> Optional[str]:
     cleaned = re.sub(r"\s+", " ", val).strip(" :.-,;|/")
     if len(cleaned) < 2:
         return None
-    label_key = re.sub(r"[^a-z0-9]+", " ", normalize_vietnamese(cleaned)).strip()
-    return None if label_key in _FIXED_FIELD_LABELS else cleaned
+    return None if _is_fixed_card_label(cleaned) else cleaned
 
 
 def _validate_free_text_value(
@@ -2193,23 +2534,7 @@ def _validate_free_text_value(
     cleaned = _clean_text_value(raw_text)
     if not cleaned or len(cleaned) > max_length:
         return None
-
-    normalized = normalize_vietnamese(cleaned)
-    if re.match(
-        r"^(?:place|residence|personal identification|date of|"
-        r"nationality|full name)\b",
-        normalized,
-    ):
-        return None
-    if re.search(
-        r"\b(?:so\s*/\s*no|so\s+dinh\s+danh|ho va ten|full name|"
-        r"ngay sinh|date of birth|gioi tinh|sex|quoc tich|nationality|"
-        r"que quan|place of origin|noi thuong tru|noi cu tru|"
-        r"place of residence|co gia tri den|date of expiry|"
-        r"dac diem nhan dang|personal identification|ngay thang nam|"
-        r"date month year|date of issue|idvnm)\b",
-        normalized,
-    ):
+    if _has_fixed_label_contamination(cleaned):
         return None
 
     char_count = max(1, len(cleaned))
@@ -2247,11 +2572,14 @@ def _validate_full_name(raw_name: Optional[str]) -> Optional[str]:
         return None
     # Strip any accidental bilingual label fragments
     cleaned = re.sub(
-        r"^(?:h[ọo]\s+v[àa]\s+t[êe]n|full\s+name|khai\s+sinh)\s*[:.\-]?\s*",
+        r"^(?:h[ọo][,\s]+ch[ữư]\s+đ[ệe]m\s+v[àa]\s+t[êe]n\s+khai\s+sinh|"
+        r"h[ọo]\s+v[àa]\s+t[êe]n|full\s+name|khai\s+sinh)\s*[:.\-]?\s*",
         "",
         cleaned,
         flags=re.IGNORECASE,
     ).strip()
+    if not cleaned or _has_fixed_label_contamination(cleaned):
+        return None
     # Must contain only alphabetic letters and spaces, at least 2 words
     if re.search(r"\d", cleaned):
         return None
@@ -2261,7 +2589,25 @@ def _validate_full_name(raw_name: Optional[str]) -> Optional[str]:
     norm = normalize_vietnamese(cleaned)
     if any(
         stop in norm
-        for stop in ("ngay sinh", "gioi tinh", "quoc tich", "can cuoc", "cong hoa")
+        for stop in (
+            "ngay sinh",
+            "gioi tinh",
+            "quoc tich",
+            "can cuoc",
+            "cong hoa",
+            "doc lap",
+            "tu do",
+            "ho va ten",
+            "full name",
+            "khai sinh",
+            "que quan",
+            "thuong tru",
+            "noi cu tru",
+            "nhan dang",
+            "gia tri den",
+            "ngon tro",
+            "bo cong an",
+        )
     ):
         return None
     return cleaned.upper()
@@ -2309,6 +2655,7 @@ _LEADING_FIELD_LABELS_RE = re.compile(
 _ALL_FIELD_LABELS = [
     "so / no",
     "so dinh danh ca nhan",
+    "personal identification number",
     "ho va ten",
     "full name",
     "ho chu dem va ten khai sinh",
@@ -2330,10 +2677,17 @@ _ALL_FIELD_LABELS = [
     "date of expiry",
     "dac diem nhan dang",
     "personal identification",
+    "ngon tro trai",
+    "ngon tro phai",
+    "left index finger",
+    "right index finger",
     "ngay thang nam",
     "ngay thang nam cap",
     "date of issue",
     "ngay thang nam het han",
+    "cuc truong cuc canh sat",
+    "bo cong an",
+    "ministry of public security",
 ]
 
 
@@ -2386,6 +2740,24 @@ def _has_substantial_label_overlap(
     return False
 
 
+def _extract_same_line_tail(text: str, label_keywords: List[str]) -> str:
+    """Return content appearing after a leading or bilingual label on the same line."""
+    same_line = text.strip()
+    stripped = _strip_leading_fuzzy_label(same_line, label_keywords)
+    if stripped != same_line:
+        return stripped
+    tail = _LEADING_FIELD_LABELS_RE.sub("", same_line).strip(" :.-")
+    if tail == same_line and ":" in same_line:
+        left, right = same_line.split(":", 1)
+        if (
+            match_keyword(left, label_keywords)
+            or fuzzy_match_keyword(left, label_keywords, 0.78)["matched"]
+            or _is_fixed_card_label(left)
+        ):
+            return right.strip(" :.-")
+    return tail
+
+
 def _spatial_extract_multilines(
     lines: List[Dict[str, Any]],
     label_keywords: List[str],
@@ -2402,14 +2774,13 @@ def _spatial_extract_multilines(
             confs: List[float] = []
 
             same_line = item["text"].strip()
-            tail = _LEADING_FIELD_LABELS_RE.sub("", same_line).strip(" :.-")
-            if tail == same_line and ":" in same_line:
-                tail = same_line.split(":", 1)[1].strip()
-            # Ignore stray 1-2 char punctuation noise after label
+            tail = _extract_same_line_tail(same_line, label_keywords)
+            # Ignore stray 1-2 char punctuation noise or residual label text
             if (
                 tail
                 and tail != same_line
                 and len(re.sub(r"[^a-zA-Z0-9À-ỹ]", "", tail)) >= 3
+                and not _is_fixed_card_label(tail)
                 and not match_keyword(tail, stop_keywords)
             ):
                 collected_parts.append(tail)
@@ -2425,7 +2796,7 @@ def _spatial_extract_multilines(
                 nxt_y_mid = (nxt["bbox"][1] + nxt["bbox"][3]) / 2.0
                 # Case 1: Value segment on the SAME horizontal row to the RIGHT of the label
                 if abs(nxt_y_mid - lbl_y_mid) <= 22 and nxt["bbox"][0] >= lbl_x_right - 10:
-                    if match_keyword(nxt["text"], stop_keywords):
+                    if _is_fixed_card_label(nxt["text"]) or match_keyword(nxt["text"], stop_keywords):
                         continue
                     collected_parts.append(nxt["text"].strip())
                     boxes.append(nxt["bbox"])
@@ -2438,16 +2809,46 @@ def _spatial_extract_multilines(
                 # Ignore left-side expiry column on old CCCD (x2 < lbl_x_left - 20)
                 if nxt["bbox"][2] < lbl_x_left - 20:
                     continue
-                if match_keyword(nxt["text"], stop_keywords) or fuzzy_match_keyword(
-                    nxt["text"], stop_keywords, 0.82
+                # Allow split bilingual label lines or continuation lines carrying a fuzzy label prefix
+                nxt_text = nxt["text"].strip()
+                same_field_match = (
+                    match_keyword(nxt_text, label_keywords)
+                    or fuzzy_match_keyword(nxt_text, label_keywords, 0.78)["matched"]
+                )
+                other_stop_keywords = [
+                    kw for kw in stop_keywords
+                    if normalize_vietnamese(kw) not in {normalize_vietnamese(k) for k in label_keywords}
+                ]
+                if same_field_match:
+                    stripped_nxt = _strip_leading_fuzzy_label(nxt_text, label_keywords)
+                    if not stripped_nxt or _is_fixed_card_label(stripped_nxt):
+                        if follow_count == 0:
+                            continue
+                        break
+                    nxt_text = stripped_nxt
+                elif match_keyword(nxt_text, other_stop_keywords) or fuzzy_match_keyword(
+                    nxt_text, other_stop_keywords, 0.82
                 )["matched"]:
                     break
-                if "<<" in nxt["text"] or match_keyword(
-                    nxt["text"], ["cuc truong", "bo cong an", "ministry of public"]
+                if (
+                    "<<" in nxt_text
+                    or _is_fixed_card_label(nxt_text)
+                    or match_keyword(
+                        nxt_text,
+                        [
+                            "cuc truong",
+                            "bo cong an",
+                            "ministry of public",
+                            "ngon tro trai",
+                            "ngon tro phai",
+                            "left index finger",
+                            "right index finger",
+                        ],
+                    )
                 ):
                     break
 
-                collected_parts.append(nxt["text"].strip())
+                collected_parts.append(nxt_text)
                 boxes.append(nxt["bbox"])
                 confs.append(nxt["confidence"])
                 follow_count += 1
@@ -2455,7 +2856,7 @@ def _spatial_extract_multilines(
                     break
 
             joined = _clean_text_value(" ".join(collected_parts))
-            if joined:
+            if joined and not _is_fixed_card_label(joined):
                 merged_box = [
                     min(b[0] for b in boxes),
                     min(b[1] for b in boxes),
@@ -2477,6 +2878,10 @@ def _extract_best_labeled_line_value(
     stop_keywords: List[str],
     validator: Callable[[Optional[str]], Optional[str]],
 ) -> Optional[Tuple[str, List[int], float]]:
+    other_stop_keywords = [
+        kw for kw in stop_keywords
+        if normalize_vietnamese(kw) not in {normalize_vietnamese(k) for k in label_keywords}
+    ]
     candidates: List[Tuple[float, str, List[int], float]] = []
     for label_line in lines:
         if not (
@@ -2494,7 +2899,7 @@ def _extract_best_labeled_line_value(
             target_label_match = match_keyword(
                 value_line["text"], label_keywords
             ) or fuzzy_match_keyword(
-                value_line["text"], label_keywords, 0.80
+                value_line["text"], label_keywords, 0.78
             )["matched"]
             x_overlap = 0
             min_width = 1
@@ -2503,9 +2908,15 @@ def _extract_best_labeled_line_value(
                     continue
                 if value_box[1] > label_box[3] + max(40, int(label_height * 1.5)):
                     continue
-                if match_keyword(value_line["text"], stop_keywords) or fuzzy_match_keyword(
-                    value_line["text"], stop_keywords, 0.82
-                )["matched"]:
+                if (
+                    not target_label_match
+                    and (
+                        match_keyword(value_line["text"], other_stop_keywords)
+                        or fuzzy_match_keyword(value_line["text"], other_stop_keywords, 0.82)[
+                            "matched"
+                        ]
+                    )
+                ):
                     continue
 
                 x_overlap = max(
@@ -2518,19 +2929,23 @@ def _extract_best_labeled_line_value(
                 if x_overlap / min_width < 0.1:
                     continue
 
-            cleaned_text = _LEADING_FIELD_LABELS_RE.sub(
-                "", value_line["text"]
-            ).strip(" :.-")
-            candidate_text = value_line["text"]
+            stripped_text = _strip_leading_fuzzy_label(
+                value_line["text"], label_keywords
+            )
             if target_label_match:
-                candidate_text = _strip_label_phrases(
-                    candidate_text, label_keywords
-                )
-                if not candidate_text:
+                if not stripped_text or stripped_text == value_line["text"].strip(" :.-,;|/"):
+                    stripped_text = _strip_label_phrases(
+                        value_line["text"], label_keywords
+                    )
+                if not stripped_text:
                     continue
-                value = validator(candidate_text)
+                value = validator(stripped_text)
             else:
-                value = validator(cleaned_text) or validator(value_line["text"])
+                value = (
+                    validator(stripped_text)
+                    or validator(_LEADING_FIELD_LABELS_RE.sub("", value_line["text"]).strip(" :.-"))
+                    or validator(value_line["text"])
+                )
             if not value:
                 continue
             if _has_substantial_label_overlap(
@@ -2556,21 +2971,57 @@ def _extract_best_labeled_line_value(
 
 
 def _extract_same_row_split_fields(
-    lines: List[Dict[str, Any]], card_width: int
+    lines: List[Dict[str, Any]], card_width: int, card_height: int = 807
 ) -> Dict[str, Tuple[str, List[int], float]]:
     """Handle horizontal split rows on Vietnamese ID cards:
     - Old CCCD: [Giới tính / Sex: Nam]   |   [Quốc tịch / Nationality: Việt Nam]
     - New Căn cước: [Ngày, tháng, năm sinh: DD/MM/YYYY]   |   [Giới tính / Sex: Nam]
     """
     extracted: Dict[str, Tuple[str, List[int], float]] = {}
-    for item in lines:
+
+    def _adjacent_right_segment(idx: int) -> Optional[Dict[str, Any]]:
+        cur = lines[idx]
+        cur_y = (cur["bbox"][1] + cur["bbox"][3]) / 2.0
+        for nxt in lines[idx + 1 :]:
+            nxt_y = (nxt["bbox"][1] + nxt["bbox"][3]) / 2.0
+            if abs(nxt_y - cur_y) <= 22 and 0 <= (nxt["bbox"][0] - cur["bbox"][2]) <= max(180, int(card_width * 0.18)):
+                return nxt
+        return None
+
+    for idx, item in enumerate(lines):
         txt = item["text"]
         norm = normalize_vietnamese(txt)
-        if "gioi tinh" in norm or "sex" in norm:
+        if "gioi tinh" in norm or re.search(r"\bsex\b", norm):
             g = _validate_gender(txt)
             if g:
                 extracted["gender"] = (g, item["bbox"], item["confidence"])
+            else:
+                nxt = _adjacent_right_segment(idx)
+                if nxt and not match_keyword(nxt["text"], _ALL_FIELD_LABELS):
+                    g_nxt = _validate_gender(nxt["text"])
+                    if g_nxt:
+                        extracted["gender"] = (g_nxt, nxt["bbox"], nxt["confidence"])
+            # On old CCCD, Quốc tịch / Việt Nam sits on the same row as Giới tính
+            if "nationality" not in extracted and ("viet nam" in norm or "vietnam" in norm):
+                nat = _validate_nationality(txt)
+                if nat:
+                    extracted["nationality"] = (nat, item["bbox"], item["confidence"])
         if "quoc tich" in norm or "nationality" in norm:
+            nat = _validate_nationality(txt)
+            if nat:
+                extracted["nationality"] = (nat, item["bbox"], item["confidence"])
+            else:
+                nxt = _adjacent_right_segment(idx)
+                if nxt and not match_keyword(nxt["text"], _ALL_FIELD_LABELS):
+                    nat_nxt = _validate_nationality(nxt["text"])
+                    if nat_nxt:
+                        extracted["nationality"] = (nat_nxt, nxt["bbox"], nxt["confidence"])
+        elif (
+            "nationality" not in extracted
+            and item["bbox"][1] >= int(card_height * 0.55)
+            and item["bbox"][1] <= int(card_height * 0.80)
+            and not any(hdr in norm for hdr in ("cong hoa", "xa hoi", "chu nghia"))
+        ):
             nat = _validate_nationality(txt)
             if nat:
                 extracted["nationality"] = (nat, item["bbox"], item["confidence"])
@@ -2578,6 +3029,12 @@ def _extract_same_row_split_fields(
             d = _validate_and_normalize_date(txt)
             if d:
                 extracted["date_of_birth"] = (d, item["bbox"], item["confidence"])
+            else:
+                nxt = _adjacent_right_segment(idx)
+                if nxt and not match_keyword(nxt["text"], _ALL_FIELD_LABELS):
+                    d_nxt = _validate_and_normalize_date(nxt["text"])
+                    if d_nxt:
+                        extracted["date_of_birth"] = (d_nxt, nxt["bbox"], nxt["confidence"])
     return extracted
 
 
@@ -2624,7 +3081,7 @@ def extract_fields_for_side(
 
     all_stop_labels = _ALL_FIELD_LABELS
 
-    split_hits = _extract_same_row_split_fields(lines, card_w)
+    split_hits = _extract_same_row_split_fields(lines, card_w, card_h)
 
     # ------------------------------------------------------------------
     # CASE A: CITIZEN_ID_CARD (CCCD mẫu cũ) — FRONT
@@ -2656,7 +3113,12 @@ def extract_fields_for_side(
             res_name = extract_field_with_regex(
                 merged_text, OLD_CCCD_FRONT_PATTERNS["full_name"]
             )
-            val_name = _validate_full_name(res_name["value"])
+            raw_name = (
+                _strip_leading_fuzzy_label(res_name["value"], ["ho va ten", "full name"])
+                if res_name["value"]
+                else None
+            )
+            val_name = _validate_full_name(raw_name)
             if val_name:
                 bbox = _find_line_bbox_for_value(
                     lines, val_name, ["ho va ten", "full name"]
@@ -2735,7 +3197,12 @@ def extract_fields_for_side(
                 res_orig = extract_field_with_regex(
                     merged_text, OLD_CCCD_FRONT_PATTERNS["place_of_origin"]
                 )
-                val_orig = _validate_free_text_value(res_orig["value"])
+                raw_orig = (
+                    _strip_leading_fuzzy_label(res_orig["value"], ["que quan", "place of origin"])
+                    if res_orig["value"]
+                    else None
+                )
+                val_orig = _validate_free_text_value(raw_orig)
                 if val_orig:
                     bbox = _find_line_bbox_for_value(
                         lines, val_orig, ["que quan", "place of origin"]
@@ -2796,7 +3263,12 @@ def extract_fields_for_side(
                 res_perm = extract_field_with_regex(
                     merged_text, OLD_CCCD_FRONT_PATTERNS["permanent_residence"]
                 )
-                val_perm = _validate_free_text_value(res_perm["value"])
+                raw_perm = (
+                    _strip_leading_fuzzy_label(res_perm["value"], ["noi thuong tru", "place of residence"])
+                    if res_perm["value"]
+                    else None
+                )
+                val_perm = _validate_free_text_value(raw_perm)
                 if val_perm:
                     bbox = _find_line_bbox_for_value(
                         lines, val_perm, ["noi thuong tru", "place of residence"]
@@ -2835,7 +3307,12 @@ def extract_fields_for_side(
             res_ident = extract_field_with_regex(
                 merged_text, OLD_CCCD_BACK_PATTERNS["personal_identification"]
             )
-            val_ident = _validate_free_text_value(res_ident["value"])
+            raw_ident = (
+                _strip_leading_fuzzy_label(res_ident["value"], ["dac diem nhan dang", "personal identification"])
+                if res_ident["value"]
+                else None
+            )
+            val_ident = _validate_free_text_value(raw_ident)
             if val_ident:
                 bbox = _find_line_bbox_for_value(
                     lines, val_ident, ["dac diem nhan dang", "personal identification"]
@@ -2941,7 +3418,12 @@ def extract_fields_for_side(
             res_name = extract_field_with_regex(
                 merged_text, NEW_IDENTITY_FRONT_PATTERNS["full_name"]
             )
-            val_name = _validate_full_name(res_name["value"])
+            raw_name = (
+                _strip_leading_fuzzy_label(res_name["value"], ["ho chu dem va ten khai sinh", "full name"])
+                if res_name["value"]
+                else None
+            )
+            val_name = _validate_full_name(raw_name)
             if val_name:
                 bbox = _find_line_bbox_for_value(
                     lines, val_name, ["ho chu dem va ten khai sinh", "full name"]
@@ -3031,7 +3513,12 @@ def extract_fields_for_side(
             res_por = extract_field_with_regex(
                 merged_text, NEW_IDENTITY_BACK_PATTERNS["place_of_residence"]
             )
-            val_por = _validate_free_text_value(res_por["value"])
+            raw_por = (
+                _strip_leading_fuzzy_label(res_por["value"], ["noi cu tru", "place of residence"])
+                if res_por["value"]
+                else None
+            )
+            val_por = _validate_free_text_value(raw_por)
             if val_por:
                 bbox = _find_line_bbox_for_value(
                     lines, val_por, ["noi cu tru", "place of residence"]
@@ -3066,7 +3553,12 @@ def extract_fields_for_side(
             res_pob = extract_field_with_regex(
                 merged_text, NEW_IDENTITY_BACK_PATTERNS["place_of_birth_registration"]
             )
-            val_pob = _validate_free_text_value(res_pob["value"])
+            raw_pob = (
+                _strip_leading_fuzzy_label(res_pob["value"], ["noi dang ky khai sinh", "place of birth"])
+                if res_pob["value"]
+                else None
+            )
+            val_pob = _validate_free_text_value(raw_pob)
             if val_pob:
                 bbox = _find_line_bbox_for_value(
                     lines, val_pob, ["noi dang ky khai sinh", "place of birth"]
@@ -3360,71 +3852,155 @@ class VietnamIDCardChecker:
             "lines": [*lines, *supplemental_lines],
         }
 
-    def _run_ocr_pipeline_on_image(
-        self,
-        page_index: int,
-        bgr_img: np.ndarray,
-        card_detected: bool,
-        quad_pts: Optional[List[List[int]]],
-    ) -> Dict[str, Any]:
-        oriented_bgr, rotation_angle = auto_orient_card(bgr_img)
-        variants = build_ocr_image_variants(
-            oriented_bgr, target_width=self.quality_config.reference_width_px
-        )
-        processed_card = variants["color_sharp"]
-
-        sharpness_info = check_image_sharpness(processed_card, self.quality_config)
-        tess_res = self.tesseract.recognize(variants)
-        candidate_boxes = [li.bbox for li in tess_res.get("lines", [])]
-        viet_res = self.vietocr.recognize(variants, candidate_boxes)
-        merged_ocr = merge_ocr_results(tess_res, viet_res)
-
-        mean_ocr_conf = (
-            sum(x["confidence"] for x in merged_ocr["lines"]) / len(merged_ocr["lines"])
-            if merged_ocr["lines"]
-            else 0.0
-        )
-        quality_info = check_image_quality(
-            processed_card, ocr_confidence=mean_ocr_conf, config=self.quality_config
-        )
-
-        prelim_mrz = parse_and_validate_mrz(
-            merged_ocr["merged_text"], merged_ocr.get("mrz_raw_text", "")
-        )["mrz"]
-        side_cls = classify_id_card_side(
-            merged_ocr["merged_text"],
-            mrz_info=prelim_mrz,
-            lines=merged_ocr["lines"],
-        )
-
-        doc_type = DocumentType(side_cls["document_type"])
-        side = CardSide(side_cls["side"])
-        self._add_gender_fallback(merged_ocr, variants, side)
-
-        extraction_ocr = self._add_sparse_origin_candidates(
-            merged_ocr, variants, doc_type, side
-        )
-        extraction = extract_fields_for_side(
-            doc_type=doc_type,
-            side=side,
-            merged_ocr=extraction_ocr,
-            page_index=page_index,
-            card_shape=processed_card.shape[:2],
-        )
-
+    @staticmethod
+    def _to_sparse_dict(item: OCRLineItem, engine_tag: str = "tesseract_sparse") -> Dict[str, Any]:
         return {
-            "page": page_index,
-            "card_detected": card_detected,
-            "card_quad": quad_pts,
-            "rotation_applied_deg": rotation_angle,
-            "quality": quality_info,
-            "sharpness": sharpness_info,
-            "classification": side_cls,
-            "document_type": doc_type,
-            "side": side,
-            "merged_ocr": merged_ocr,
-            "mean_ocr_confidence": round(mean_ocr_conf, 4),
-            "extraction": extraction,
+            "text": item.text,
+            "bbox": item.bbox,
+            "confidence": item.confidence,
+            "selected_engine": engine_tag,
+            "tesseract_text": item.text,
+            "tesseract_confidence": item.confidence,
+            "vietocr_text": None,
+            "vietocr_confidence": None,
+            "agreement": None,
+        }
+
+    def _add_sparse_recovery_candidates(
+        self,
+        extraction_ocr: Dict[str, Any],
+        variants: Dict[str, np.ndarray],
+        doc_type: DocumentType,
+        side: CardSide,
+        initial_extraction: Dict[str, Any],
+        card_shape: Tuple[int, int],
+    ) -> Dict[str, Any]:
+        """Supplement missed or low-confidence fields using sparse layout and CLAHE band OCR."""
+        if not self.tesseract.available or side not in (CardSide.FRONT, CardSide.BACK):
+            return extraction_ocr
+
+        fields = initial_extraction.get("fields", {})
+        field_conf = initial_extraction.get("field_confidence", {})
+        need_recovery = False
+        if side == CardSide.FRONT:
+            need_recovery = (
+                "full_name" not in fields
+                or field_conf.get("full_name", 0.0) < 0.72
+                or "date_of_birth" not in fields
+                or "nationality" not in fields
+                or (
+                    doc_type == DocumentType.CITIZEN_ID_CARD
+                    and "permanent_residence" not in fields
+                )
+            )
+        elif side == CardSide.BACK:
+            if doc_type == DocumentType.CITIZEN_ID_CARD:
+                need_recovery = (
+                    "personal_identification" not in fields
+                    or "issue_date" not in fields
+                )
+            elif doc_type == DocumentType.IDENTITY_CARD:
+                need_recovery = any(
+                    k not in fields
+                    for k in (
+                        "place_of_residence",
+                        "place_of_birth_registration",
+                        "issue_date",
+                    )
+                )
+
+        if not need_recovery:
+            return extraction_ocr
+
+        existing_lines = list(extraction_ocr.get("lines", []))
+        supplemental: List[Dict[str, Any]] = []
+        card_h, card_w = card_shape[:2]
+
+        def _append_items(items: List[OCRLineItem], tag: str) -> None:
+            for item in items:
+                if _is_fixed_card_label(item.text):
+                    continue
+                if _has_substantial_label_overlap(
+                    item.bbox, existing_lines, [], _ALL_FIELD_LABELS
+                ):
+                    continue
+                if any(
+                    _bbox_iou(item.bbox, ln["bbox"]) >= 0.65
+                    and normalize_vietnamese(item.text) == normalize_vietnamese(ln["text"])
+                    for ln in existing_lines
+                ):
+                    continue
+                entry = self._to_sparse_dict(item, tag)
+                supplemental.append(entry)
+                existing_lines.append(entry)
+
+        sparse_items = self.tesseract.recognize_sparse_layout(variants["color_sharp"])
+        _append_items(sparse_items, "tesseract_sparse")
+
+        if side == CardSide.FRONT and (
+            "nationality" not in fields or "date_of_birth" not in fields
+        ):
+            y_start = int(card_h * 0.36)
+            y_end = max(y_start + 20, int(card_h * 0.75))
+            mid_band = variants["clahe_gray"][y_start:y_end, 0:card_w]
+            if mid_band.size:
+                mid_items = self.tesseract._recognize_lines(mid_band, psm=6)
+                shifted = [
+                    OCRLineItem(
+                        text=it.text,
+                        bbox=[it.bbox[0], it.bbox[1] + y_start, it.bbox[2], it.bbox[3] + y_start],
+                        confidence=it.confidence,
+                        engine=it.engine,
+                        confidence_method=it.confidence_method,
+                    )
+                    for it in mid_items
+                ]
+                _append_items(shifted, "tesseract_clahe_band")
+
+        if side == CardSide.BACK and (
+            "personal_identification" not in fields
+            or "issue_date" not in fields
+            or (
+                doc_type == DocumentType.IDENTITY_CARD
+                and "place_of_residence" not in fields
+            )
+        ):
+            y_end = max(30, int(card_h * 0.48))
+            top_band = variants["clahe_gray"][0:y_end, 0:card_w]
+            if top_band.size:
+                up = cv2.resize(
+                    top_band, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_CUBIC
+                )
+                top_items = self.tesseract._recognize_lines(up, psm=6)
+                scaled = [
+                    OCRLineItem(
+                        text=it.text,
+                        bbox=[
+                            int(round(it.bbox[0] / 1.5)),
+                            int(round(it.bbox[1] / 1.5)),
+                            int(round(it.bbox[2] / 1.5)),
+                            int(round(it.bbox[3] / 1.5)),
+                        ],
+                        confidence=it.confidence,
+                        engine=it.engine,
+                        confidence_method=it.confidence_method,
+                    )
+                    for it in top_items
+                ]
+                _append_items(scaled, "tesseract_clahe_upper")
+
+        if not supplemental:
+            return extraction_ocr
+        extra_text = "\n".join(x["text"] for x in supplemental)
+        merged_text = "\n".join(
+            filter(None, [extraction_ocr.get("merged_text", ""), extra_text])
+        )
+        return {
+            **extraction_ocr,
+            "lines": sorted(
+                existing_lines, key=lambda item: (item["bbox"][1], item["bbox"][0])
+            ),
+            "merged_text": merged_text,
         }
 
     def _analyze_single_page(
@@ -3434,6 +4010,8 @@ class VietnamIDCardChecker:
         warped_bgr, card_detected, quad_pts = detect_and_warp_card(raw_bgr)
         if card_detected:
             warped_bgr = _strip_card_warp_margin(warped_bgr)
+        else:
+            warped_bgr, _ = _deskew_card_image(warped_bgr)
         oriented_bgr, rotation_angle = auto_orient_card(warped_bgr)
         target_width = self.quality_config.reference_width_px
         variants = build_ocr_image_variants(
@@ -3478,6 +4056,22 @@ class VietnamIDCardChecker:
             page_index=page_index,
             card_shape=processed_card.shape[:2],
         )
+        recovered_ocr = self._add_sparse_recovery_candidates(
+            extraction_ocr,
+            variants,
+            doc_type,
+            side,
+            extraction,
+            processed_card.shape[:2],
+        )
+        if recovered_ocr is not extraction_ocr:
+            extraction = extract_fields_for_side(
+                doc_type=doc_type,
+                side=side,
+                merged_ocr=recovered_ocr,
+                page_index=page_index,
+                card_shape=processed_card.shape[:2],
+            )
 
         return {
             "page": page_index,
