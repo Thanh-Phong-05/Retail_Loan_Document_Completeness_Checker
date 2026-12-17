@@ -85,7 +85,7 @@ public class DossierGovernanceController {
         return ResponseEntity.ok(exceptionReviewService.getExceptions(applicationId, authentication));
     }
 
-    @GetMapping("/decision-history")
+    @GetMapping("/governance/decision-history")
     public ResponseEntity<?> getDecisionHistory(
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             Authentication authentication
