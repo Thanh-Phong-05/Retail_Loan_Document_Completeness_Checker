@@ -1,11 +1,18 @@
 from pathlib import Path
 import sys
 import tempfile
-from typing import Literal
+from typing import Literal, Optional
 
+import cv2
+import numpy as np
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from pydantic import AliasChoices, BaseModel, Field
+
+try:
+    import fitz  # PyMuPDF
+except ImportError:
+    fitz = None
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
@@ -28,6 +35,12 @@ class AnalyzeRequest(BaseModel):
     applicationId: str
     dossierVersion: int
     files: list[FileData]
+    statementMonths: int = Field(
+        default=3,
+        ge=1,
+        le=24,
+        validation_alias=AliasChoices("statementMonths", "requiredStatementMonths", "periodMonths"),
+    )
 
 
 DocumentClass = Literal[
@@ -44,6 +57,9 @@ FileStatus = Literal[
     "BLURRY",
     "PERIOD_GAP",
     "MISSING_SIGNATURE",
+    "ENCRYPTED",
+    "CORRUPT",
+    "UNSUPPORTED",
     "UNKNOWN",
 ]
 
@@ -67,6 +83,8 @@ class OcrFileResult(BaseModel):
     reason: str
     pages: list[OcrPageResult]
     error: str | None
+    reviewHint: str | None = None
+    signatureHintOnly: bool | None = None
 
 
 class AnalyzeResponse(BaseModel):
@@ -76,7 +94,7 @@ class AnalyzeResponse(BaseModel):
 
 
 app = FastAPI(title="Retail Loan AI Analyzer API")
-statement_checker = StatementContractChecker()
+statement_checker = StatementContractChecker(default_required_months=3)
 
 _SUPPORTED_STATUSES = {
     "PENDING",
@@ -85,6 +103,9 @@ _SUPPORTED_STATUSES = {
     "BLURRY",
     "PERIOD_GAP",
     "MISSING_SIGNATURE",
+    "ENCRYPTED",
+    "CORRUPT",
+    "UNSUPPORTED",
     "UNKNOWN",
 }
 _SUPPORTED_DOCUMENT_CLASSES = {
@@ -102,6 +123,9 @@ _STATUS_PRIORITY = {
     "PERIOD_GAP": 4,
     "MISSING_BACK_SIDE": 5,
     "UNKNOWN": 6,
+    "UNSUPPORTED": 7,
+    "CORRUPT": 8,
+    "ENCRYPTED": 9,
 }
 _STATUS_REASONS = {
     "PENDING": "Chưa hoàn tất kiểm tra tài liệu.",
@@ -109,11 +133,135 @@ _STATUS_REASONS = {
     "MISSING_BACK_SIDE": "Thiếu mặt sau CCCD/CMND.",
     "BLURRY": "Tài liệu bị mờ hoặc không đủ rõ để kiểm tra.",
     "PERIOD_GAP": "Sao kê lương bị thiếu kỳ.",
-    "MISSING_SIGNATURE": "Không tìm thấy chữ ký hoặc dấu mộc bắt buộc.",
+    "MISSING_SIGNATURE": "Không tìm thấy từ khóa vùng ký/đóng dấu; cần cán bộ kiểm tra.",
+    "ENCRYPTED": "Tệp PDF được đặt mật khẩu bảo vệ. Vui lòng gỡ mật khẩu trước khi tải lên.",
+    "CORRUPT": "Tệp rỗng hoặc bị hỏng cấu trúc, không thể đọc được.",
+    "UNSUPPORTED": "Định dạng tệp không được hỗ trợ.",
     "UNKNOWN": "Không nhận diện được tài liệu; cần rà soát thủ công.",
 }
 _MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024
 _MAX_UPLOAD_REQUEST_BYTES = 100 * 1024 * 1024
+_BLUR_LAPLACIAN_THRESHOLD = 100.0
+
+
+def inspect_input_file(file_path: str | Path, file_name: str | None = None) -> dict:
+    """Kiểm tra an toàn trước khi chạy OCR: UNSUPPORTED / CORRUPT / ENCRYPTED / BLURRY."""
+    path = Path(file_path)
+    name = file_name or path.name
+    suffix = path.suffix.lower()
+
+    if suffix not in SUPPORTED:
+        return {
+            "ok": False,
+            "fileStatus": "UNSUPPORTED",
+            "reason": f"Định dạng không hỗ trợ: {suffix or 'unknown'} ({name}).",
+            "error": "UNSUPPORTED_FILE_TYPE",
+        }
+
+    if not path.exists() or not path.is_file():
+        return {
+            "ok": False,
+            "fileStatus": "CORRUPT",
+            "reason": f"Không tìm thấy tệp hoặc đường dẫn không hợp lệ: {name}.",
+            "error": "FILE_NOT_FOUND",
+        }
+
+    try:
+        size = path.stat().st_size
+    except OSError as exc:
+        return {
+            "ok": False,
+            "fileStatus": "CORRUPT",
+            "reason": f"Không thể truy cập tệp {name}: {exc}",
+            "error": "FILE_STAT_ERROR",
+        }
+
+    if size == 0:
+        return {
+            "ok": False,
+            "fileStatus": "CORRUPT",
+            "reason": f"Tệp rỗng (0 byte): {name}.",
+            "error": "EMPTY_FILE",
+        }
+
+    if suffix == ".pdf":
+        if fitz is None:
+            return {"ok": True}
+        doc = None
+        try:
+            doc = fitz.open(str(path))
+            if doc.needs_pass:
+                return {
+                    "ok": False,
+                    "fileStatus": "ENCRYPTED",
+                    "reason": "Tệp PDF được đặt mật khẩu bảo vệ.",
+                    "error": "PDF_ENCRYPTED",
+                }
+            if len(doc) == 0:
+                return {
+                    "ok": False,
+                    "fileStatus": "CORRUPT",
+                    "reason": "Tệp PDF không có trang nào.",
+                    "error": "PDF_NO_PAGES",
+                }
+            pix = doc[0].get_pixmap(dpi=120)
+            arr = np.frombuffer(pix.samples, dtype=np.uint8).reshape(
+                pix.height, pix.width, pix.n
+            )
+            gray = (
+                cv2.cvtColor(arr, cv2.COLOR_RGB2GRAY)
+                if pix.n == 3
+                else cv2.cvtColor(arr, cv2.COLOR_RGBA2GRAY)
+            )
+            lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if lap_var < _BLUR_LAPLACIAN_THRESHOLD:
+                return {
+                    "ok": False,
+                    "fileStatus": "BLURRY",
+                    "reason": f"Trang đầu PDF bị mờ (Laplacian={lap_var:.2f} < {_BLUR_LAPLACIAN_THRESHOLD:.0f}).",
+                    "error": None,
+                }
+        except Exception as exc:
+            msg = str(exc).lower()
+            if "encrypt" in msg or "password" in msg or "pass" in msg:
+                return {
+                    "ok": False,
+                    "fileStatus": "ENCRYPTED",
+                    "reason": "Tệp PDF được đặt mật khẩu bảo vệ.",
+                    "error": "PDF_ENCRYPTED",
+                }
+            return {
+                "ok": False,
+                "fileStatus": "CORRUPT",
+                "reason": f"Tệp PDF bị hỏng cấu trúc: {name}.",
+                "error": f"PDF_CORRUPT: {type(exc).__name__}",
+            }
+        finally:
+            if doc is not None:
+                try:
+                    doc.close()
+                except Exception:
+                    pass
+    else:
+        img = cv2.imread(str(path))
+        if img is None or img.size == 0:
+            return {
+                "ok": False,
+                "fileStatus": "CORRUPT",
+                "reason": f"Tệp ảnh bị hỏng hoặc không thể giải mã: {name}.",
+                "error": "IMAGE_CORRUPT",
+            }
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        if lap_var < _BLUR_LAPLACIAN_THRESHOLD:
+            return {
+                "ok": False,
+                "fileStatus": "BLURRY",
+                "reason": f"Ảnh bị mờ (Laplacian={lap_var:.2f} < {_BLUR_LAPLACIAN_THRESHOLD:.0f}).",
+                "error": None,
+            }
+
+    return {"ok": True}
 
 
 def _normalize_status(status: object) -> str:
@@ -123,11 +271,7 @@ def _normalize_status(status: object) -> str:
 
 def _normalize_document_class(document_class: object) -> str:
     normalized = str(document_class or "UNKNOWN").strip().upper()
-    return (
-        normalized
-        if normalized in _SUPPORTED_DOCUMENT_CLASSES
-        else "UNKNOWN"
-    )
+    return normalized if normalized in _SUPPORTED_DOCUMENT_CLASSES else "UNKNOWN"
 
 
 def _normalize_page_anchor(value: object, fallback: int | None) -> int | None:
@@ -187,9 +331,7 @@ def _checker_outcome(check_result: dict, pages: list[dict]) -> dict:
         check_result = {}
     status = _normalize_status(check_result.get("status"))
     fallback_anchor = pages[0]["pageAnchor"] if pages else None
-    raw_anchor = check_result.get(
-        "pageAnchor", check_result.get("page_anchor")
-    )
+    raw_anchor = check_result.get("pageAnchor", check_result.get("page_anchor"))
     reason = check_result.get("reason") or check_result.get("details")
     if not isinstance(reason, str) or not reason.strip():
         reason = _STATUS_REASONS[status]
@@ -203,6 +345,8 @@ def _checker_outcome(check_result: dict, pages: list[dict]) -> dict:
         ),
         "pageAnchor": _normalize_page_anchor(raw_anchor, fallback_anchor),
         "reason": reason.strip(),
+        "reviewHint": check_result.get("review_hint") or check_result.get("reviewHint"),
+        "signatureHintOnly": check_result.get("signature_hint_only"),
     }
 
 
@@ -211,19 +355,21 @@ def _analyze_file(
     analysis: dict,
     statement_check: dict | None = None,
     grouped_id_result: dict | None = None,
+    statement_months: int = 3,
 ) -> OcrFileResult:
     pages = analysis.get("pages") or []
     response_pages = [_page_result(page) for page in pages]
 
     if analysis.get("error"):
+        err_status = _normalize_status(analysis.get("fileStatus") or "UNKNOWN")
         return OcrFileResult(
             fileId=file.fileId,
             fileName=file.fileName,
             sha256=analysis.get("sha256"),
-            fileStatus="UNKNOWN",
+            fileStatus=err_status,
             missingPeriod=None,
             pageAnchor=response_pages[0].pageAnchor if response_pages else None,
-            reason="Không thể xử lý tệp bằng OCR.",
+            reason=analysis.get("reason") or _STATUS_REASONS[err_status],
             pages=response_pages,
             error=analysis["error"],
         )
@@ -238,8 +384,12 @@ def _analyze_file(
     missing_months = []
     for document_class, classified_pages in pages_by_class.items():
         if document_class == "BANK_STATEMENT":
-            check = statement_check or statement_checker.check_statement(
-                classified_pages
+            check = (
+                statement_check
+                if statement_check is not None
+                else statement_checker.check_statement(
+                    classified_pages, required_months=statement_months
+                )
             )
             outcome = _checker_outcome(check, classified_pages)
             outcomes.append(outcome)
@@ -257,25 +407,22 @@ def _analyze_file(
                 )
             else:
                 check_result = grouped_id_result
-            outcomes.append(
-                _checker_outcome(check_result, classified_pages)
-            )
+            outcomes.append(_checker_outcome(check_result, classified_pages))
 
     fallback_page = next(
         (page for page in response_pages if page.needsReview),
         response_pages[0] if response_pages else None,
     )
     selected = (
-        max(
-            outcomes,
-            key=lambda outcome: _STATUS_PRIORITY[outcome["fileStatus"]],
-        )
+        max(outcomes, key=lambda outcome: _STATUS_PRIORITY[outcome["fileStatus"]])
         if outcomes
         else {
             "fileStatus": "UNKNOWN",
             "missingPeriod": None,
             "pageAnchor": fallback_page.pageAnchor if fallback_page else None,
             "reason": _STATUS_REASONS["UNKNOWN"],
+            "reviewHint": None,
+            "signatureHintOnly": None,
         }
     )
     return OcrFileResult(
@@ -288,10 +435,16 @@ def _analyze_file(
         reason=selected["reason"],
         pages=response_pages,
         error=None,
+        reviewHint=selected.get("reviewHint"),
+        signatureHintOnly=selected.get("signatureHintOnly"),
     )
 
 
-def _analyze_files(files: list[FileData], analyses: list[dict]) -> list[OcrFileResult]:
+def _analyze_files(
+    files: list[FileData],
+    analyses: list[dict],
+    statement_months: int = 3,
+) -> list[OcrFileResult]:
     if len(analyses) != len(files):
         raise RuntimeError("Classifier result count does not match request file count")
 
@@ -313,7 +466,9 @@ def _analyze_files(files: list[FileData], analyses: list[dict]) -> list[OcrFileR
         if page["documentClass"] == "BANK_STATEMENT"
     ]
     statement_check = (
-        statement_checker.check_statement(statement_pages)
+        statement_checker.check_statement(
+            statement_pages, required_months=statement_months
+        )
         if statement_pages
         else None
     )
@@ -340,43 +495,24 @@ def _analyze_files(files: list[FileData], analyses: list[dict]) -> list[OcrFileR
         and any(page["documentClass"] == "UNKNOWN" for page in analysis["pages"])
     ]
     has_unknown_id_candidate = bool(unknown_id_candidate_indices)
-    grouped_id_indices = pure_id_indices
-    if has_unknown_id_candidate:
-        grouped_id_indices = sorted(
-            set(pure_id_indices) | set(unknown_id_candidate_indices)
-        )
+    grouped_id_indices = (
+        sorted(set(pure_id_indices) | set(unknown_id_candidate_indices))
+        if has_unknown_id_candidate
+        else pure_id_indices
+    )
 
     grouped_id_result = None
-    if len(grouped_id_indices) > 1 or (
-        grouped_id_indices and has_unknown_id_candidate
-    ):
-        grouped_id_result = check_id_card(
-            [files[index].filePath for index in grouped_id_indices],
-            include_ocr_text=False,
-        )
-        checker_page_anchors = grouped_id_result.get("pageAnchor")
-        if not isinstance(checker_page_anchors, dict):
-            checker_page_anchors = grouped_id_result.get("page_anchor")
-        if not isinstance(checker_page_anchors, dict):
-            checker_page_anchors = {}
-        detected_id_pages = {
-            int(page_anchor)
-            for side in ("front", "back")
-            for page_anchor in (checker_page_anchors.get(side) or [])
-            if str(page_anchor).isdigit()
-        }
-        page_offset = 0
-        for index in grouped_id_indices:
-            for page in normalized_analyses[index]["pages"]:
-                # The ID checker reports zero-based page indices across its inputs.
-                global_page_index = page_offset + page["pageAnchor"] - 1
-                if (
-                    global_page_index in detected_id_pages
-                    and page["documentClass"] == "UNKNOWN"
-                ):
-                    page["documentClass"] = "NATIONAL_ID"
-                    page["needsReview"] = False
-            page_offset += len(normalized_analyses[index]["pages"])
+    if len(grouped_id_indices) > 1 or (grouped_id_indices and has_unknown_id_candidate):
+        try:
+            grouped_id_result = check_id_card(
+                [files[index].filePath for index in grouped_id_indices],
+                include_ocr_text=False,
+            )
+        except Exception as exc:
+            grouped_id_result = {
+                "status": "UNKNOWN",
+                "reason": f"Không thể xử lý CCCD: {type(exc).__name__}",
+            }
 
     return [
         _analyze_file(
@@ -386,6 +522,7 @@ def _analyze_files(files: list[FileData], analyses: list[dict]) -> list[OcrFileR
             grouped_id_result=(
                 grouped_id_result if index in grouped_id_indices else None
             ),
+            statement_months=statement_months,
         )
         for index, (file, analysis) in enumerate(
             zip(files, normalized_analyses, strict=True)
@@ -393,24 +530,70 @@ def _analyze_files(files: list[FileData], analyses: list[dict]) -> list[OcrFileR
     ]
 
 
+def _run_safe_batch(
+    request_files: list[FileData],
+    statement_months: int = 3,
+) -> list[OcrFileResult]:
+    """Chạy pre-check từng tệp; tuyệt đối không văng 500 với tệp mã hóa/hỏng/rỗng."""
+    valid_files: list[FileData] = []
+    valid_indices: list[int] = []
+    results_map: dict[int, OcrFileResult] = {}
+
+    for idx, f in enumerate(request_files):
+        check = inspect_input_file(f.filePath, f.fileName)
+        if not check["ok"]:
+            results_map[idx] = OcrFileResult(
+                fileId=f.fileId,
+                fileName=f.fileName,
+                sha256=None,
+                fileStatus=check["fileStatus"],
+                missingPeriod=None,
+                pageAnchor=1 if check["fileStatus"] == "BLURRY" else None,
+                reason=check["reason"],
+                pages=[],
+                error=check.get("error"),
+            )
+        else:
+            valid_indices.append(idx)
+            valid_files.append(f)
+
+    if valid_files:
+        try:
+            analyses = process_documents(valid_files)
+            analyzed_results = _analyze_files(
+                valid_files, analyses, statement_months=statement_months
+            )
+            for idx, res in zip(valid_indices, analyzed_results, strict=True):
+                results_map[idx] = res
+        except Exception as exc:
+            for idx in valid_indices:
+                f = request_files[idx]
+                results_map[idx] = OcrFileResult(
+                    fileId=f.fileId,
+                    fileName=f.fileName,
+                    sha256=None,
+                    fileStatus="CORRUPT",
+                    missingPeriod=None,
+                    pageAnchor=None,
+                    reason=f"Lỗi xử lý tệp an toàn: {type(exc).__name__}",
+                    pages=[],
+                    error=str(exc),
+                )
+
+    return [results_map[i] for i in range(len(request_files))]
+
+
 @app.post("/api/ai/analyze", response_model=AnalyzeResponse)
 async def analyze_dossier(request: AnalyzeRequest) -> AnalyzeResponse:
     if not request.files:
         raise HTTPException(status_code=400, detail="No files were provided")
 
-    for file in request.files:
-        if not Path(file.filePath).is_file():
-            raise HTTPException(
-                status_code=404,
-                detail=f"File not found: {file.fileName}",
-            )
-
-    analyses = process_documents(request.files)
-
     return AnalyzeResponse(
         applicationId=request.applicationId,
         dossierVersion=request.dossierVersion,
-        results=_analyze_files(request.files, analyses),
+        results=_run_safe_batch(
+            request.files, statement_months=request.statementMonths
+        ),
     )
 
 
@@ -418,22 +601,34 @@ async def analyze_dossier(request: AnalyzeRequest) -> AnalyzeResponse:
 async def analyze_uploaded_files(
     applicationId: str = Form(...),
     dossierVersion: int = Form(...),
+    statementMonths: int = Form(3),
     files: list[UploadFile] = File(...),
 ) -> AnalyzeResponse:
     if not files:
         raise HTTPException(status_code=400, detail="No files were provided")
 
+    statement_months = max(1, min(24, int(statementMonths)))
     total_bytes = 0
-    request_files = []
+    request_files: list[FileData] = []
+    pre_results: dict[int, OcrFileResult] = {}
+
     with tempfile.TemporaryDirectory(prefix="retail-loan-ai-") as temp_dir:
         for index, upload in enumerate(files):
-            file_name = Path(upload.filename or "").name
+            file_name = Path(upload.filename or f"upload-{index + 1}").name
             suffix = Path(file_name).suffix.lower()
             if suffix not in SUPPORTED:
-                raise HTTPException(
-                    status_code=415,
-                    detail=f"Unsupported file type: {file_name or index + 1}",
+                pre_results[index] = OcrFileResult(
+                    fileId=f"upload-{index + 1}",
+                    fileName=file_name,
+                    sha256=None,
+                    fileStatus="UNSUPPORTED",
+                    missingPeriod=None,
+                    pageAnchor=None,
+                    reason=f"Định dạng không hỗ trợ: {suffix or 'unknown'}.",
+                    pages=[],
+                    error="UNSUPPORTED_FILE_TYPE",
                 )
+                continue
 
             destination = Path(temp_dir) / f"upload-{index + 1}{suffix}"
             file_bytes = 0
@@ -454,26 +649,42 @@ async def analyze_uploaded_files(
                     output.write(chunk)
 
             if file_bytes == 0:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"File is empty: {file_name}",
+                pre_results[index] = OcrFileResult(
+                    fileId=f"upload-{index + 1}",
+                    fileName=file_name,
+                    sha256=None,
+                    fileStatus="CORRUPT",
+                    missingPeriod=None,
+                    pageAnchor=None,
+                    reason=f"Tệp rỗng (0 byte): {file_name}.",
+                    pages=[],
+                    error="EMPTY_FILE",
                 )
+                continue
 
             request_files.append(
                 FileData(
                     fileId=f"upload-{index + 1}",
-                    fileName=file_name or f"upload-{index + 1}{suffix}",
+                    fileName=file_name,
                     filePath=str(destination),
                 )
             )
 
-        analyses = process_documents(request_files)
-        results = _analyze_files(request_files, analyses)
+        batch_results = (
+            _run_safe_batch(request_files, statement_months=statement_months)
+            if request_files
+            else []
+        )
+
+    merged: list[OcrFileResult] = []
+    batch_iter = iter(batch_results)
+    for index in range(len(files)):
+        merged.append(pre_results[index] if index in pre_results else next(batch_iter))
 
     return AnalyzeResponse(
         applicationId=applicationId,
         dossierVersion=dossierVersion,
-        results=results,
+        results=merged,
     )
 
 
