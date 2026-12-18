@@ -21,6 +21,7 @@ import com.example.retail_loan_document_completeness_checker.services.DossierPer
 import com.example.retail_loan_document_completeness_checker.services.DurableConfirmCoordinator;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
 import com.example.retail_loan_document_completeness_checker.services.StoredFile;
+import io.camunda.zeebe.client.ZeebeClient;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -53,8 +54,14 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-@SpringBootTest(properties = {"app.camunda.enabled=true", "app.camunda.confirm-recovery-ms=600000",
-        "spring.datasource.url=jdbc:h2:mem:durable-confirm;MODE=MSSQLServer;DB_CLOSE_DELAY=-1"})
+@SpringBootTest(properties = {
+        "app.camunda.enabled=true",
+        "app.camunda.confirm-recovery-ms=600000",
+        "camunda.client.zeebe.enabled=false",
+        "zeebe.client.enabled=false",
+        "zeebe.client.worker.override.ocr-check.enabled=false",
+        "spring.datasource.url=jdbc:h2:mem:durable-confirm;MODE=MSSQLServer;DB_CLOSE_DELAY=-1"
+})
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class DurableConfirmFlowTests {
@@ -70,6 +77,7 @@ class DurableConfirmFlowTests {
     @MockitoBean ConfirmCaseScope scope;
     @MockitoBean ConfirmReviewFactsSource reviewFacts;
     @MockitoBean Camunda85UserTaskClient tasks;
+    @MockitoBean ZeebeClient zeebeClient;
     @MockitoSpyBean AuditLogRepository auditSpy;
 
     @Test

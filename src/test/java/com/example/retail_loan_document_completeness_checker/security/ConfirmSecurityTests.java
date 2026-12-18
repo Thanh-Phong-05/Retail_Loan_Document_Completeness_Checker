@@ -124,6 +124,12 @@ class ConfirmSecurityTests {
     @Test
     void dossierGetRemainsPublicInApiSecurityChain() throws Exception {
         mockMvc.perform(get("/api/v1/dossiers"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
+        mockMvc.perform(get("/api/v1/dossiers")
+                        .with(user("reviewer").authorities(
+                                new SimpleGrantedAuthority("ROLE_REVIEWER"),
+                                new SimpleGrantedAuthority("LENDER_DEFAULT"))))
                 .andExpect(status().isOk());
     }
 

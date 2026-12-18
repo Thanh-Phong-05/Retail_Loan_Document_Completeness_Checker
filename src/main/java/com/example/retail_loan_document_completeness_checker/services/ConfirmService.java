@@ -9,9 +9,11 @@ import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DecisionHistory;
 import com.example.retail_loan_document_completeness_checker.models.DecisionType;
+import com.example.retail_loan_document_completeness_checker.models.DossierDecisionHistory;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DecisionHistoryRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DossierDecisionHistoryRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
@@ -37,7 +39,9 @@ public class ConfirmService {
     private final ObjectProvider<ConfirmWorkflowGateway> workflowGateways;
     private final ObjectProvider<DecisionHistoryRepository> decisionHistories;
     private final ConfirmEligibilityService eligibility = new ConfirmEligibilityService();
-    private final LenderContextResolver lenderContextResolver = new LenderContextResolver();
+
+    private LenderContextResolver lenderContextResolver = new LenderContextResolver();
+    private ObjectProvider<DossierDecisionHistoryRepository> dossierDecisionHistoryRepositoryProvider;
 
     @Autowired
     public ConfirmService(ConfirmAuthorizationService authorization,
@@ -67,6 +71,19 @@ public class ConfirmService {
                           ObjectProvider<ConfirmWorkflowGateway> workflowGateways) {
         this(authorization, applications, versions, auditLogs, persistedFacts,
                 reviewFactsSources, workflowGateways, null);
+    }
+
+    @Autowired(required = false)
+    public void setLenderContextResolver(LenderContextResolver lenderContextResolver) {
+        if (lenderContextResolver != null) {
+            this.lenderContextResolver = lenderContextResolver;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setDossierDecisionHistoryRepositoryProvider(
+            ObjectProvider<DossierDecisionHistoryRepository> provider) {
+        this.dossierDecisionHistoryRepositoryProvider = provider;
     }
 
     @Transactional
@@ -155,9 +172,11 @@ public class ConfirmService {
         }
 
         Instant now = Instant.now();
+        String resolvedLenderId = LenderContextResolver.normalizeLenderId(application.getLenderId());
         application.setCompletenessStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
         application.clearActiveStaleState();
         applications.saveAndFlush(application);
+
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
         audit.setAction("DOSSIER_CONFIRMED");
@@ -165,12 +184,13 @@ public class ConfirmService {
         audit.setCreatedAt(now);
         audit.setApplication(application);
         auditLogs.saveAndFlush(audit);
+
         DecisionHistoryRepository historyRepo = decisionHistories != null ? decisionHistories.getIfAvailable() : null;
         if (historyRepo != null) {
             DecisionHistory decisionRecord = new DecisionHistory();
             decisionRecord.setDecisionId(UUID.randomUUID().toString());
             decisionRecord.setApplication(application);
-            decisionRecord.setLenderId(DossierStaleService.DEFAULT_LENDER_ID);
+            decisionRecord.setLenderId(resolvedLenderId);
             decisionRecord.setDossierVersion((int) currentVersion);
             decisionRecord.setDecisionType(DecisionType.SNAPSHOT_VERIFIED);
             decisionRecord.setDecisionStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
@@ -180,6 +200,34 @@ public class ConfirmService {
             decisionRecord.setDecidedAt(now);
             historyRepo.saveAndFlush(decisionRecord);
         }
+
+        DossierDecisionHistoryRepository govRepo = dossierDecisionHistoryRepositoryProvider != null
+                ? dossierDecisionHistoryRepositoryProvider.getIfAvailable()
+                : null;
+        if (govRepo != null) {
+            String actorRole = actor.getAuthorities() == null
+                    ? "ROLE_STAFF"
+                    : actor.getAuthorities().stream()
+                    .map(a -> a.getAuthority())
+                    .filter(a -> a != null && a.startsWith("ROLE_"))
+                    .findFirst()
+                    .orElse("ROLE_STAFF");
+            DossierDecisionHistory govRecord = new DossierDecisionHistory();
+            govRecord.setDecisionId(UUID.randomUUID().toString());
+            govRecord.setApplicationId(applicationId);
+            govRecord.setDossierVersion((int) currentVersion);
+            govRecord.setLenderId(resolvedLenderId);
+            govRecord.setDecisionType("DOSSIER_CONFIRMED");
+            govRecord.setActorId(actorId);
+            govRecord.setActorRole(actorRole);
+            govRecord.setReasonCode("READY_FOR_CREDIT_REVIEW");
+            govRecord.setComment(request.note() != null && request.note().length() > 1000
+                    ? request.note().substring(0, 1000)
+                    : request.note());
+            govRecord.setCreatedAt(now);
+            govRepo.save(govRecord);
+        }
+
         return new ConfirmDossierResponse(applicationId, currentVersion,
                 CompletenessStatus.READY_FOR_CREDIT_REVIEW, audit.getAuditLogId(), now,
                 "VERIFIED_NO_OPEN_TASK");

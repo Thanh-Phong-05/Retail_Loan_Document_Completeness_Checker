@@ -14,8 +14,10 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.time.Instant;
 import java.util.List;
@@ -23,6 +25,8 @@ import java.util.List;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.csrf;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -57,6 +61,8 @@ class DossierStaleControllerTests {
         given(staleService.markStale(eq("APP-2026-007"), any(), any())).willReturn(response);
 
         mockMvc.perform(post("/api/v1/dossiers/APP-2026-007/invalidate")
+                        .with(officer())
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -85,6 +91,8 @@ class DossierStaleControllerTests {
         given(staleService.reopenReview(eq("APP-2026-007"), any(), any())).willReturn(response);
 
         mockMvc.perform(post("/api/v1/dossiers/APP-2026-007/reopen-review")
+                        .with(officer())
+                        .with(csrf())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -103,7 +111,7 @@ class DossierStaleControllerTests {
     @Test
     void decisionHistoryEndpointReturnsReadOnlyList() throws Exception {
         Instant readyAt = Instant.parse("2026-12-15T02:00:00Z");
-        given(staleService.getDecisionHistory("APP-2026-007", "LENDER_HCM_01")).willReturn(List.of(
+        given(staleService.getDecisionHistory(eq("APP-2026-007"), eq("LENDER_HCM_01"), any())).willReturn(List.of(
                 new DecisionHistoryItem(
                         "dec-0900", "APP-2026-007", "LENDER_HCM_01", 1,
                         DecisionType.SNAPSHOT_VERIFIED, CompletenessStatus.READY_FOR_CREDIT_REVIEW,
@@ -113,6 +121,7 @@ class DossierStaleControllerTests {
         ));
 
         mockMvc.perform(get("/api/v1/dossiers/APP-2026-007/decision-history")
+                        .with(officer())
                         .param("lenderId", "LENDER_HCM_01"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
@@ -120,5 +129,12 @@ class DossierStaleControllerTests {
                 .andExpect(jsonPath("$[0].decisionType").value("SNAPSHOT_VERIFIED"))
                 .andExpect(jsonPath("$[0].decisionStatus").value("READY_FOR_CREDIT_REVIEW"))
                 .andExpect(jsonPath("$[0].readOnly").value(true));
+    }
+
+    private RequestPostProcessor officer() {
+        return user("officer").authorities(
+                new SimpleGrantedAuthority("ROLE_OFFICER"),
+                new SimpleGrantedAuthority("LENDER_HCM_01")
+        );
     }
 }

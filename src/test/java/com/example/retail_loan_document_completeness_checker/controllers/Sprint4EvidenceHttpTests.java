@@ -9,6 +9,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
@@ -71,7 +72,13 @@ class Sprint4EvidenceHttpTests {
                 case "customer-synthetic" -> "CUSTOMER";
                 default -> throw new UsernameNotFoundException("Unknown test identity");
             };
-            return User.withUsername(username).password("{noop}" + PASSWORD).roles(role).build();
+            return User.withUsername(username)
+                    .password("{noop}" + PASSWORD)
+                    .authorities(
+                            new SimpleGrantedAuthority("ROLE_" + role),
+                            new SimpleGrantedAuthority("LENDER_DEFAULT")
+                    )
+                    .build();
         };
     }
 
@@ -242,7 +249,7 @@ class Sprint4EvidenceHttpTests {
         fields.put("applicantName", "Synthetic Borrower");
         if (manifest) {
             fields.put("expectedFileCount", expectedCount);
-            fields.put("lenderId", "SYNTHETIC-BANK");
+            fields.put("lenderId", "LENDER_DEFAULT");
             fields.put("policyVersion", "POLICY-TEST");
         }
         String properties = "--" + boundary + "\r\nContent-Disposition: form-data; name=\""
@@ -257,7 +264,8 @@ class Sprint4EvidenceHttpTests {
             parts.add(file.content());
         }
         parts.add(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
-        return send(request(BASE + "/" + route, "customer-synthetic")
+        String actor = manifest ? "officer-synthetic" : "customer-synthetic";
+        return send(request(BASE + "/" + route, actor)
                 .header("Content-Type", "multipart/form-data; boundary=" + boundary)
                 .POST(HttpRequest.BodyPublishers.ofByteArrays(parts)).build());
     }

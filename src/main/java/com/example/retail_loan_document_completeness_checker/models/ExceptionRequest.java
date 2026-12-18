@@ -29,7 +29,7 @@ public class ExceptionRequest {
     @Column(name = "justification", nullable = false, length = 1000)
     private String justification;
 
-    // PENDING_APPROVAL | APPROVED | REJECTED
+    // PENDING_APPROVAL | APPROVED | REJECTED | EXPIRED
     @Column(name = "status", nullable = false, length = 30)
     private String status = "PENDING_APPROVAL";
 
@@ -56,6 +56,9 @@ public class ExceptionRequest {
 
     @Column(name = "checker_decided_at")
     private Instant checkerDecidedAt;
+
+    @Column(name = "expires_at")
+    private Instant expiresAt;
 
     @Column(name = "snapshot_sha256", length = 64)
     private String snapshotSha256;
@@ -103,6 +106,9 @@ public class ExceptionRequest {
 
     public Instant getCheckerDecidedAt() { return checkerDecidedAt; }
     public void setCheckerDecidedAt(Instant checkerDecidedAt) { this.checkerDecidedAt = checkerDecidedAt; }
+
+    public Instant getExpiresAt() { return expiresAt; }
+    public void setExpiresAt(Instant expiresAt) { this.expiresAt = expiresAt; }
 
     public String getSnapshotSha256() { return snapshotSha256; }
     public void setSnapshotSha256(String snapshotSha256) { this.snapshotSha256 = snapshotSha256; }

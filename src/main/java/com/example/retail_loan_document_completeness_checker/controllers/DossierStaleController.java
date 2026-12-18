@@ -4,10 +4,14 @@ import com.example.retail_loan_document_completeness_checker.dto.DecisionHistory
 import com.example.retail_loan_document_completeness_checker.dto.MarkStaleRequest;
 import com.example.retail_loan_document_completeness_checker.dto.ReopenReviewRequest;
 import com.example.retail_loan_document_completeness_checker.dto.StaleStatusResponse;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
+import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
 import com.example.retail_loan_document_completeness_checker.services.DossierStaleService;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
@@ -21,6 +25,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.List;
+import java.util.Map;
 
 @Validated
 @RestController
@@ -33,39 +38,109 @@ public class DossierStaleController {
         this.staleService = staleService;
     }
 
+    public record PolicyChangedRequest(
+            @NotBlank @Size(max = 50) String newPolicyVersion,
+            @Size(max = 500) String reasonDetail
+    ) {}
+
     @PostMapping(value = "/{applicationId}/invalidate", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<StaleStatusResponse> invalidate(
-            @PathVariable
-            @Size(max = 50)
-            @Pattern(regexp = "[A-Za-z0-9_-]+")
-            String applicationId,
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             @Valid @RequestBody MarkStaleRequest request,
             Authentication authentication
     ) {
+        requireStaffWrite(authentication);
         return ResponseEntity.ok(staleService.markStale(applicationId, request, authentication));
     }
 
     @PostMapping(value = "/{applicationId}/reopen-review", consumes = MediaType.APPLICATION_JSON_VALUE)
     public ResponseEntity<StaleStatusResponse> reopenReview(
-            @PathVariable
-            @Size(max = 50)
-            @Pattern(regexp = "[A-Za-z0-9_-]+")
-            String applicationId,
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             @Valid @RequestBody ReopenReviewRequest request,
             Authentication authentication
     ) {
+        requireStaffWrite(authentication);
         return ResponseEntity.ok(staleService.reopenReview(applicationId, request, authentication));
+    }
+
+    @PostMapping(value = "/{applicationId}/stale/policy-changed", consumes = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<?> policyChanged(
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
+            @Valid @RequestBody PolicyChangedRequest request,
+            Authentication authentication
+    ) {
+        requireStaffWrite(authentication);
+        return staleService.triggerPolicyVersionChanged(
+                        applicationId, request.newPolicyVersion(), request.reasonDetail(), authentication)
+                .<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.ok(Map.of(
+                        "applicationId", applicationId,
+                        "markedStale", false,
+                        "reason", "Dossier is not READY_FOR_CREDIT_REVIEW"
+                )));
+    }
+
+    @PostMapping("/{applicationId}/stale/check-expired")
+    public ResponseEntity<?> checkExpired(
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
+            Authentication authentication
+    ) {
+        requireStaffRead(authentication);
+        return staleService.checkAndMarkExpiredExceptions(applicationId, authentication)
+                .<ResponseEntity<?>>map(ResponseEntity::ok)
+                .orElseGet(() -> ResponseEntity.ok(Map.of(
+                        "applicationId", applicationId,
+                        "markedStale", false,
+                        "reason", "No active approved exception expired on a READY_FOR_CREDIT_REVIEW dossier"
+                )));
     }
 
     @GetMapping("/{applicationId}/decision-history")
     public ResponseEntity<List<DecisionHistoryItem>> decisionHistory(
-            @PathVariable
-            @Size(max = 50)
-            @Pattern(regexp = "[A-Za-z0-9_-]+")
-            String applicationId,
-            @RequestParam(name = "lenderId", required = false)
-            String lenderId
+            @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
+            @RequestParam(name = "lenderId", required = false) String lenderId,
+            Authentication authentication
     ) {
-        return ResponseEntity.ok(staleService.getDecisionHistory(applicationId, lenderId));
+        requireStaffRead(authentication);
+        return ResponseEntity.ok(staleService.getDecisionHistory(applicationId, lenderId, authentication));
+    }
+
+    private void requireStaffWrite(Authentication authentication) {
+        if (!PersistedDossierFileScope.isIdentified(authentication)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to update dossier STALE state"
+            );
+        }
+        boolean allowed = PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER");
+        if (!allowed) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "STALE_ACCESS_DENIED",
+                    "Only OFFICER or REVIEWER can invalidate or reopen dossiers"
+            );
+        }
+    }
+
+    private void requireStaffRead(Authentication authentication) {
+        if (!PersistedDossierFileScope.isIdentified(authentication)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to access decision history"
+            );
+        }
+        boolean allowed = PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER")
+                || PersistedDossierFileScope.hasRole(authentication, "CHECKER");
+        if (!allowed) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "STALE_ACCESS_DENIED",
+                    "Only OFFICER, REVIEWER, or CHECKER can access decision history"
+            );
+        }
     }
 }

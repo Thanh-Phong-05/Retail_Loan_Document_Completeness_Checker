@@ -10,6 +10,8 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
 
+import java.util.Locale;
+
 @Component
 public class LenderContextResolver {
 
@@ -26,52 +28,92 @@ public class LenderContextResolver {
         String headerLender = extractLenderFromRequestHeader();
 
         if (authorityLender != null) {
-            if (headerLender != null && !authorityLender.equalsIgnoreCase(headerLender)) {
-                throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "CROSS_LENDER_HEADER_MISMATCH");
+            if (headerLender != null && !sameLender(authorityLender, headerLender)) {
+                throw new DossierFileAccessException(
+                        HttpStatus.FORBIDDEN,
+                        "CROSS_LENDER_HEADER_MISMATCH",
+                        "X-Lender-Id header does not match authenticated lender claim"
+                );
             }
             return authorityLender;
         }
-        if (headerLender != null) {
-            return headerLender;
+        if (headerLender != null && !sameLender(DEFAULT_LENDER_ID, headerLender)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "CROSS_LENDER_HEADER_MISMATCH",
+                    "X-Lender-Id header cannot override default lender scope without a lender claim"
+            );
         }
         return DEFAULT_LENDER_ID;
     }
 
     public void requireSameLender(String resourceLenderId) {
-        String actorLender = resolveCurrentLenderId();
-        String targetLender = normalizeLenderId(resourceLenderId);
-        if (!actorLender.equalsIgnoreCase(targetLender)) {
-            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "CROSS_LENDER_ACCESS_DENIED");
-        }
+        requireSameLender(SecurityContextHolder.getContext().getAuthentication(), resourceLenderId);
     }
 
     public void requireSameLender(Authentication authentication, String resourceLenderId) {
         String actorLender = resolveLenderId(authentication);
-        String targetLender = normalizeLenderId(resourceLenderId);
-        if (!actorLender.equalsIgnoreCase(targetLender)) {
-            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "CROSS_LENDER_ACCESS_DENIED");
+        if (!sameLender(actorLender, resourceLenderId)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "CROSS_LENDER_ACCESS_DENIED",
+                    "Cross-lender access to this resource is forbidden"
+            );
         }
+    }
+
+    public static boolean sameLender(String left, String right) {
+        return canonicalKey(left).equalsIgnoreCase(canonicalKey(right));
     }
 
     public static String normalizeLenderId(String raw) {
         if (raw == null || raw.isBlank()) {
             return DEFAULT_LENDER_ID;
         }
-        return raw.trim().toUpperCase();
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
+        if ("DEFAULT_LENDER".equals(upper)) {
+            return DEFAULT_LENDER_ID;
+        }
+        return upper;
+    }
+
+    public static String toAuthority(String raw) {
+        String normalized = normalizeLenderId(raw);
+        return normalized.startsWith(LENDER_AUTHORITY_PREFIX)
+                ? normalized
+                : LENDER_AUTHORITY_PREFIX + normalized;
+    }
+
+    private static String canonicalKey(String raw) {
+        String normalized = normalizeLenderId(raw);
+        if (normalized.startsWith(LENDER_AUTHORITY_PREFIX)
+                && normalized.length() > LENDER_AUTHORITY_PREFIX.length()) {
+            return normalized.substring(LENDER_AUTHORITY_PREFIX.length());
+        }
+        return normalized;
     }
 
     private String extractLenderFromAuthorities(Authentication authentication) {
         if (authentication == null || authentication.getAuthorities() == null) {
             return null;
         }
+        String resolved = null;
         for (GrantedAuthority authority : authentication.getAuthorities()) {
             String value = authority.getAuthority();
             if (value != null && value.startsWith(LENDER_AUTHORITY_PREFIX)
                     && value.length() > LENDER_AUTHORITY_PREFIX.length()) {
-                return value.substring(LENDER_AUTHORITY_PREFIX.length()).trim().toUpperCase();
+                String candidate = normalizeLenderId(value);
+                if (resolved != null && !sameLender(resolved, candidate)) {
+                    throw new DossierFileAccessException(
+                            HttpStatus.FORBIDDEN,
+                            "AMBIGUOUS_LENDER_CLAIM",
+                            "Authenticated principal has conflicting lender claims"
+                    );
+                }
+                resolved = candidate;
             }
         }
-        return null;
+        return resolved;
     }
 
     private String extractLenderFromRequestHeader() {
@@ -83,10 +125,14 @@ public class LenderContextResolver {
         if (header == null || header.isBlank()) {
             return null;
         }
-        String cleaned = header.trim().toUpperCase();
+        String cleaned = header.trim().toUpperCase(Locale.ROOT);
         if (!cleaned.matches("[A-Z0-9_-]{1,50}")) {
-            throw new DossierFileAccessException(HttpStatus.BAD_REQUEST, "INVALID_LENDER_ID");
+            throw new DossierFileAccessException(
+                    HttpStatus.BAD_REQUEST,
+                    "INVALID_LENDER_ID",
+                    "X-Lender-Id header format is invalid"
+            );
         }
-        return cleaned;
+        return normalizeLenderId(cleaned);
     }
 }

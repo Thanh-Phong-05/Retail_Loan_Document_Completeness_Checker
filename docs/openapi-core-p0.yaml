@@ -1,0 +1,187 @@
+openapi: 3.0.3
+info:
+  title: Retail Loan Document Completeness Checker — Core P0 API
+  version: 1.0.0
+  description: >
+    Đặc tả các endpoint lõi P0.
+    Mã ngân hàng mặc định thống nhất: LENDER_DEFAULT.
+    Ánh xạ tên bảng DB: ExtractedFieldVerifications tương ứng ExtractedFields.
+    Phản hồi lỗi tuân theo chuẩn RFC 7807 (ProblemDetail).
+servers:
+  - url: http://localhost:8080
+paths:
+  /api/v1/dossiers:
+    get:
+      summary: Danh sách hồ sơ theo phạm vi ngân hàng / chủ sở hữu
+      parameters:
+        - name: applicantName
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+        "401":
+          description: Authentication required (ProblemDetail)
+  /api/v1/dossiers/{applicationId}/fields:
+    get:
+      summary: Xem các trường trích xuất 3 lớp (raw, normalized, verified)
+      parameters:
+        - $ref: "#/components/parameters/ApplicationId"
+        - name: version
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+      responses:
+        "200":
+          description: Danh sách trường 3 lớp
+        "401":
+          description: Authentication required
+        "403":
+          description: Cross-lender or role denied
+  /api/v1/dossiers/{applicationId}/fields/ai:
+    post:
+      summary: Nạp kết quả trích xuất AI (luôn đặt verifiedValue = null, UNVERIFIED)
+      parameters:
+        - $ref: "#/components/parameters/ApplicationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dossierVersion, fields]
+              properties:
+                dossierVersion:
+                  type: integer
+                  minimum: 0
+                fields:
+                  type: array
+                  maxItems: 15
+                  items:
+                    type: object
+                    required: [fieldKey]
+                    properties:
+                      fileId: { type: string, maxLength: 50 }
+                      docType: { type: string, maxLength: 50 }
+                      fieldKey: { type: string, maxLength: 100 }
+                      fieldLabel: { type: string, maxLength: 200 }
+                      rawValue: { type: string, maxLength: 1000 }
+                      normalizedValue: { type: string, maxLength: 1000 }
+                      pageNumber: { type: integer, minimum: 1 }
+                      confidence: { type: number, minimum: 0 }
+      responses:
+        "201":
+          description: Created
+        "403":
+          description: Forbidden
+        "409":
+          description: Dossier already confirmed
+  /api/v1/dossiers/{applicationId}/fields/verify:
+    patch:
+      summary: Cán bộ OFFICER/REVIEWER xác minh hoặc chỉnh sửa lớp 3 (verifiedValue)
+      parameters:
+        - $ref: "#/components/parameters/ApplicationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fields]
+              properties:
+                dossierVersion:
+                  type: integer
+                  minimum: 1
+                fields:
+                  type: array
+                  items:
+                    type: object
+                    required: [fieldKey]
+                    properties:
+                      fieldKey: { type: string, maxLength: 100 }
+                      verifiedValue: { type: string, maxLength: 1000 }
+                      verificationStatus:
+                        type: string
+                        enum: [VERIFIED, MODIFIED, REJECTED]
+      responses:
+        "200":
+          description: OK
+        "403":
+          description: Forbidden
+  /api/v1/dossiers/{applicationId}/governance/exceptions:
+    post:
+      summary: Tạo yêu cầu ngoại lệ (Maker)
+      parameters:
+        - $ref: "#/components/parameters/ApplicationId"
+      responses:
+        "201":
+          description: Created (PENDING_APPROVAL, expiresAt = +14d)
+        "400":
+          description: Statutory obligation cannot be waived
+        "403":
+          description: MAKER_ROLE_REQUIRED or CROSS_LENDER_ACCESS_DENIED
+  /api/v1/dossiers/{applicationId}/governance/exceptions/{exceptionId}/decision:
+    post:
+      summary: Duyệt / từ chối ngoại lệ (chỉ ROLE_CHECKER khác Maker)
+      parameters:
+        - $ref: "#/components/parameters/ApplicationId"
+        - name: exceptionId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+        "403":
+          description: CHECKER_ROLE_REQUIRED or MAKER_CHECKER_SAME_USER_FORBIDDEN
+        "409":
+          description: EXCEPTION_EXPIRED or EXCEPTION_ALREADY_DECIDED
+  /api/v1/dossiers/{applicationId}/stale/policy-changed:
+    post:
+      summary: Kích hoạt STALE do POLICY_VERSION_CHANGED
+      parameters:
+        - $ref: "#/components/parameters/ApplicationId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [newPolicyVersion]
+              properties:
+                newPolicyVersion: { type: string, maxLength: 50 }
+                reasonDetail: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: OK
+  /api/v1/dossiers/{applicationId}/stale/check-expired:
+    post:
+      summary: Quét ngoại lệ đã hết hạn và chuyển STALE (EVIDENCE_OR_EXCEPTION_EXPIRED)
+      parameters:
+        - $ref: "#/components/parameters/ApplicationId"
+      responses:
+        "200":
+          description: OK
+  /api/v1/dossiers/{applicationId}/decision-history:
+    get:
+      summary: Lịch sử quyết định bất biến (đã khóa lender_id)
+      parameters:
+        - $ref: "#/components/parameters/ApplicationId"
+      responses:
+        "200":
+          description: OK
+        "403":
+          description: Cross-lender or role denied
+components:
+  parameters:
+    ApplicationId:
+      name: applicationId
+      in: path
+      required: true
+      schema:
+        type: string
+        maxLength: 50
+        pattern: "[A-Za-z0-9_-]+"
