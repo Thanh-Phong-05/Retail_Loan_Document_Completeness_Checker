@@ -33,15 +33,34 @@ import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 @Service
 public class ExceptionReviewService {
 
     private static final Logger log = LoggerFactory.getLogger(ExceptionReviewService.class);
+    private static final int AUDIT_DETAILS_MAX_LENGTH = 1000;
+    private static final int DEFAULT_EXPIRY_DAYS = 14;
+
+    private static final Set<String> STATUTORY_BLOCKED_TYPES = Set.of(
+            "NATIONAL_ID",
+            "MISSING_NATIONAL_ID",
+            "CCCD",
+            "CMND",
+            "ID_CARD",
+            "IDENTITY_DOCUMENT",
+            "MISSING_IDENTITY",
+            "KYC_MANDATORY",
+            "AML_MANDATORY",
+            "STATUTORY_MANDATORY",
+            "LEGAL_MANDATORY"
+    );
 
     private final ApplicationRepository applicationRepository;
     private final DossierVersionRepository dossierVersionRepository;
@@ -75,9 +94,6 @@ public class ExceptionReviewService {
         this.lenderContextResolver = lenderContextResolver;
     }
 
-    /**
-     * Cấp 1 (Maker): Cán bộ thẩm định gửi yêu cầu duyệt ngoại lệ -> đẩy biến reviewAction = "ESCALATED" sang Camunda.
-     */
     @Transactional
     public ExceptionRequestDto requestException(
             String applicationId,
@@ -85,6 +101,26 @@ public class ExceptionReviewService {
             Authentication actor
     ) {
         requireMakerRole(actor);
+        if (request == null) {
+            throw new IllegalArgumentException("Exception request body must not be null");
+        }
+        if (request.exceptionType() == null || request.exceptionType().isBlank()) {
+            throw new IllegalArgumentException("exceptionType must not be blank");
+        }
+        if (request.justification() == null || request.justification().isBlank()) {
+            throw new IllegalArgumentException("justification must not be blank");
+        }
+
+        String normalizedType = request.exceptionType().trim().toUpperCase(Locale.ROOT);
+        if (isStatutoryRequirement(normalizedType)) {
+            throw new ConfirmException(
+                    HttpStatus.BAD_REQUEST,
+                    "STATUTORY_EXCEPTION_FORBIDDEN",
+                    "Statutory requirement exception forbidden",
+                    "Mandatory legal or identity requirements such as " + normalizedType + " cannot be waived by exception"
+            );
+        }
+
         Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         lenderContextResolver.requireSameLender(actor, application.getLenderId());
@@ -105,18 +141,20 @@ public class ExceptionReviewService {
 
         Instant now = Instant.now();
         String makerRole = PersistedDossierFileScope.hasRole(actor, "REVIEWER") ? "ROLE_REVIEWER" : "ROLE_OFFICER";
+        String appLenderId = LenderContextResolver.normalizeLenderId(application.getLenderId());
 
         ExceptionRequest entity = new ExceptionRequest();
         entity.setExceptionId(UUID.randomUUID().toString());
         entity.setApplicationId(applicationId);
         entity.setDossierVersion(targetVersion);
-        entity.setLenderId(application.getLenderId());
-        entity.setExceptionType(request.exceptionType().trim().toUpperCase());
+        entity.setLenderId(appLenderId);
+        entity.setExceptionType(normalizedType);
         entity.setJustification(request.justification().trim());
         entity.setStatus("PENDING_APPROVAL");
         entity.setMakerUserId(actor.getName());
         entity.setMakerRole(makerRole);
         entity.setMakerSubmittedAt(now);
+        entity.setExpiresAt(now.plus(Duration.ofDays(DEFAULT_EXPIRY_DAYS)));
         entity.setSnapshotSha256(snapshotSha256);
         exceptionRepository.saveAndFlush(entity);
 
@@ -130,7 +168,7 @@ public class ExceptionReviewService {
         history.setDecisionId(UUID.randomUUID().toString());
         history.setApplicationId(applicationId);
         history.setDossierVersion(targetVersion);
-        history.setLenderId(application.getLenderId());
+        history.setLenderId(appLenderId);
         history.setDecisionType("EXCEPTION_REQUESTED");
         history.setActorId(actor.getName());
         history.setActorRole(makerRole);
@@ -144,8 +182,8 @@ public class ExceptionReviewService {
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
         audit.setAction("EXCEPTION_REQUESTED");
-        audit.setDetails("Maker " + actor.getName() + " escalated exception [" + entity.getExceptionType()
-                + "] on version " + targetVersion);
+        audit.setDetails(truncate("Maker " + actor.getName() + " escalated exception [" + entity.getExceptionType()
+                + "] on version " + targetVersion + " (expiresAt=" + entity.getExpiresAt() + ")", AUDIT_DETAILS_MAX_LENGTH));
         audit.setCreatedAt(now);
         audit.setApplication(application);
         auditLogRepository.save(audit);
@@ -153,10 +191,6 @@ public class ExceptionReviewService {
         return toDto(entity, camundaVar);
     }
 
-    /**
-     * Cấp 2 (Checker): Phê duyệt hoặc từ chối ngoại lệ.
-     * Bắt buộc Maker != Checker (4-eyes principle) và gửi exceptionAction = "EXCEPTION_APPROVED" | "EXCEPTION_REJECTED" sang Camunda.
-     */
     @Transactional
     public ExceptionRequestDto decideException(
             String applicationId,
@@ -165,6 +199,9 @@ public class ExceptionReviewService {
             Authentication actor
     ) {
         requireCheckerRole(actor);
+        if (request == null) {
+            throw new IllegalArgumentException("Exception decision body must not be null");
+        }
         Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         lenderContextResolver.requireSameLender(actor, application.getLenderId());
@@ -173,8 +210,12 @@ public class ExceptionReviewService {
                 .orElseThrow(() -> new ConfirmException(HttpStatus.NOT_FOUND, "EXCEPTION_NOT_FOUND",
                         "Exception request not found", "No exception request found with id " + exceptionId));
 
-        if (!application.getLenderId().equalsIgnoreCase(entity.getLenderId())) {
-            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "CROSS_LENDER_ACCESS_DENIED");
+        if (!LenderContextResolver.sameLender(application.getLenderId(), entity.getLenderId())) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "CROSS_LENDER_ACCESS_DENIED",
+                    "Cross-lender access to this exception request is forbidden"
+            );
         }
 
         if (!"PENDING_APPROVAL".equals(entity.getStatus())) {
@@ -182,15 +223,25 @@ public class ExceptionReviewService {
                     "Exception already decided", "This exception request has already been resolved");
         }
 
-        // Nguyên tắc Maker - Checker: Người tạo yêu cầu tuyệt đối không được tự phê duyệt
-        if (entity.getMakerUserId().equalsIgnoreCase(actor.getName())) {
-            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "MAKER_CHECKER_SAME_USER_FORBIDDEN");
+        Instant now = Instant.now();
+        if (entity.getExpiresAt() != null && entity.getExpiresAt().isBefore(now)) {
+            entity.setStatus("EXPIRED");
+            exceptionRepository.saveAndFlush(entity);
+            throw new ConfirmException(HttpStatus.CONFLICT, "EXCEPTION_EXPIRED",
+                    "Exception expired", "This exception request has expired and cannot be approved");
+        }
+
+        if (entity.getMakerUserId() != null && entity.getMakerUserId().equalsIgnoreCase(actor.getName())) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "MAKER_CHECKER_SAME_USER_FORBIDDEN",
+                    "The maker who created an exception request cannot approve or reject it"
+            );
         }
 
         String normalizedDecision = normalizeDecision(request.decision());
         boolean approved = "EXCEPTION_APPROVED".equals(normalizedDecision);
 
-        Instant now = Instant.now();
         entity.setStatus(approved ? "APPROVED" : "REJECTED");
         entity.setCheckerUserId(actor.getName());
         entity.setCheckerRole("ROLE_CHECKER");
@@ -198,10 +249,13 @@ public class ExceptionReviewService {
         entity.setCheckerDecidedAt(now);
         exceptionRepository.saveAndFlush(entity);
 
-        application.setCompletenessStatus(
-                approved ? CompletenessStatus.REVIEW_NEEDED : CompletenessStatus.INCOMPLETE
-        );
-        applicationRepository.save(application);
+        if (application.getCompletenessStatus() != CompletenessStatus.STALE
+                && application.getCompletenessStatus() != CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+            application.setCompletenessStatus(
+                    approved ? CompletenessStatus.REVIEW_NEEDED : CompletenessStatus.INCOMPLETE
+            );
+            applicationRepository.save(application);
+        }
 
         String camundaVar = "exceptionAction=" + normalizedDecision;
         publishCamundaVariablesIfActive(applicationId, entity.getDossierVersion(), Map.of(
@@ -213,7 +267,7 @@ public class ExceptionReviewService {
         history.setDecisionId(UUID.randomUUID().toString());
         history.setApplicationId(applicationId);
         history.setDossierVersion(entity.getDossierVersion());
-        history.setLenderId(application.getLenderId());
+        history.setLenderId(LenderContextResolver.normalizeLenderId(entity.getLenderId()));
         history.setDecisionType(normalizedDecision);
         history.setActorId(actor.getName());
         history.setActorRole("ROLE_CHECKER");
@@ -227,8 +281,9 @@ public class ExceptionReviewService {
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
         audit.setAction(normalizedDecision);
-        audit.setDetails("Checker " + actor.getName() + " decided " + normalizedDecision
-                + " for exception " + exceptionId + " (maker=" + entity.getMakerUserId() + ")");
+        audit.setDetails(truncate("Checker " + actor.getName() + " decided " + normalizedDecision
+                        + " for exception " + exceptionId + " (maker=" + entity.getMakerUserId() + ")",
+                AUDIT_DETAILS_MAX_LENGTH));
         audit.setCreatedAt(now);
         audit.setApplication(application);
         auditLogRepository.save(audit);
@@ -238,6 +293,7 @@ public class ExceptionReviewService {
 
     @Transactional(readOnly = true)
     public List<ExceptionRequestDto> getExceptions(String applicationId, Authentication actor) {
+        requireStaffReadRole(actor);
         Application application = applicationRepository.findById(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         lenderContextResolver.requireSameLender(actor, application.getLenderId());
@@ -250,6 +306,7 @@ public class ExceptionReviewService {
 
     @Transactional(readOnly = true)
     public List<DecisionHistoryDto> getDecisionHistory(String applicationId, Authentication actor) {
+        requireStaffReadRole(actor);
         Application application = applicationRepository.findById(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         lenderContextResolver.requireSameLender(actor, application.getLenderId());
@@ -294,11 +351,20 @@ public class ExceptionReviewService {
                 });
     }
 
+    private static boolean isStatutoryRequirement(String normalizedType) {
+        return STATUTORY_BLOCKED_TYPES.contains(normalizedType)
+                || normalizedType.contains("NATIONAL_ID")
+                || normalizedType.contains("CCCD")
+                || normalizedType.contains("CMND")
+                || normalizedType.contains("STATUTORY")
+                || normalizedType.contains("LEGAL_MANDATORY");
+    }
+
     private String normalizeDecision(String raw) {
         if (raw == null || raw.isBlank()) {
             throw new IllegalArgumentException("Decision must not be blank");
         }
-        String upper = raw.trim().toUpperCase();
+        String upper = raw.trim().toUpperCase(Locale.ROOT);
         if ("APPROVED".equals(upper) || "EXCEPTION_APPROVED".equals(upper)) {
             return "EXCEPTION_APPROVED";
         }
@@ -308,23 +374,59 @@ public class ExceptionReviewService {
         throw new IllegalArgumentException("Unsupported exception decision: " + raw);
     }
 
+    private void requireStaffReadRole(Authentication actor) {
+        if (!PersistedDossierFileScope.isIdentified(actor)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to access governance records"
+            );
+        }
+        boolean allowed = PersistedDossierFileScope.hasRole(actor, "OFFICER")
+                || PersistedDossierFileScope.hasRole(actor, "REVIEWER")
+                || PersistedDossierFileScope.hasRole(actor, "CHECKER");
+        if (!allowed) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "STAFF_ROLE_REQUIRED",
+                    "Only OFFICER, REVIEWER, or CHECKER can access governance records"
+            );
+        }
+    }
+
     private void requireMakerRole(Authentication actor) {
         if (!PersistedDossierFileScope.isIdentified(actor)) {
-            throw new DossierFileAccessException(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED");
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to submit an exception request"
+            );
         }
         boolean allowed = PersistedDossierFileScope.hasRole(actor, "REVIEWER")
                 || PersistedDossierFileScope.hasRole(actor, "OFFICER");
         if (!allowed) {
-            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "MAKER_ROLE_REQUIRED");
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "MAKER_ROLE_REQUIRED",
+                    "Only OFFICER or REVIEWER can submit an exception request"
+            );
         }
     }
 
     private void requireCheckerRole(Authentication actor) {
         if (!PersistedDossierFileScope.isIdentified(actor)) {
-            throw new DossierFileAccessException(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED");
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to decide an exception request"
+            );
         }
         if (!PersistedDossierFileScope.hasRole(actor, "CHECKER")) {
-            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "CHECKER_ROLE_REQUIRED");
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "CHECKER_ROLE_REQUIRED",
+                    "Only CHECKER can approve or reject an exception request"
+            );
         }
     }
 
@@ -336,6 +438,13 @@ public class ExceptionReviewService {
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .map(DossierVersion::getVersionNumber)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
     }
 
     private ExceptionRequestDto toDto(ExceptionRequest e, String camundaVariableSent) {

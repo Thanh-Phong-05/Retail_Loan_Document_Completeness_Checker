@@ -7,6 +7,7 @@ import com.example.retail_loan_document_completeness_checker.dto.ReopenReviewReq
 import com.example.retail_loan_document_completeness_checker.dto.StaleStatusResponse;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
 import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DecisionHistory;
@@ -98,7 +99,7 @@ class DossierStaleFlowTests {
         DecisionHistory morningDecision = new DecisionHistory();
         morningDecision.setDecisionId("DEC-0900-READY");
         morningDecision.setApplication(app);
-        morningDecision.setLenderId("LENDER_HCM_01");
+        morningDecision.setLenderId(DossierStaleService.DEFAULT_LENDER_ID);
         morningDecision.setDossierVersion(1);
         morningDecision.setDecisionType(DecisionType.SNAPSHOT_VERIFIED);
         morningDecision.setDecisionStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
@@ -129,16 +130,20 @@ class DossierStaleFlowTests {
         assertThat(history.get(0).previousDecisionId()).isEqualTo("DEC-0900-READY");
         assertThat(history.get(0).readOnly()).isTrue();
         assertThat(history.get(1).decisionId()).isEqualTo("DEC-0900-READY");
-        assertThat(history.get(1).lenderId()).isEqualTo("LENDER_HCM_01");
+        assertThat(history.get(1).lenderId()).isEqualTo(DossierStaleService.DEFAULT_LENDER_ID);
         assertThat(history.get(1).decisionType()).isEqualTo(DecisionType.SNAPSHOT_VERIFIED);
         assertThat(history.get(1).decisionStatus()).isEqualTo(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
         assertThat(history.get(1).note()).contains("09:00");
         assertThat(history.get(1).readOnly()).isTrue();
 
-        // Lọc theo lenderId chỉ trả bản ghi thuộc tổ chức đó
-        assertThat(staleService.getDecisionHistory("APP-2026-007", "LENDER_HCM_01"))
+        // Lọc đúng lenderId trả đủ bản ghi; khác lenderId bị chặn 403
+        assertThat(staleService.getDecisionHistory("APP-2026-007", DossierStaleService.DEFAULT_LENDER_ID))
                 .extracting(DecisionHistoryItem::decisionId)
-                .containsExactly("DEC-0900-READY");
+                .hasSize(2)
+                .contains("DEC-0900-READY");
+        assertThatThrownBy(() -> staleService.getDecisionHistory("APP-2026-007", "LENDER_HCM_01"))
+                .isInstanceOf(DossierFileAccessException.class)
+                .hasMessageContaining("Cross-lender");
 
         // Nút/luồng xác nhận bàn giao bị khóa khi đang STALE
         assertThatThrownBy(() -> confirmService.confirm(
@@ -296,18 +301,27 @@ class DossierStaleFlowTests {
         app.setCompletenessStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
         applicationRepository.saveAndFlush(app);
 
-        var triggered = staleService.triggerFileAddedOrReplaced(
+        assertThatThrownBy(() -> staleService.triggerFileAddedOrReplaced(
                 "APP-TRIGGER-01",
                 List.of("LABOR_CONTRACT"),
                 "Khách hàng thay thế Hợp đồng lao động qua luồng upload tách biệt",
                 "LENDER_HN_02",
+                OFFICER_AUTH
+        )).isInstanceOf(DossierFileAccessException.class)
+                .hasMessageContaining("Cross-lender");
+
+        var triggered = staleService.triggerFileAddedOrReplaced(
+                "APP-TRIGGER-01",
+                List.of("LABOR_CONTRACT"),
+                "Khách hàng thay thế Hợp đồng lao động qua luồng upload tách biệt",
+                DossierStaleService.DEFAULT_LENDER_ID,
                 OFFICER_AUTH
         );
 
         assertThat(triggered).isPresent();
         assertThat(triggered.get().currentStatus()).isEqualTo(CompletenessStatus.STALE);
         assertThat(triggered.get().staleReasonCode()).isEqualTo(StaleReasonCode.FILE_ADDED_OR_REPLACED);
-        assertThat(triggered.get().decisionHistory().get(0).lenderId()).isEqualTo("LENDER_HN_02");
+        assertThat(triggered.get().decisionHistory().get(0).lenderId()).isEqualTo(DossierStaleService.DEFAULT_LENDER_ID);
         assertThat(triggered.get().decisionHistory().get(0).decisionType()).isEqualTo(DecisionType.MARKED_STALE);
     }
 

@@ -1,37 +1,72 @@
 package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.models.Application;
+import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
+import com.example.retail_loan_document_completeness_checker.models.DossierSnapshot;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
+import com.example.retail_loan_document_completeness_checker.models.ExtractedFieldVerification;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DossierSnapshotRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.ExceptionRequestRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.ExtractedFieldVerificationRepository;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.annotation.Profile;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Set;
 
 @Service
 @Profile("!test")
 public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSource {
 
+    private static final Set<String> ACCEPTED_FIELD_STATUSES = Set.of("VERIFIED", "MODIFIED");
+
     private final ApplicationRepository applicationRepository;
     private final DossierVersionRepository dossierVersionRepository;
+    private final ObjectProvider<ExtractedFieldVerificationRepository> fieldRepositories;
+    private final ObjectProvider<DossierSnapshotRepository> snapshotRepositories;
+    private final ObjectProvider<ExceptionRequestRepository> exceptionRepositories;
 
-    public DatabaseConfirmReviewFactsSource(ApplicationRepository applicationRepository,
-                                            DossierVersionRepository dossierVersionRepository) {
+    @Autowired
+    public DatabaseConfirmReviewFactsSource(
+            ApplicationRepository applicationRepository,
+            DossierVersionRepository dossierVersionRepository,
+            ObjectProvider<ExtractedFieldVerificationRepository> fieldRepositories,
+            ObjectProvider<DossierSnapshotRepository> snapshotRepositories,
+            ObjectProvider<ExceptionRequestRepository> exceptionRepositories
+    ) {
         this.applicationRepository = applicationRepository;
         this.dossierVersionRepository = dossierVersionRepository;
+        this.fieldRepositories = fieldRepositories;
+        this.snapshotRepositories = snapshotRepositories;
+        this.exceptionRepositories = exceptionRepositories;
+    }
+
+    public DatabaseConfirmReviewFactsSource(
+            ApplicationRepository applicationRepository,
+            DossierVersionRepository dossierVersionRepository
+    ) {
+        this(applicationRepository, dossierVersionRepository, null, null, null);
     }
 
     @Override
     @Transactional(readOnly = true)
     public ReviewFacts read(String applicationId, long dossierVersion) {
+        if (dossierVersion <= 0 || dossierVersion > Integer.MAX_VALUE) {
+            return null;
+        }
         Application application = applicationRepository.findById(applicationId).orElse(null);
         if (application == null) {
             return null;
@@ -43,11 +78,48 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
             return null;
         }
 
+        int targetVersion = (int) dossierVersion;
+        String appLender = LenderContextResolver.normalizeLenderId(application.getLenderId());
+        List<DocumentFile> documents = version.getDocuments();
+
+        boolean manifestProcessingComplete = documents != null
+                && !documents.isEmpty()
+                && documents.stream().noneMatch(d -> d.getStatus() == DocStatus.PENDING);
+        boolean noKnownSourceChange = application.getCompletenessStatus() != CompletenessStatus.STALE;
+
+        ExtractedFieldVerificationRepository fieldRepo = fieldRepositories != null ? fieldRepositories.getIfAvailable() : null;
+        List<ExtractedFieldVerification> fields = fieldRepo != null
+                ? fieldRepo.findByApplicationIdAndDossierVersionOrderByPageNumberAscFieldKeyAsc(applicationId, targetVersion)
+                : List.of();
+        boolean criticalFieldsVerified = fieldRepo != null
+                && !fields.isEmpty()
+                && fields.stream().allMatch(f -> isFieldHumanVerified(f, appLender));
+
+        DossierSnapshotRepository snapshotRepo = snapshotRepositories != null ? snapshotRepositories.getIfAvailable() : null;
+        DossierSnapshot snapshotEntity = snapshotRepo != null
+                ? snapshotRepo.findByApplicationIdAndDossierVersion(applicationId, targetVersion).orElse(null)
+                : null;
+
+        boolean snapshotAttested = false;
         String manifestHash = "db-manifest-" + version.getDossierVersionId();
+        if (snapshotEntity != null
+                && "SEALED".equalsIgnoreCase(snapshotEntity.getStatus())
+                && snapshotEntity.getSnapshotSha256() != null
+                && !snapshotEntity.getSnapshotSha256().isBlank()
+                && appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(snapshotEntity.getLenderId()))
+                && allFieldsMatchLender(fields, appLender)) {
+            DossierSnapshotService.SnapshotComputation recomputed =
+                    DossierSnapshotService.computeSnapshot(application, version, fields);
+            snapshotAttested = snapshotEntity.getSnapshotSha256().equalsIgnoreCase(recomputed.snapshotSha256());
+            if (snapshotAttested) {
+                manifestHash = snapshotEntity.getSnapshotSha256();
+            }
+        }
+
         String contextVersion = "v" + dossierVersion;
         Instant now = Instant.now();
         Instant importTime = version.getCreatedAt() != null ? version.getCreatedAt() : now.minusSeconds(60);
-        Instant asOf = importTime;
+        Instant asOf = now.isBefore(importTime) ? importTime : now;
         Instant validUntil = importTime.plus(Duration.ofDays(30));
 
         ConfirmEligibilityService.SnapshotFacts snapshot = new ConfirmEligibilityService.SnapshotFacts(
@@ -58,16 +130,15 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
                 importTime,
                 asOf,
                 validUntil,
-                true,
-                true,
-                true,
-                true
+                manifestProcessingComplete,
+                criticalFieldsVerified,
+                snapshotAttested,
+                noKnownSourceChange
         );
 
-        List<DocumentFile> documents = version.getDocuments();
-        List<ConfirmEligibilityService.RequirementFact> requirements;
+        List<ConfirmEligibilityService.RequirementFact> requirements = new ArrayList<>();
         if (documents == null || documents.isEmpty()) {
-            requirements = List.of(new ConfirmEligibilityService.RequirementFact(
+            requirements.add(new ConfirmEligibilityService.RequirementFact(
                     "DOSSIER_DOCUMENTS",
                     ConfirmEligibilityService.Applicability.APPLICABLE,
                     null,
@@ -76,10 +147,23 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
                     ConfirmEligibilityService.ExceptionState.NONE
             ));
         } else {
-            requirements = documents.stream()
+            documents.stream()
                     .sorted(Comparator.comparing(DocumentFile::getFileId, Comparator.nullsLast(String::compareTo)))
                     .map(this::toRequirementFact)
-                    .toList();
+                    .forEach(requirements::add);
+        }
+
+        ExceptionRequestRepository exceptionRepo = exceptionRepositories != null ? exceptionRepositories.getIfAvailable() : null;
+        if (exceptionRepo != null
+                && exceptionRepo.existsByApplicationIdAndDossierVersionAndStatus(applicationId, targetVersion, "PENDING_APPROVAL")) {
+            requirements.add(new ConfirmEligibilityService.RequirementFact(
+                    "EXCEPTION_APPROVAL_GATE",
+                    ConfirmEligibilityService.Applicability.APPLICABLE,
+                    null,
+                    ConfirmEligibilityService.EvidenceState.PENDING,
+                    List.of(),
+                    ConfirmEligibilityService.ExceptionState.UNRESOLVED
+            ));
         }
 
         ConfirmEligibilityService.ChecklistFacts checklist = new ConfirmEligibilityService.ChecklistFacts(
@@ -95,6 +179,26 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
         return new ReviewFacts(dossierVersion, snapshot, checklist);
     }
 
+    private static boolean isFieldHumanVerified(ExtractedFieldVerification field, String appLender) {
+        if (field == null || field.getVerificationStatus() == null) {
+            return false;
+        }
+        if (!appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(field.getLenderId()))) {
+            return false;
+        }
+        return ACCEPTED_FIELD_STATUSES.contains(field.getVerificationStatus().toUpperCase(java.util.Locale.ROOT))
+                && field.getVerifiedBy() != null && !field.getVerifiedBy().isBlank()
+                && field.getVerifiedAt() != null;
+    }
+
+    private static boolean allFieldsMatchLender(List<ExtractedFieldVerification> fields, String appLender) {
+        if (fields == null) {
+            return true;
+        }
+        return fields.stream().allMatch(f -> f != null
+                && appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(f.getLenderId())));
+    }
+
     private ConfirmEligibilityService.RequirementFact toRequirementFact(DocumentFile document) {
         DocType effectiveType = document.getReviewerOverrideDocType() != null
                 ? document.getReviewerOverrideDocType()
@@ -102,9 +206,20 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
         boolean classified = effectiveType != null && effectiveType != DocType.UNKNOWN;
         boolean reviewerAccepted = "ACCEPTED".equalsIgnoreCase(document.getReviewerDecision());
         boolean reviewerRejected = "REJECTED".equalsIgnoreCase(document.getReviewerDecision());
-        boolean valid = !reviewerRejected && (reviewerAccepted || document.getStatus() == DocStatus.VALID);
+        boolean hasFileId = document.getFileId() != null && !document.getFileId().isBlank();
 
-        if (classified && valid) {
+        if (reviewerRejected) {
+            return new ConfirmEligibilityService.RequirementFact(
+                    document.getFileId(),
+                    ConfirmEligibilityService.Applicability.APPLICABLE,
+                    null,
+                    ConfirmEligibilityService.EvidenceState.FAILED,
+                    List.of(),
+                    ConfirmEligibilityService.ExceptionState.NONE
+            );
+        }
+
+        if (classified && reviewerAccepted && hasFileId) {
             return new ConfirmEligibilityService.RequirementFact(
                     document.getFileId(),
                     ConfirmEligibilityService.Applicability.APPLICABLE,
@@ -116,11 +231,9 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
         }
 
         ConfirmEligibilityService.EvidenceState evidenceState;
-        if (reviewerRejected) {
-            evidenceState = ConfirmEligibilityService.EvidenceState.FAILED;
-        } else if (document.getStatus() == DocStatus.PENDING) {
+        if (document.getStatus() == DocStatus.PENDING) {
             evidenceState = ConfirmEligibilityService.EvidenceState.PENDING;
-        } else if (!classified) {
+        } else if (!classified || document.getStatus() == DocStatus.VALID) {
             evidenceState = ConfirmEligibilityService.EvidenceState.UNVERIFIED;
         } else {
             evidenceState = ConfirmEligibilityService.EvidenceState.FAILED;

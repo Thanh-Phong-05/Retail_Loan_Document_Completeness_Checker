@@ -1,25 +1,28 @@
 package com.example.retail_loan_document_completeness_checker.dto;
 
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.DecimalMin;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 
 import java.util.List;
 
 public record UpsertAiFieldsRequest(
-        int dossierVersion,
+        @Min(0) int dossierVersion,
         @NotEmpty @Size(max = 15) List<@Valid AiExtractedField> fields
 ) {
     public record AiExtractedField(
-            String fileId,
-            String docType,
-            @NotBlank String fieldKey,
-            String fieldLabel,
-            String rawValue,
-            String normalizedValue,
-            Integer pageNumber,
-            Double confidence
+            @Size(max = 50) String fileId,
+            @Size(max = 50) String docType,
+            @NotBlank @Size(max = 100) String fieldKey,
+            @Size(max = 200) String fieldLabel,
+            @Size(max = 1000) String rawValue,
+            @Size(max = 1000) String normalizedValue,
+            @Positive Integer pageNumber,
+            @DecimalMin("0.0") Double confidence
     ) {
     }
 }

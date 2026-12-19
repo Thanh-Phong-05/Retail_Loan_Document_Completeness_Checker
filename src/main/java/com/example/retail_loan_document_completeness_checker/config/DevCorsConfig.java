@@ -25,18 +25,18 @@ public class DevCorsConfig implements WebMvcConfigurer {
         registry.addMapping("/api/v1/dossiers/*/files/*/review")
                 .allowedOrigins(origins)
                 .allowedMethods("PATCH")
-                .allowedHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN")
+                .allowedHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN", "X-Lender-Id")
                 .maxAge(3600);
         registry.addMapping("/api/v1/dossiers/**")
                 .allowedOrigins(origins)
-                .allowedMethods("GET", "POST")
-                .allowedHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN")
+                .allowedMethods("GET", "POST", "PATCH")
+                .allowedHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN", "X-Lender-Id")
                 .exposedHeaders("Content-Disposition")
                 .maxAge(3600);
         registry.addMapping("/api/v1/auth/register")
                 .allowedOrigins(origins)
                 .allowedMethods("POST")
-                .allowedHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN")
+                .allowedHeaders("Authorization", "Content-Type", "X-XSRF-TOKEN", "X-Lender-Id")
                 .maxAge(3600);
     }
 }

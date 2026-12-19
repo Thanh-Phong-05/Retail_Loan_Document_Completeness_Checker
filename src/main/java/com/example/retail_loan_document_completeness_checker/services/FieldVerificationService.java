@@ -3,10 +3,12 @@ package com.example.retail_loan_document_completeness_checker.services;
 import com.example.retail_loan_document_completeness_checker.dto.FieldVerificationItemDto;
 import com.example.retail_loan_document_completeness_checker.dto.UpsertAiFieldsRequest;
 import com.example.retail_loan_document_completeness_checker.dto.VerifyFieldsRequest;
+import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
+import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
 import com.example.retail_loan_document_completeness_checker.models.ExtractedFieldVerification;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
@@ -23,11 +25,14 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
 
 @Service
 public class FieldVerificationService {
+
+    private static final int AUDIT_DETAILS_MAX_LENGTH = 1000;
 
     private final ApplicationRepository applicationRepository;
     private final DossierVersionRepository dossierVersionRepository;
@@ -51,26 +56,62 @@ public class FieldVerificationService {
 
     @Transactional(readOnly = true)
     public List<FieldVerificationItemDto> getFields(String applicationId, Integer versionNumber, Authentication actor) {
+        requireStaffReadRole(actor);
         Application application = requireAuthorizedApplication(applicationId, actor);
         int targetVersion = resolveVersionNumber(applicationId, versionNumber);
 
         return fieldRepository
                 .findByApplicationIdAndDossierVersionOrderByPageNumberAscFieldKeyAsc(applicationId, targetVersion)
                 .stream()
-                .filter(item -> application.getLenderId().equalsIgnoreCase(item.getLenderId()))
+                .filter(item -> LenderContextResolver.sameLender(application.getLenderId(), item.getLenderId()))
                 .map(this::toDto)
                 .toList();
     }
 
-    /**
-     * AI OCR đẩy tối đa 15 trường bóc tách (raw_value + normalized_value).
-     * Tuyệt đối KHÔNG tự động điền verified_value -> bắt buộc cán bộ người thật xác minh.
-     */
     @Transactional
     public List<FieldVerificationItemDto> saveAiExtractedFields(String applicationId, UpsertAiFieldsRequest request) {
-        Application application = applicationRepository.findById(applicationId)
+        return saveAiExtractedFieldsInternal(applicationId, request, null, false);
+    }
+
+    @Transactional
+    public List<FieldVerificationItemDto> saveAiExtractedFields(
+            String applicationId,
+            UpsertAiFieldsRequest request,
+            Authentication actor
+    ) {
+        requireReviewerOrOfficer(actor);
+        return saveAiExtractedFieldsInternal(applicationId, request, actor, true);
+    }
+
+    private List<FieldVerificationItemDto> saveAiExtractedFieldsInternal(
+            String applicationId,
+            UpsertAiFieldsRequest request,
+            Authentication actor,
+            boolean useExplicitActor
+    ) {
+        if (request == null || request.fields() == null || request.fields().isEmpty()) {
+            throw new IllegalArgumentException("Extracted fields list must not be empty");
+        }
+        if (request.dossierVersion() < 0) {
+            throw new IllegalArgumentException("dossierVersion must be positive");
+        }
+
+        Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
-        lenderContextResolver.requireSameLender(application.getLenderId());
+        if (useExplicitActor) {
+            lenderContextResolver.requireSameLender(actor, application.getLenderId());
+        } else {
+            lenderContextResolver.requireSameLender(application.getLenderId());
+        }
+
+        if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+            throw new ConfirmException(
+                    HttpStatus.CONFLICT,
+                    "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
+                    "Dossier already confirmed",
+                    "Cannot overwrite extracted fields on a confirmed dossier without reopening review first"
+            );
+        }
 
         int targetVersion = request.dossierVersion() > 0
                 ? request.dossierVersion()
@@ -81,9 +122,13 @@ public class FieldVerificationService {
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
 
         Instant now = Instant.now();
+        String normalizedLender = LenderContextResolver.normalizeLenderId(application.getLenderId());
         List<ExtractedFieldVerification> saved = new ArrayList<>();
 
         for (UpsertAiFieldsRequest.AiExtractedField input : request.fields()) {
+            if (input == null || input.fieldKey() == null || input.fieldKey().isBlank()) {
+                throw new IllegalArgumentException("fieldKey must not be blank");
+            }
             String fieldKey = input.fieldKey().trim();
             ExtractedFieldVerification entity = fieldRepository
                     .findByApplicationIdAndDossierVersionAndFieldKey(applicationId, targetVersion, fieldKey)
@@ -94,7 +139,7 @@ public class FieldVerificationService {
             }
             entity.setApplicationId(applicationId);
             entity.setDossierVersion(targetVersion);
-            entity.setLenderId(application.getLenderId());
+            entity.setLenderId(normalizedLender);
             entity.setFileId(input.fileId());
             entity.setDocType(input.docType());
             entity.setFieldKey(fieldKey);
@@ -102,7 +147,6 @@ public class FieldVerificationService {
             entity.setRawValue(input.rawValue());
             entity.setNormalizedValue(input.normalizedValue());
 
-            // Gỡ tự động duyệt AI: luôn đặt lớp 3 về NULL và trạng thái UNVERIFIED khi có dữ liệu AI mới
             entity.setVerifiedValue(null);
             entity.setVerificationStatus("UNVERIFIED");
             entity.setVerifiedBy(null);
@@ -118,9 +162,6 @@ public class FieldVerificationService {
         return saved.stream().map(this::toDto).toList();
     }
 
-    /**
-     * Cán bộ thẩm định (ROLE_REVIEWER / ROLE_OFFICER) xác minh hoặc chỉnh sửa lớp 3 (verified_value).
-     */
     @Transactional
     public List<FieldVerificationItemDto> verifyFields(
             String applicationId,
@@ -128,28 +169,71 @@ public class FieldVerificationService {
             Authentication actor
     ) {
         requireReviewerOrOfficer(actor);
-        Application application = requireAuthorizedApplication(applicationId, actor);
+        if (request == null || request.fields() == null || request.fields().isEmpty()) {
+            throw new IllegalArgumentException("Fields decision list must not be empty");
+        }
+
+        Application application = applicationRepository.findByIdForUpdate(applicationId)
+                .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(actor, application.getLenderId());
+
+        if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+            throw new ConfirmException(
+                    HttpStatus.CONFLICT,
+                    "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
+                    "Dossier already confirmed",
+                    "Cannot modify verified fields on a confirmed dossier without reopening review first"
+            );
+        }
+
         int targetVersion = resolveVersionNumber(applicationId, request.dossierVersion());
+        dossierVersionRepository
+                .findByApplicationApplicationIdAndVersionNumber(applicationId, targetVersion)
+                .orElseThrow(() -> new DossierNotFoundException(applicationId));
 
         Instant now = Instant.now();
         String verifier = actor.getName();
         List<ExtractedFieldVerification> updated = new ArrayList<>();
 
         for (VerifyFieldsRequest.FieldDecision decision : request.fields()) {
+            if (decision == null || decision.fieldKey() == null || decision.fieldKey().isBlank()) {
+                throw new IllegalArgumentException("fieldKey must not be blank");
+            }
             String key = decision.fieldKey().trim();
             ExtractedFieldVerification entity = fieldRepository
                     .findByApplicationIdAndDossierVersionAndFieldKey(applicationId, targetVersion, key)
                     .orElseThrow(() -> new IllegalArgumentException("Field key not found: " + key));
 
-            if (!application.getLenderId().equalsIgnoreCase(entity.getLenderId())) {
-                throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "CROSS_LENDER_ACCESS_DENIED");
+            if (!LenderContextResolver.sameLender(application.getLenderId(), entity.getLenderId())) {
+                throw new DossierFileAccessException(
+                        HttpStatus.FORBIDDEN,
+                        "CROSS_LENDER_ACCESS_DENIED",
+                        "Cross-lender access to this extracted field is forbidden"
+                );
             }
 
-            String finalVerifiedValue = decision.verifiedValue() != null
-                    ? decision.verifiedValue().trim()
-                    : entity.getNormalizedValue();
+            String requestedStatus = decision.verificationStatus() != null && !decision.verificationStatus().isBlank()
+                    ? decision.verificationStatus().trim().toUpperCase(Locale.ROOT)
+                    : null;
 
-            String status = resolveVerificationStatus(decision.verificationStatus(), entity.getNormalizedValue(), finalVerifiedValue);
+            String finalVerifiedValue;
+            if ("REJECTED".equals(requestedStatus)) {
+                finalVerifiedValue = decision.verifiedValue() != null ? decision.verifiedValue().trim() : null;
+            } else if ("MODIFIED".equals(requestedStatus)
+                    && (decision.verifiedValue() == null || decision.verifiedValue().isBlank())) {
+                throw new IllegalArgumentException(
+                        "verifiedValue is required when verificationStatus is MODIFIED for key: " + key);
+            } else {
+                finalVerifiedValue = decision.verifiedValue() != null
+                        ? decision.verifiedValue().trim()
+                        : entity.getNormalizedValue();
+            }
+
+            String status = resolveVerificationStatus(requestedStatus, entity.getNormalizedValue(), finalVerifiedValue);
+            if (!"REJECTED".equals(status) && (finalVerifiedValue == null || finalVerifiedValue.isBlank())) {
+                throw new IllegalArgumentException(
+                        "verifiedValue must not be blank for status " + status + " on key: " + key);
+            }
 
             entity.setVerifiedValue(finalVerifiedValue);
             entity.setVerificationStatus(status);
@@ -163,8 +247,10 @@ public class FieldVerificationService {
         AuditLog log = new AuditLog();
         log.setAuditLogId(UUID.randomUUID().toString());
         log.setAction("FIELDS_3LAYER_VERIFIED");
-        log.setDetails("Reviewer " + verifier + " verified " + updated.size()
-                + " field(s) on version " + targetVersion + " [lender=" + application.getLenderId() + "]");
+        log.setDetails(truncate("Reviewer " + verifier + " verified " + updated.size()
+                        + " field(s) on version " + targetVersion
+                        + " [lender=" + LenderContextResolver.normalizeLenderId(application.getLenderId()) + "]",
+                AUDIT_DETAILS_MAX_LENGTH));
         log.setCreatedAt(now);
         log.setApplication(application);
         auditLogRepository.save(log);
@@ -174,15 +260,20 @@ public class FieldVerificationService {
 
     @Transactional(readOnly = true)
     public boolean isHumanVerificationComplete(String applicationId, int dossierVersion) {
-        long total = fieldRepository.countByApplicationIdAndDossierVersion(applicationId, dossierVersion);
-        if (total == 0) {
-            return true;
+        List<ExtractedFieldVerification> fields = fieldRepository
+                .findByApplicationIdAndDossierVersionOrderByPageNumberAscFieldKeyAsc(applicationId, dossierVersion);
+        if (fields == null || fields.isEmpty()) {
+            return false;
         }
-        boolean hasUnverified = fieldRepository
-                .existsByApplicationIdAndDossierVersionAndVerificationStatus(applicationId, dossierVersion, "UNVERIFIED");
-        boolean hasRejected = fieldRepository
-                .existsByApplicationIdAndDossierVersionAndVerificationStatus(applicationId, dossierVersion, "REJECTED");
-        return !hasUnverified && !hasRejected;
+        for (ExtractedFieldVerification field : fields) {
+            String status = field.getVerificationStatus();
+            boolean validStatus = "VERIFIED".equals(status) || "MODIFIED".equals(status);
+            boolean hasValue = field.getVerifiedValue() != null && !field.getVerifiedValue().isBlank();
+            if (!validStatus || !hasValue) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private Application requireAuthorizedApplication(String applicationId, Authentication actor) {
@@ -192,19 +283,50 @@ public class FieldVerificationService {
         return application;
     }
 
+    private void requireStaffReadRole(Authentication actor) {
+        if (!PersistedDossierFileScope.isIdentified(actor)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to view extracted fields"
+            );
+        }
+        boolean allowed = PersistedDossierFileScope.hasRole(actor, "REVIEWER")
+                || PersistedDossierFileScope.hasRole(actor, "OFFICER")
+                || PersistedDossierFileScope.hasRole(actor, "CHECKER");
+        if (!allowed) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "STAFF_ROLE_REQUIRED",
+                    "Only OFFICER, REVIEWER, or CHECKER can view extracted fields"
+            );
+        }
+    }
+
     private void requireReviewerOrOfficer(Authentication actor) {
         if (!PersistedDossierFileScope.isIdentified(actor)) {
-            throw new DossierFileAccessException(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED");
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to verify extracted fields"
+            );
         }
         boolean allowed = PersistedDossierFileScope.hasRole(actor, "REVIEWER")
                 || PersistedDossierFileScope.hasRole(actor, "OFFICER");
         if (!allowed) {
-            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "REVIEWER_ROLE_REQUIRED");
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "REVIEWER_ROLE_REQUIRED",
+                    "Only OFFICER or REVIEWER can verify extracted fields"
+            );
         }
     }
 
     private int resolveVersionNumber(String applicationId, Integer requestedVersion) {
-        if (requestedVersion != null && requestedVersion > 0) {
+        if (requestedVersion != null) {
+            if (requestedVersion <= 0) {
+                throw new IllegalArgumentException("dossierVersion must be positive");
+            }
             return requestedVersion;
         }
         return dossierVersionRepository
@@ -215,13 +337,20 @@ public class FieldVerificationService {
 
     private String resolveVerificationStatus(String requestedStatus, String normalizedValue, String verifiedValue) {
         if (requestedStatus != null && !requestedStatus.isBlank()) {
-            String normalizedStatus = requestedStatus.trim().toUpperCase();
+            String normalizedStatus = requestedStatus.trim().toUpperCase(Locale.ROOT);
             if (!List.of("VERIFIED", "MODIFIED", "REJECTED").contains(normalizedStatus)) {
                 throw new IllegalArgumentException("Unsupported verificationStatus: " + requestedStatus);
             }
             return normalizedStatus;
         }
         return Objects.equals(normalizedValue, verifiedValue) ? "VERIFIED" : "MODIFIED";
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
     }
 
     private FieldVerificationItemDto toDto(ExtractedFieldVerification e) {

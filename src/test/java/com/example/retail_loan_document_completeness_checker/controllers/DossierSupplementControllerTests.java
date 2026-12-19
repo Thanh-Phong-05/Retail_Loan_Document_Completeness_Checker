@@ -12,6 +12,9 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
@@ -39,7 +42,7 @@ class DossierSupplementControllerTests {
         var controller = new DossierSupplementController(dossierSupplementService);
         var exceptionHandler = new DossierSupplementExceptionHandler();
         mockMvc = MockMvcBuilders.standaloneSetup(controller)
-                .setControllerAdvice(exceptionHandler)
+                .setControllerAdvice(exceptionHandler, new ApiExceptionHandler())
                 .build();
     }
 
@@ -61,6 +64,7 @@ class DossierSupplementControllerTests {
                 .willReturn(response);
 
         mockMvc.perform(post("/api/v1/dossiers/APP-SUPP-01/request-supplement")
+                        .principal(reviewerAuth())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -79,6 +83,7 @@ class DossierSupplementControllerTests {
     @Test
     void postRequestSupplementReturns400WhenReasonIsBlank() throws Exception {
         mockMvc.perform(post("/api/v1/dossiers/APP-SUPP-01/request-supplement")
+                        .principal(reviewerAuth())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -97,6 +102,7 @@ class DossierSupplementControllerTests {
                         HttpStatus.NOT_FOUND, "DOSSIER_NOT_FOUND", "Dossier not found"));
 
         mockMvc.perform(post("/api/v1/dossiers/APP-404/request-supplement")
+                        .principal(reviewerAuth())
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("""
                                 {
@@ -123,9 +129,21 @@ class DossierSupplementControllerTests {
         given(dossierSupplementService.getSupplementHistory("APP-SUPP-01"))
                 .willReturn(List.of(item));
 
-        mockMvc.perform(get("/api/v1/dossiers/APP-SUPP-01/supplement-requests"))
+        mockMvc.perform(get("/api/v1/dossiers/APP-SUPP-01/supplement-requests")
+                        .principal(reviewerAuth()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[0].auditLogId").value("audit-uuid-01"))
                 .andExpect(jsonPath("$[0].reason").value("Thieu sao ke luong 3 thang gan nhat"));
+    }
+
+    private Authentication reviewerAuth() {
+        return new UsernamePasswordAuthenticationToken(
+                "reviewer",
+                null,
+                List.of(
+                        new SimpleGrantedAuthority("ROLE_REVIEWER"),
+                        new SimpleGrantedAuthority("LENDER_DEFAULT")
+                )
+        );
     }
 }

@@ -14,6 +14,16 @@ public class DossierFileAccessException extends RuntimeException {
         this.code = code;
     }
 
+    public DossierFileAccessException(HttpStatus status, String code, String message) {
+        super(message != null && !message.isBlank()
+                ? message
+                : (status == HttpStatus.UNAUTHORIZED
+                ? "Authentication is required to access this resource"
+                : "The caller has no verified access to this resource"));
+        this.status = status;
+        this.code = code;
+    }
+
     public HttpStatus status() { return status; }
     public String code() { return code; }
 }

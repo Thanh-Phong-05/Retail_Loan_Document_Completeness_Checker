@@ -17,6 +17,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.time.Instant;
 import java.util.List;
@@ -48,26 +50,26 @@ class DossierSupplementServiceTests {
     void requestSupplementUpdatesStatusToIncompleteAndWritesAuditLog() {
         Application application = new Application();
         application.setApplicationId("APP-SUPP-01");
+        application.setLenderId("LENDER_DEFAULT");
         application.setCompletenessStatus(CompletenessStatus.REVIEW_NEEDED);
 
-        given(applicationRepository.findById("APP-SUPP-01")).willReturn(Optional.of(application));
+        given(applicationRepository.findByIdForUpdate("APP-SUPP-01")).willReturn(Optional.of(application));
         given(applicationRepository.save(any(Application.class))).willAnswer(invocation -> invocation.getArgument(0));
         given(auditLogRepository.save(any(AuditLog.class))).willAnswer(invocation -> invocation.getArgument(0));
 
-        var auth = new UsernamePasswordAuthenticationToken("reviewer", null, List.of());
         var request = new RequestSupplementRequest(
                 "Thieu sao ke luong 3 thang gan nhat",
                 "Le Trong Phuc",
                 List.of("INCOME_PROOF")
         );
 
-        RequestSupplementResponse response = service.requestSupplement("APP-SUPP-01", request, auth);
+        RequestSupplementResponse response = service.requestSupplement("APP-SUPP-01", request, reviewerAuth());
 
         assertThat(response.applicationId()).isEqualTo("APP-SUPP-01");
         assertThat(response.previousStatus()).isEqualTo(CompletenessStatus.REVIEW_NEEDED);
         assertThat(response.completenessStatus()).isEqualTo(CompletenessStatus.INCOMPLETE);
         assertThat(response.reason()).isEqualTo("Thieu sao ke luong 3 thang gan nhat");
-        assertThat(response.requestedBy()).isEqualTo("Le Trong Phuc");
+        assertThat(response.requestedBy()).isEqualTo("reviewer");
         assertThat(response.auditLogId()).isNotBlank();
         assertThat(application.getCompletenessStatus()).isEqualTo(CompletenessStatus.INCOMPLETE);
 
@@ -76,17 +78,17 @@ class DossierSupplementServiceTests {
         AuditLog savedLog = logCaptor.getValue();
         assertThat(savedLog.getAction()).isEqualTo("SUPPLEMENT_REQUESTED");
         assertThat(savedLog.getDetails()).contains("Thieu sao ke luong 3 thang gan nhat");
-        assertThat(savedLog.getDetails()).contains("Le Trong Phuc");
+        assertThat(savedLog.getDetails()).contains("reviewer");
         assertThat(savedLog.getDetails()).contains("INCOME_PROOF");
     }
 
     @Test
     void requestSupplementThrowsNotFoundWhenApplicationDoesNotExist() {
-        given(applicationRepository.findById("APP-MISSING")).willReturn(Optional.empty());
+        given(applicationRepository.findByIdForUpdate("APP-MISSING")).willReturn(Optional.empty());
 
         var request = new RequestSupplementRequest("Bo sung CCCD", "Le Trong Phuc", List.of());
 
-        assertThatThrownBy(() -> service.requestSupplement("APP-MISSING", request, null))
+        assertThatThrownBy(() -> service.requestSupplement("APP-MISSING", request, reviewerAuth()))
                 .isInstanceOf(SupplementRequestException.class)
                 .satisfies(ex -> {
                     SupplementRequestException sre = (SupplementRequestException) ex;
@@ -99,13 +101,14 @@ class DossierSupplementServiceTests {
     void requestSupplementThrowsConflictWhenDossierAlreadyConfirmed() {
         Application application = new Application();
         application.setApplicationId("APP-CONFIRMED");
+        application.setLenderId("LENDER_DEFAULT");
         application.setCompletenessStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
 
-        given(applicationRepository.findById("APP-CONFIRMED")).willReturn(Optional.of(application));
+        given(applicationRepository.findByIdForUpdate("APP-CONFIRMED")).willReturn(Optional.of(application));
 
         var request = new RequestSupplementRequest("Bo sung giay to", "Le Trong Phuc", List.of());
 
-        assertThatThrownBy(() -> service.requestSupplement("APP-CONFIRMED", request, null))
+        assertThatThrownBy(() -> service.requestSupplement("APP-CONFIRMED", request, reviewerAuth()))
                 .isInstanceOf(SupplementRequestException.class)
                 .satisfies(ex -> {
                     SupplementRequestException sre = (SupplementRequestException) ex;
@@ -134,5 +137,16 @@ class DossierSupplementServiceTests {
         assertThat(history).hasSize(1);
         assertThat(history.get(0).reason()).isEqualTo("Anh CCCD bi mo");
         assertThat(history.get(0).requestedBy()).isEqualTo("Le Trong Phuc");
+    }
+
+    private Authentication reviewerAuth() {
+        return new UsernamePasswordAuthenticationToken(
+                "reviewer",
+                null,
+                List.of(
+                        new SimpleGrantedAuthority("ROLE_REVIEWER"),
+                        new SimpleGrantedAuthority("LENDER_DEFAULT")
+                )
+        );
     }
 }

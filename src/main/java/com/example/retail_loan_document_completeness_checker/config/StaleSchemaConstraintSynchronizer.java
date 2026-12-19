@@ -15,11 +15,6 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * Đồng bộ CHECK constraint trên SQL Server khi enum CompletenessStatus (bổ sung STALE)
- * hoặc StaleReasonCode được mở rộng trên database đã tồn tại sẵn.
- * Hibernate ddl-auto=update thêm cột mới nhưng không tự cập nhật CHECK constraint cũ.
- */
 @Component
 @Order(0)
 public class StaleSchemaConstraintSynchronizer implements ApplicationRunner {
@@ -54,36 +49,20 @@ public class StaleSchemaConstraintSynchronizer implements ApplicationRunner {
                 return;
             }
             syncColumnCheckConstraint(
-                    connection,
-                    "applications",
-                    "completeness_status",
-                    "STALE",
-                    "CK_Applications_CompletenessStatus_V2",
-                    COMPLETENESS_CHECK_EXPR
+                    connection, "Applications", "completeness_status",
+                    "STALE", "CK_Applications_CompletenessStatus_V2", COMPLETENESS_CHECK_EXPR
             );
             syncColumnCheckConstraint(
-                    connection,
-                    "applications",
-                    "stale_reason_code",
-                    "FILE_ADDED_OR_REPLACED",
-                    "CK_Applications_StaleReasonCode_V2",
-                    STALE_REASON_CHECK_EXPR
+                    connection, "Applications", "stale_reason_code",
+                    "FILE_ADDED_OR_REPLACED", "CK_Applications_StaleReasonCode_V2", STALE_REASON_CHECK_EXPR
             );
             syncColumnCheckConstraint(
-                    connection,
-                    "decision_history",
-                    "stale_reason_code",
-                    "FILE_ADDED_OR_REPLACED",
-                    "CK_DecisionHistory_StaleReasonCode_V2",
-                    STALE_REASON_CHECK_EXPR
+                    connection, "DecisionHistory", "stale_reason_code",
+                    "FILE_ADDED_OR_REPLACED", "CK_DecisionHistory_StaleReasonCode_V2", STALE_REASON_CHECK_EXPR
             );
             syncColumnCheckConstraint(
-                    connection,
-                    "decision_history",
-                    "decision_type",
-                    "SNAPSHOT_VERIFIED",
-                    "CK_DecisionHistory_DecisionType_V2",
-                    DECISION_TYPE_CHECK_EXPR
+                    connection, "DecisionHistory", "decision_type",
+                    "SNAPSHOT_VERIFIED", "CK_DecisionHistory_DecisionType_V2", DECISION_TYPE_CHECK_EXPR
             );
         } catch (Exception ex) {
             log.warn("Could not synchronize SQL Server STALE CHECK constraints automatically: {}", ex.getMessage());

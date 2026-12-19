@@ -5,18 +5,26 @@ import com.example.retail_loan_document_completeness_checker.dto.MarkStaleReques
 import com.example.retail_loan_document_completeness_checker.dto.ReopenReviewRequest;
 import com.example.retail_loan_document_completeness_checker.dto.StaleStatusResponse;
 import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DecisionHistory;
 import com.example.retail_loan_document_completeness_checker.models.DecisionType;
+import com.example.retail_loan_document_completeness_checker.models.DossierDecisionHistory;
+import com.example.retail_loan_document_completeness_checker.models.DossierException;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
+import com.example.retail_loan_document_completeness_checker.models.ExceptionRequest;
 import com.example.retail_loan_document_completeness_checker.models.StaleReasonCode;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DecisionHistoryRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DossierDecisionHistoryRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DossierExceptionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.ExceptionRequestRepository;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import io.camunda.zeebe.client.ZeebeClient;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,11 +32,13 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -36,10 +46,6 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
-/**
- * Điều phối luồng vô hiệu hóa trạng thái sẵn sàng (STALE), bảo toàn lịch sử quyết định
- * bất biến (chỉ đọc, đa tổ chức theo lenderId) và mở lại lượt rà soát trên Camunda 8.5.
- */
 @Service
 public class DossierStaleService {
 
@@ -49,7 +55,7 @@ public class DossierStaleService {
     public static final String ACTION_REVIEW_REOPENED = "REVIEW_REOPENED";
     public static final String CAMUNDA_STALE_REOPEN_MESSAGE = "MSG_DOSSIER_STALE_REOPEN";
     public static final String DMN_OUTPUT_VARIABLE = "completenessDecision";
-    public static final String DEFAULT_LENDER_ID = "DEFAULT_LENDER";
+    public static final String DEFAULT_LENDER_ID = LenderContextResolver.DEFAULT_LENDER_ID;
 
     private final ApplicationRepository applicationRepository;
     private final DossierVersionRepository dossierVersionRepository;
@@ -58,8 +64,19 @@ public class DossierStaleService {
     private final DossierProcessStarter processStarter;
     private final ObjectProvider<ZeebeClient> zeebeClientProvider;
 
+    private LenderContextResolver lenderContextResolver = new LenderContextResolver();
+    private ObjectProvider<DossierDecisionHistoryRepository> dossierDecisionHistoryRepositoryProvider;
+    private ObjectProvider<DossierExceptionRepository> dossierExceptionRepositoryProvider;
+    private ObjectProvider<ExceptionRequestRepository> exceptionRequestRepositoryProvider;
+
     @Value("${app.camunda.enabled:false}")
     private boolean camundaEnabled;
+
+    @Value("${app.policy.version:v1.0}")
+    private String activePolicyVersion = "v1.0";
+
+    @Value("${app.stale.expiry-scan-enabled:true}")
+    private boolean expiryScanEnabled = true;
 
     @Autowired
     public DossierStaleService(
@@ -89,10 +106,34 @@ public class DossierStaleService {
                 decisionHistoryRepository, processStarter, null);
     }
 
-    /**
-     * Hàm trigger tách biệt cho luồng upload / thay thế chứng từ (FILE_ADDED_OR_REPLACED).
-     * Gọi từ bên ngoài khi khách hàng/cán bộ bổ sung hoặc thay thế tệp trên hồ sơ đã chốt READY_FOR_CREDIT_REVIEW.
-     */
+    @Autowired(required = false)
+    public void setLenderContextResolver(LenderContextResolver lenderContextResolver) {
+        if (lenderContextResolver != null) {
+            this.lenderContextResolver = lenderContextResolver;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setDossierDecisionHistoryRepositoryProvider(
+            ObjectProvider<DossierDecisionHistoryRepository> provider
+    ) {
+        this.dossierDecisionHistoryRepositoryProvider = provider;
+    }
+
+    @Autowired(required = false)
+    public void setDossierExceptionRepositoryProvider(
+            ObjectProvider<DossierExceptionRepository> provider
+    ) {
+        this.dossierExceptionRepositoryProvider = provider;
+    }
+
+    @Autowired(required = false)
+    public void setExceptionRequestRepositoryProvider(
+            ObjectProvider<ExceptionRequestRepository> provider
+    ) {
+        this.exceptionRequestRepositoryProvider = provider;
+    }
+
     @Transactional
     public Optional<StaleStatusResponse> triggerFileAddedOrReplaced(
             String applicationId,
@@ -103,6 +144,7 @@ public class DossierStaleService {
     ) {
         Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        enforceLender(authentication, application.getLenderId(), lenderId);
         if (application.getCompletenessStatus() != CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             return Optional.empty();
         }
@@ -116,15 +158,130 @@ public class DossierStaleService {
                         detail,
                         affectedDocumentTypes,
                         resolveActor(null, authentication, "system"),
-                        lenderId
+                        resolveLenderId(application.getLenderId())
                 ),
                 authentication
         ));
     }
 
-    /**
-     * Hàm trigger nội bộ (trong cùng transaction khóa Application) cho luồng DossierPersistenceService.saveUpload.
-     */
+    @Transactional
+    public Optional<StaleStatusResponse> triggerPolicyVersionChanged(
+            String applicationId,
+            String newPolicyVersion,
+            String reasonDetail,
+            Authentication authentication
+    ) {
+        Application application = applicationRepository.findByIdForUpdate(applicationId)
+                .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        enforceLender(authentication, application.getLenderId(), null);
+        if (application.getCompletenessStatus() != CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+            return Optional.empty();
+        }
+        String targetPolicy = (newPolicyVersion != null && !newPolicyVersion.isBlank())
+                ? newPolicyVersion.trim()
+                : activePolicyVersion;
+        String detail = (reasonDetail != null && !reasonDetail.isBlank())
+                ? reasonDetail.trim()
+                : "Quy định/bảng luật DMN đã cập nhật lên phiên bản " + targetPolicy + ".";
+        return Optional.of(markStale(
+                applicationId,
+                new MarkStaleRequest(
+                        StaleReasonCode.POLICY_VERSION_CHANGED,
+                        detail,
+                        List.of(),
+                        resolveActor(null, authentication, "system"),
+                        resolveLenderId(application.getLenderId())
+                ),
+                authentication
+        ));
+    }
+
+    @Transactional
+    public Optional<StaleStatusResponse> checkAndMarkExpiredExceptions(
+            String applicationId,
+            Authentication authentication
+    ) {
+        Application application = applicationRepository.findByIdForUpdate(applicationId)
+                .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        enforceLender(authentication, application.getLenderId(), null);
+
+        Instant now = Instant.now();
+        List<String> expiredDocs = new ArrayList<>();
+        boolean approvedExceptionExpired = false;
+
+        DossierExceptionRepository legacyRepo = dossierExceptionRepositoryProvider != null
+                ? dossierExceptionRepositoryProvider.getIfAvailable()
+                : null;
+        if (legacyRepo != null) {
+            List<DossierException> items = legacyRepo.findByApplicationIdOrderByCreatedAtDesc(applicationId);
+            for (DossierException item : items) {
+                boolean active = item.getStatus() == DossierException.Status.PENDING
+                        || item.getStatus() == DossierException.Status.APPROVED;
+                if (active && item.getExpiresAt() != null && item.getExpiresAt().isBefore(now)) {
+                    if (item.getStatus() == DossierException.Status.APPROVED) {
+                        approvedExceptionExpired = true;
+                        if (item.getDocType() != null) {
+                            expiredDocs.add(item.getDocType().name());
+                        }
+                    }
+                    item.setStatus(DossierException.Status.EXPIRED);
+                    legacyRepo.save(item);
+                }
+            }
+        }
+
+        ExceptionRequestRepository govRepo = exceptionRequestRepositoryProvider != null
+                ? exceptionRequestRepositoryProvider.getIfAvailable()
+                : null;
+        if (govRepo != null) {
+            List<ExceptionRequest> items = govRepo.findByApplicationIdOrderByMakerSubmittedAtDesc(applicationId);
+            for (ExceptionRequest item : items) {
+                boolean active = "PENDING_APPROVAL".equals(item.getStatus()) || "APPROVED".equals(item.getStatus());
+                if (active && item.getExpiresAt() != null && item.getExpiresAt().isBefore(now)) {
+                    if ("APPROVED".equals(item.getStatus())) {
+                        approvedExceptionExpired = true;
+                        if (item.getExceptionType() != null && !item.getExceptionType().isBlank()) {
+                            expiredDocs.add(item.getExceptionType());
+                        }
+                    }
+                    item.setStatus("EXPIRED");
+                    govRepo.save(item);
+                }
+            }
+        }
+
+        if (!approvedExceptionExpired || application.getCompletenessStatus() != CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+            return Optional.empty();
+        }
+        String detail = "Phê duyệt ngoại lệ đã hết hạn hiệu lực sau thời điểm chốt hồ sơ.";
+        return Optional.of(markStale(
+                applicationId,
+                new MarkStaleRequest(
+                        StaleReasonCode.EVIDENCE_OR_EXCEPTION_EXPIRED,
+                        detail,
+                        expiredDocs,
+                        resolveActor(null, authentication, "system"),
+                        resolveLenderId(application.getLenderId())
+                ),
+                authentication
+        ));
+    }
+
+    @Scheduled(fixedDelayString = "${app.stale.expiry-scan-interval-ms:300000}")
+    public void scanAllExpiredExceptions() {
+        if (!expiryScanEnabled) {
+            return;
+        }
+        List<Application> applications = applicationRepository.findAll();
+        for (Application application : applications) {
+            try {
+                checkAndMarkExpiredExceptions(application.getApplicationId(), null);
+            } catch (RuntimeException ex) {
+                log.warn("Expired exception scan failed for {}: {}", application.getApplicationId(), ex.getMessage());
+            }
+        }
+    }
+
     @Transactional
     public void triggerFileAddedOrReplacedOnLockedApplication(
             Application application,
@@ -134,7 +291,7 @@ public class DossierStaleService {
             String lenderId,
             Instant now
     ) {
-        String resolvedLenderId = resolveLenderId(lenderId);
+        String resolvedLenderId = resolveLenderId(application.getLenderId());
         List<String> affectedDocs = sanitizeDocumentTypes(affectedDocumentTypes);
         String affectedCsv = joinDocumentTypes(affectedDocs);
 
@@ -157,6 +314,12 @@ public class DossierStaleService {
         staleRecord.setDecidedAt(now);
         decisionHistoryRepository.save(staleRecord);
 
+        mirrorToGovernanceHistory(
+                application.getApplicationId(), nextVersion, resolvedLenderId,
+                "MARKED_STALE", "system", "ROLE_SYSTEM",
+                StaleReasonCode.FILE_ADDED_OR_REPLACED.name(), staleDetail, now
+        );
+
         AuditLog staleAudit = new AuditLog();
         staleAudit.setAuditLogId(UUID.randomUUID().toString());
         staleAudit.setApplication(application);
@@ -172,11 +335,6 @@ public class DossierStaleService {
                 affectedDocs, resolvedLenderId);
     }
 
-    /**
-     * (1) Tiếp nhận 1 trong 5 sự kiện thay đổi kèm mã nguyên nhân;
-     * (2) Bảo toàn bản ghi quyết định READY cũ ở chế độ chỉ đọc trong DecisionHistory (SNAPSHOT_VERIFIED);
-     * (3) Chuyển trạng thái hiện tại sang STALE, khóa nút bàn giao cũ và phát message MSG_DOSSIER_STALE_REOPEN / tạo lại tác vụ trên Camunda 8.5.
-     */
     @Transactional
     public StaleStatusResponse markStale(
             String applicationId,
@@ -194,6 +352,7 @@ public class DossierStaleService {
 
         Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        enforceLender(authentication, application.getLenderId(), request.lenderId());
 
         DossierVersion latestVersion = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
@@ -218,8 +377,8 @@ public class DossierStaleService {
         }
 
         Instant now = Instant.now();
-        String actor = resolveActor(request.triggeredBy(), authentication, "system");
-        String resolvedLenderId = resolveLenderId(request.lenderId());
+        String actor = resolveActor(authentication != null ? null : request.triggeredBy(), authentication, "system");
+        String resolvedLenderId = resolveLenderId(application.getLenderId());
         List<String> affectedDocs = sanitizeDocumentTypes(request.affectedDocumentTypes());
         String affectedCsv = joinDocumentTypes(affectedDocs);
         String detail = (request.reasonDetail() != null && !request.reasonDetail().isBlank())
@@ -244,6 +403,12 @@ public class DossierStaleService {
         staleRecord.setPreviousDecisionId(previousDecisionId);
         staleRecord.setDecidedAt(now);
         decisionHistoryRepository.saveAndFlush(staleRecord);
+
+        mirrorToGovernanceHistory(
+                applicationId, latestVersion.getVersionNumber(), resolvedLenderId,
+                "MARKED_STALE", actor, resolveActorRole(authentication),
+                request.staleReasonCode().name(), detail, now
+        );
 
         application.setCompletenessStatus(CompletenessStatus.STALE);
         application.setStaleReasonCode(request.staleReasonCode());
@@ -282,13 +447,10 @@ public class DossierStaleService {
                 true,
                 camundaReopenTriggered,
                 audit.getAuditLogId(),
-                getDecisionHistory(applicationId)
+                getDecisionHistory(applicationId, resolvedLenderId, authentication)
         );
     }
 
-    /**
-     * Cán bộ xác nhận đã rà soát phần chứng từ bị ảnh hưởng sau sự kiện STALE để mở lại lượt kiểm tra (REVIEW_NEEDED).
-     */
     @Transactional
     public StaleStatusResponse reopenReview(
             String applicationId,
@@ -306,6 +468,7 @@ public class DossierStaleService {
 
         Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        enforceLender(authentication, application.getLenderId(), request.lenderId());
 
         DossierVersion latestVersion = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
@@ -326,7 +489,7 @@ public class DossierStaleService {
         String reviewerName = (request.reviewerName() != null && !request.reviewerName().isBlank())
                 ? request.reviewerName().trim()
                 : actor;
-        String resolvedLenderId = resolveLenderId(request.lenderId());
+        String resolvedLenderId = resolveLenderId(application.getLenderId());
         StaleReasonCode originalReason = application.getStaleReasonCode();
         List<String> affectedDocs = request.verifiedDocumentTypes() != null && !request.verifiedDocumentTypes().isEmpty()
                 ? sanitizeDocumentTypes(request.verifiedDocumentTypes())
@@ -354,6 +517,12 @@ public class DossierStaleService {
         reopenRecord.setPreviousDecisionId(lastStale.map(DecisionHistory::getDecisionId).orElse(null));
         reopenRecord.setDecidedAt(now);
         decisionHistoryRepository.saveAndFlush(reopenRecord);
+
+        mirrorToGovernanceHistory(
+                applicationId, latestVersion.getVersionNumber(), resolvedLenderId,
+                "REOPENED", actor, resolveActorRole(authentication),
+                originalReason != null ? originalReason.name() : null, note, now
+        );
 
         application.setCompletenessStatus(CompletenessStatus.REVIEW_NEEDED);
         application.setReopenRequiredConfirmation(false);
@@ -388,30 +557,93 @@ public class DossierStaleService {
                 false,
                 false,
                 audit.getAuditLogId(),
-                getDecisionHistory(applicationId)
+                getDecisionHistory(applicationId, resolvedLenderId, authentication)
         );
     }
 
-    /**
-     * Trả về lịch sử quyết định bất biến (chỉ đọc) của hồ sơ, sắp xếp mới nhất lên đầu.
-     */
     @Transactional(readOnly = true)
     public List<DecisionHistoryItem> getDecisionHistory(String applicationId) {
-        return getDecisionHistory(applicationId, null);
+        return getDecisionHistory(applicationId, null, null);
     }
 
     @Transactional(readOnly = true)
     public List<DecisionHistoryItem> getDecisionHistory(String applicationId, String lenderId) {
-        if (!applicationRepository.existsById(applicationId)) {
-            throw new DossierNotFoundException(applicationId);
-        }
-        List<DecisionHistory> rows = (lenderId == null || lenderId.isBlank())
-                ? decisionHistoryRepository.findByApplicationApplicationIdOrderByDecidedAtDesc(applicationId)
-                : decisionHistoryRepository.findByApplicationApplicationIdAndLenderIdOrderByDecidedAtDesc(
-                        applicationId, lenderId.trim());
+        return getDecisionHistory(applicationId, lenderId, null);
+    }
+
+    @Transactional(readOnly = true)
+    public List<DecisionHistoryItem> getDecisionHistory(
+            String applicationId,
+            String lenderId,
+            Authentication authentication
+    ) {
+        Application application = applicationRepository.findById(applicationId)
+                .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        enforceLender(authentication, application.getLenderId(), lenderId);
+
+        String targetLender = resolveLenderId(application.getLenderId());
+        List<DecisionHistory> rows = decisionHistoryRepository
+                .findByApplicationApplicationIdOrderByDecidedAtDesc(applicationId);
         return rows.stream()
+                .filter(row -> LenderContextResolver.sameLender(targetLender, row.getLenderId()))
                 .map(DossierStaleService::toHistoryItem)
                 .toList();
+    }
+
+    private void enforceLender(Authentication authentication, String appLenderId, String requestedLenderId) {
+        if (authentication != null) {
+            lenderContextResolver.requireSameLender(authentication, appLenderId);
+        }
+        if (requestedLenderId != null && !requestedLenderId.isBlank()
+                && !LenderContextResolver.sameLender(appLenderId, requestedLenderId)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "CROSS_LENDER_ACCESS_DENIED",
+                    "Cross-lender access to this resource is forbidden"
+            );
+        }
+    }
+
+    private void mirrorToGovernanceHistory(
+            String applicationId,
+            int dossierVersion,
+            String lenderId,
+            String decisionType,
+            String actorId,
+            String actorRole,
+            String reasonCode,
+            String comment,
+            Instant createdAt
+    ) {
+        DossierDecisionHistoryRepository govRepo = dossierDecisionHistoryRepositoryProvider != null
+                ? dossierDecisionHistoryRepositoryProvider.getIfAvailable()
+                : null;
+        if (govRepo == null) {
+            return;
+        }
+        DossierDecisionHistory record = new DossierDecisionHistory();
+        record.setDecisionId(UUID.randomUUID().toString());
+        record.setApplicationId(applicationId);
+        record.setDossierVersion(dossierVersion);
+        record.setLenderId(resolveLenderId(lenderId));
+        record.setDecisionType(decisionType);
+        record.setActorId(actorId);
+        record.setActorRole(actorRole);
+        record.setReasonCode(reasonCode);
+        record.setComment(comment != null && comment.length() > 1000 ? comment.substring(0, 1000) : comment);
+        record.setCreatedAt(createdAt);
+        govRepo.save(record);
+    }
+
+    private static String resolveActorRole(Authentication authentication) {
+        if (authentication == null || authentication.getAuthorities() == null) {
+            return "ROLE_SYSTEM";
+        }
+        return authentication.getAuthorities().stream()
+                .map(a -> a.getAuthority())
+                .filter(a -> a != null && a.startsWith("ROLE_"))
+                .findFirst()
+                .orElse("ROLE_STAFF");
     }
 
     public static DecisionHistoryItem toHistoryItem(DecisionHistory entity) {
@@ -448,7 +680,7 @@ public class DossierStaleService {
     }
 
     public static String resolveLenderId(String lenderId) {
-        return (lenderId == null || lenderId.isBlank()) ? DEFAULT_LENDER_ID : lenderId.trim();
+        return LenderContextResolver.normalizeLenderId(lenderId);
     }
 
     public static List<String> parseDocumentTypes(String csv) {

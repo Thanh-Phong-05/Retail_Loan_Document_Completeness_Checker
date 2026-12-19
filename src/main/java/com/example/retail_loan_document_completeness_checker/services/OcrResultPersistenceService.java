@@ -10,7 +10,11 @@ import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
+import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -25,12 +29,20 @@ import java.util.stream.Collectors;
 @Service
 public class OcrResultPersistenceService {
 
+    private static final Logger log = LoggerFactory.getLogger(OcrResultPersistenceService.class);
+
     private final DossierVersionRepository dossierVersionRepository;
+    private ApplicationRepository applicationRepository;
 
     public OcrResultPersistenceService(
             DossierVersionRepository dossierVersionRepository
     ) {
         this.dossierVersionRepository = dossierVersionRepository;
+    }
+
+    @Autowired(required = false)
+    public void setApplicationRepository(ApplicationRepository applicationRepository) {
+        this.applicationRepository = applicationRepository;
     }
 
     @Transactional
@@ -202,6 +214,24 @@ public class OcrResultPersistenceService {
             );
         }
 
+        // Khóa Application và kiểm tra version mới nhất trước khi ghi kết quả OCR
+        boolean isLatestVersion = dossierVersionRepository
+                .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(response.applicationId())
+                .map(latest -> latest.getVersionNumber() == response.dossierVersion())
+                .orElse(true);
+
+        Application application = resolveApplication(response.applicationId(), version.getApplication());
+        if (application != null
+                && isLatestVersion
+                && application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+            log.warn(
+                    "Skipped OCR overwrite because dossier {} v{} is already READY_FOR_CREDIT_REVIEW",
+                    response.applicationId(),
+                    response.dossierVersion()
+            );
+            return;
+        }
+
         // 6. All validations passed. Now update documents and save page results.
         boolean allFilesPassedAi = true;
 
@@ -267,16 +297,38 @@ public class OcrResultPersistenceService {
             }
         }
 
-        // Gỡ cơ chế tự động hợp thức hóa kết quả AI:
-        // Kể cả khi AI chấm 100% file hợp lệ, hồ sơ vẫn dừng ở trạng thái chờ cán bộ thẩm định (REVIEW_NEEDED),
-        // không bao giờ tự động chuyển sang READY_FOR_CREDIT_REVIEW.
-        Application application = version.getApplication();
-        if (application != null) {
+        // Gỡ cơ chế tự động hợp thức hóa kết quả AI; giữ nguyên STALE/READY_FOR_CREDIT_REVIEW và bỏ qua job của version cũ.
+        if (application != null && isLatestVersion) {
             application.setAiAutoApproveBlocked(Boolean.TRUE);
-            application.setCompletenessStatus(
-                    allFilesPassedAi ? CompletenessStatus.REVIEW_NEEDED : CompletenessStatus.INCOMPLETE
+            CompletenessStatus currentStatus = application.getCompletenessStatus();
+            if (currentStatus == CompletenessStatus.STALE) {
+                log.info(
+                        "Preserved STALE status for dossier {} after OCR completed on v{}",
+                        response.applicationId(),
+                        response.dossierVersion()
+                );
+            } else if (currentStatus != CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+                application.setCompletenessStatus(
+                        allFilesPassedAi ? CompletenessStatus.REVIEW_NEEDED : CompletenessStatus.INCOMPLETE
+                );
+            }
+            if (applicationRepository != null) {
+                applicationRepository.save(application);
+            }
+        } else if (application != null) {
+            log.info(
+                    "Skipped updating application status for outdated OCR job: {} v{}",
+                    response.applicationId(),
+                    response.dossierVersion()
             );
         }
+    }
+
+    private Application resolveApplication(String applicationId, Application fallback) {
+        if (applicationRepository != null) {
+            return applicationRepository.findByIdForUpdate(applicationId).orElse(fallback);
+        }
+        return fallback;
     }
 
     private record PreparedFileResult(

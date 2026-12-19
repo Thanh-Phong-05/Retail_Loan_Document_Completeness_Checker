@@ -54,6 +54,8 @@ import java.util.UUID;
 @Service
 public class DossierPersistenceService {
 
+    private static final int AUDIT_DETAILS_MAX_LENGTH = 1000;
+
     private final ApplicationRepository applicationRepository;
     private final DossierVersionRepository dossierVersionRepository;
     private final AuditLogRepository auditLogRepository;
@@ -303,14 +305,15 @@ public class DossierPersistenceService {
         document.setReviewedBy(actorId);
         document.setReviewedAt(Instant.now());
 
-        if (application.getCompletenessStatus() != CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+        if (application.getCompletenessStatus() != CompletenessStatus.READY_FOR_CREDIT_REVIEW
+                && application.getCompletenessStatus() != CompletenessStatus.STALE) {
             application.setCompletenessStatus(evaluateEffectivePreReviewStatus(latestVersion.getDocuments()));
         }
 
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
         audit.setAction("DOCUMENT_REVIEWED");
-        audit.setDetails(String.format(
+        audit.setDetails(truncate(String.format(
                 "file=%s;aiType=%s;overrideType=%s;aiStatus=%s;decision=%s;actor=%s;note=%s",
                 document.getFileName(),
                 document.getDocType(),
@@ -319,7 +322,7 @@ public class DossierPersistenceService {
                 document.getReviewerDecision(),
                 actorId,
                 document.getReviewerNote() != null ? document.getReviewerNote() : ""
-        ));
+        ), AUDIT_DETAILS_MAX_LENGTH));
         audit.setCreatedAt(Instant.now());
         audit.setApplication(application);
         auditLogRepository.save(audit);
@@ -383,7 +386,7 @@ public class DossierPersistenceService {
                 })
                 .toList();
 
-        var confirmations = new ArrayList();
+        var confirmations = new ArrayList<>();
         if (confirmOperations != null) {
             for (var op : confirmOperations.findByApplicationIdOrderByCreatedAtDesc(applicationId)) {
                 Map<String, Object> item = new LinkedHashMap<>();
@@ -509,8 +512,9 @@ public class DossierPersistenceService {
         AuditLog auditLog = new AuditLog();
         auditLog.setAuditLogId(UUID.randomUUID().toString());
         auditLog.setAction("DOSSIER_UPLOADED");
-        auditLog.setDetails("Created dossier version " + version.getVersionNumber()
-                + " with " + version.getDocuments().size() + " document(s) [lender=" + application.getLenderId() + "]");
+        auditLog.setDetails(truncate("Created dossier version " + version.getVersionNumber()
+                        + " with " + version.getDocuments().size() + " document(s) [lender=" + application.getLenderId() + "]",
+                AUDIT_DETAILS_MAX_LENGTH));
         auditLog.setCreatedAt(Instant.now());
         auditLog.setApplication(application);
         return auditLog;
@@ -572,6 +576,7 @@ public class DossierPersistenceService {
             String staleDetail,
             Instant now
     ) {
+        String lenderId = application.getLenderId();
         DossierStaleService staleService = dossierStaleServiceProvider != null
                 ? dossierStaleServiceProvider.getIfAvailable()
                 : null;
@@ -581,7 +586,7 @@ public class DossierPersistenceService {
                     nextVersion,
                     affectedDocs,
                     staleDetail,
-                    DossierStaleService.DEFAULT_LENDER_ID,
+                    lenderId,
                     now
             );
             return;
@@ -599,7 +604,7 @@ public class DossierPersistenceService {
                 DecisionHistory preservedReady = new DecisionHistory();
                 preservedReady.setDecisionId(UUID.randomUUID().toString());
                 preservedReady.setApplication(application);
-                preservedReady.setLenderId(DossierStaleService.DEFAULT_LENDER_ID);
+                preservedReady.setLenderId(lenderId);
                 preservedReady.setDossierVersion(Math.max(1, nextVersion - 1));
                 preservedReady.setDecisionType(DecisionType.SNAPSHOT_VERIFIED);
                 preservedReady.setDecisionStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
@@ -614,7 +619,7 @@ public class DossierPersistenceService {
             DecisionHistory staleRecord = new DecisionHistory();
             staleRecord.setDecisionId(UUID.randomUUID().toString());
             staleRecord.setApplication(application);
-            staleRecord.setLenderId(DossierStaleService.DEFAULT_LENDER_ID);
+            staleRecord.setLenderId(lenderId);
             staleRecord.setDossierVersion(nextVersion);
             staleRecord.setDecisionType(DecisionType.MARKED_STALE);
             staleRecord.setDecisionStatus(CompletenessStatus.STALE);
@@ -632,13 +637,13 @@ public class DossierPersistenceService {
         staleAudit.setAuditLogId(UUID.randomUUID().toString());
         staleAudit.setApplication(application);
         staleAudit.setAction(DossierStaleService.ACTION_DOSSIER_MARKED_STALE);
-        staleAudit.setDetails("applicationId=" + application.getApplicationId()
+        staleAudit.setDetails(truncate("applicationId=" + application.getApplicationId()
                 + " | version=" + nextVersion
                 + " | before=READY_FOR_CREDIT_REVIEW | after=STALE"
                 + " | staleReasonCode=" + StaleReasonCode.FILE_ADDED_OR_REPLACED.name()
                 + " | affectedDocumentTypes=" + (affectedCsv == null ? "ALL" : affectedCsv)
                 + " | staleAt=" + now
-                + " | detail=" + staleDetail);
+                + " | detail=" + staleDetail, AUDIT_DETAILS_MAX_LENGTH));
         staleAudit.setCreatedAt(now);
         auditLogRepository.save(staleAudit);
     }
@@ -681,5 +686,12 @@ public class DossierPersistenceService {
                 .distinct()
                 .toList();
         return reasons.isEmpty() ? null : String.join("; ", reasons);
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
     }
 }

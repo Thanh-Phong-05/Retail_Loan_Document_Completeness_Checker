@@ -3,17 +3,19 @@ package com.example.retail_loan_document_completeness_checker.dto;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.Size;
 
 import java.util.List;
 
 public record VerifyFieldsRequest(
-        Integer dossierVersion,
+        @Positive Integer dossierVersion,
         @NotEmpty List<@Valid FieldDecision> fields
 ) {
     public record FieldDecision(
-            @NotBlank String fieldKey,
-            String verifiedValue,
-            String verificationStatus
+            @NotBlank @Size(max = 100) String fieldKey,
+            @Size(max = 1000) String verifiedValue,
+            @Size(max = 30) String verificationStatus
     ) {
     }
 }

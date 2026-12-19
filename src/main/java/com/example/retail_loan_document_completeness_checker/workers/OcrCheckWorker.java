@@ -1,4 +1,3 @@
-
 package com.example.retail_loan_document_completeness_checker.workers;
 
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRequest;
@@ -9,6 +8,7 @@ import com.example.retail_loan_document_completeness_checker.models.Completeness
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
 import com.example.retail_loan_document_completeness_checker.models.WorkflowCorrelation;
+import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
 import com.example.retail_loan_document_completeness_checker.services.OcrAiClient;
@@ -24,6 +24,8 @@ import io.camunda.zeebe.spring.client.annotation.JobWorker;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Files;
@@ -40,6 +42,13 @@ public class OcrCheckWorker {
 
     private static final Logger log =
             LoggerFactory.getLogger(OcrCheckWorker.class);
+
+    private static final class SavedVariablesTypeReference
+            extends TypeReference<Map<String, Object>> {
+    }
+
+    private static final TypeReference<Map<String, Object>> SAVED_VARIABLES_TYPE =
+            new SavedVariablesTypeReference();
 
     private static final Set<String> REQUIRED_DOCUMENT_TYPES = Set.of(
             "NATIONAL_ID",
@@ -59,6 +68,17 @@ public class OcrCheckWorker {
             "UNKNOWN"
     );
 
+    private static final Map<String, Integer> STATUS_PRIORITY = Map.of(
+            "VALID", 0,
+            "PENDING", 1,
+            "UNKNOWN", 2,
+            "MISSING_SIGNATURE", 3,
+            "BLURRY", 4,
+            "PERIOD_GAP", 5,
+            "MISSING_BACK_SIDE", 6,
+            "MISSING", 7
+    );
+
     private final DossierVersionRepository dossierVersionRepository;
     private final OcrAiClient ocrAiClient;
     private final JobClient jobClient;
@@ -66,6 +86,7 @@ public class OcrCheckWorker {
     private final WorkerExecutionLogService workerExecutionLogService;
     private final OcrCompletionService ocrCompletionService;
     private final ObjectMapper objectMapper;
+    private ObjectProvider<ApplicationRepository> applicationRepositoryProvider;
 
     public OcrCheckWorker(
             DossierVersionRepository dossierVersionRepository,
@@ -83,6 +104,11 @@ public class OcrCheckWorker {
         this.workerExecutionLogService = workerExecutionLogService;
         this.ocrCompletionService = ocrCompletionService;
         this.objectMapper = objectMapper;
+    }
+
+    @Autowired(required = false)
+    public void setApplicationRepositoryProvider(ObjectProvider<ApplicationRepository> applicationRepositoryProvider) {
+        this.applicationRepositoryProvider = applicationRepositoryProvider;
     }
 
     @JobWorker(
@@ -256,7 +282,7 @@ public class OcrCheckWorker {
 
                     savedVariables = objectMapper.readValue(
                             claim.resultPayload(),
-                            new TypeReference<Map<String, Object>>() {}
+                            SAVED_VARIABLES_TYPE
                     );
 
                 } catch (Exception e) {
@@ -417,23 +443,14 @@ public class OcrCheckWorker {
     ) {
 
         DossierVersion version = dossierVersionRepository
-                .findByApplicationApplicationIdAndVersionNumber(
-                        applicationId,
-                        dossierVersion
-                )
+                .findByApplicationApplicationIdAndVersionNumber(applicationId, dossierVersion)
                 .orElseThrow(() -> new IllegalArgumentException(
-                        "Dossier version not found: "
-                                + applicationId
-                                + ", version "
-                                + dossierVersion
+                        "Dossier version not found: " + applicationId + ", version " + dossierVersion
                 ));
 
         List<DocumentFile> documents = version.getDocuments();
-
         if (documents == null || documents.isEmpty()) {
-            throw new IllegalArgumentException(
-                    "No documents found for dossier: " + applicationId
-            );
+            throw new IllegalArgumentException("No documents found for dossier: " + applicationId);
         }
 
         List<OcrFileRequest> files = documents.stream()
@@ -457,19 +474,13 @@ public class OcrCheckWorker {
 
         // Python AI is called only after idempotency claim succeeds.
         OcrAnalyzeResponse response = ocrAiClient.analyze(request);
-
         if (response == null
                 || !applicationId.equals(response.applicationId())
                 || dossierVersion != response.dossierVersion()) {
-            throw new IllegalStateException(
-                    "OCR response does not match requested dossier"
-            );
+            throw new IllegalStateException("OCR response does not match requested dossier");
         }
-
         if (response.results() == null || response.results().isEmpty()) {
-            throw new IllegalStateException(
-                    "OCR response contains no file results"
-            );
+            throw new IllegalStateException("OCR response contains no file results");
         }
 
         /*
@@ -489,7 +500,9 @@ public class OcrCheckWorker {
                         leaseToken,
                         application -> buildDmnVariables(
                                 response,
-                                application
+                                application != null
+                                        ? application
+                                        : resolveFreshApplication(applicationId, version.getApplication())
                         )
                 );
 
@@ -499,6 +512,8 @@ public class OcrCheckWorker {
                 dossierVersion,
                 response.results().size()
         );
+
+        log.info("Prepared DMN variables: {}", dmnVariables);
 
         return dmnVariables;
     }
@@ -548,14 +563,21 @@ public class OcrCheckWorker {
         );
     }
 
+    private Application resolveFreshApplication(String applicationId, Application fallback) {
+        ApplicationRepository appRepo = applicationRepositoryProvider != null
+                ? applicationRepositoryProvider.getIfAvailable()
+                : null;
+        if (appRepo != null) {
+            return appRepo.findById(applicationId).orElse(fallback);
+        }
+        return fallback;
+    }
+
     private String validateAndGetFilePath(DocumentFile document) {
 
         String storagePath = document.getStoragePath();
-
         if (storagePath == null || storagePath.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Missing storage path for file: " + document.getFileId()
-            );
+            throw new IllegalArgumentException("Missing storage path for file: " + document.getFileId());
         }
 
         Path filePath = Path.of(storagePath)
@@ -565,11 +587,9 @@ public class OcrCheckWorker {
         if (!Files.isRegularFile(filePath)
                 || !Files.isReadable(filePath)) {
             throw new IllegalArgumentException(
-                    "Document file does not exist or is not readable: "
-                            + document.getFileId()
+                    "Document file does not exist or is not readable: " + document.getFileId()
             );
         }
-
         return filePath.toString();
     }
 
@@ -580,54 +600,27 @@ public class OcrCheckWorker {
         Map<String, String> documentStatuses = new HashMap<>();
 
         for (var fileResult : response.results()) {
-
             if (fileResult == null || fileResult.pages() == null) {
                 continue;
             }
-
             String fileStatus = normalizeStatus(fileResult.fileStatus());
-
             for (var page : fileResult.pages()) {
-
                 if (page == null || page.documentClass() == null) {
                     continue;
                 }
-
                 String documentType = page.documentClass();
-
                 if (!REQUIRED_DOCUMENT_TYPES.contains(documentType)) {
                     continue;
                 }
-
-                documentStatuses.merge(
-                        documentType,
-                        fileStatus,
-                        this::selectWorseStatus
-                );
+                documentStatuses.merge(documentType, fileStatus, this::selectWorseStatus);
             }
         }
 
         Map<String, Object> dmnVariables = new HashMap<>();
-
-        dmnVariables.put(
-                "nationalIdStatus",
-                documentStatuses.getOrDefault("NATIONAL_ID", "MISSING")
-        );
-
-        dmnVariables.put(
-                "laborContractStatus",
-                documentStatuses.getOrDefault("LABOR_CONTRACT", "MISSING")
-        );
-
-        dmnVariables.put(
-                "bankStatementStatus",
-                documentStatuses.getOrDefault("BANK_STATEMENT", "MISSING")
-        );
-
-        dmnVariables.put(
-                "loanApplicationStatus",
-                documentStatuses.getOrDefault("LOAN_APPLICATION", "MISSING")
-        );
+        dmnVariables.put("nationalIdStatus", documentStatuses.getOrDefault("NATIONAL_ID", "MISSING"));
+        dmnVariables.put("laborContractStatus", documentStatuses.getOrDefault("LABOR_CONTRACT", "MISSING"));
+        dmnVariables.put("bankStatementStatus", documentStatuses.getOrDefault("BANK_STATEMENT", "MISSING"));
+        dmnVariables.put("loanApplicationStatus", documentStatuses.getOrDefault("LOAN_APPLICATION", "MISSING"));
 
         String staleReasonCode = "NONE";
 
@@ -639,39 +632,19 @@ public class OcrCheckWorker {
         }
 
         dmnVariables.put("staleReasonCode", staleReasonCode);
-
         return dmnVariables;
     }
 
     private String normalizeStatus(String status) {
-
         if (status == null || status.isBlank()) {
             return "PENDING";
         }
-
-        return ALLOWED_STATUSES.contains(status)
-                ? status
-                : "PENDING";
+        return ALLOWED_STATUSES.contains(status) ? status : "PENDING";
     }
 
-    private String selectWorseStatus(
-            String current,
-            String incoming
-    ) {
-        Map<String, Integer> priority = Map.of(
-                "VALID", 0,
-                "PENDING", 1,
-                "UNKNOWN", 2,
-                "MISSING_SIGNATURE", 3,
-                "BLURRY", 4,
-                "PERIOD_GAP", 5,
-                "MISSING_BACK_SIDE", 6,
-                "MISSING", 7
-        );
-
-        return priority.getOrDefault(incoming, 2)
-                > priority.getOrDefault(current, 2)
-                ? incoming
-                : current;
+    private String selectWorseStatus(String current, String incoming) {
+        int currentRank = STATUS_PRIORITY.getOrDefault(current, 2);
+        int incomingRank = STATUS_PRIORITY.getOrDefault(incoming, 2);
+        return incomingRank > currentRank ? incoming : current;
     }
 }

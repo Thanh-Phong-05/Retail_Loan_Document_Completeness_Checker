@@ -7,8 +7,8 @@ import com.example.retail_loan_document_completeness_checker.models.Completeness
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
-import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmSecurityConfig;
+import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -16,8 +16,10 @@ import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.RequestPostProcessor;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -27,6 +29,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.BDDMockito.given;
+import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -34,7 +37,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 @WebMvcTest(value = DossierController.class, properties = "debug=false")
-@Import({ConfirmSecurityConfig.class, ConfirmAuthorizationService.class, DossierFileAuthorizationService.class})
+@Import({ConfirmSecurityConfig.class, ConfirmAuthorizationService.class})
 class DossierControllerTests {
 
     @Autowired
@@ -42,6 +45,9 @@ class DossierControllerTests {
 
     @MockitoBean
     DossierService dossierService;
+
+    @MockitoBean
+    DossierFileAuthorizationService fileAuthorization;
 
     @Test
     void uploadsDossierAndReturnsCreatedResponse() throws Exception {
@@ -79,7 +85,7 @@ class DossierControllerTests {
     void returnsLatestDossier() throws Exception {
         given(dossierService.getLatest("APP-001")).willReturn(dossierResponse());
 
-        mockMvc.perform(get("/api/v1/dossiers/APP-001"))
+        mockMvc.perform(get("/api/v1/dossiers/APP-001").with(reviewer()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.completenessStatus").value("INCOMPLETE"))
                 .andExpect(jsonPath("$.documents[0].status").value("PENDING"))
@@ -90,7 +96,7 @@ class DossierControllerTests {
     void returnsProblemDetailWhenDossierDoesNotExist() throws Exception {
         given(dossierService.getLatest("APP-404")).willThrow(new DossierNotFoundException("APP-404"));
 
-        mockMvc.perform(get("/api/v1/dossiers/APP-404"))
+        mockMvc.perform(get("/api/v1/dossiers/APP-404").with(reviewer()))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.code").value("DOSSIER_NOT_FOUND"));
     }
@@ -99,7 +105,7 @@ class DossierControllerTests {
     void returnsAllDossiersWhenApplicantNameIsNotProvided() throws Exception {
         given(dossierService.getAllDossiers()).willReturn(List.of(dossierResponse()));
 
-        mockMvc.perform(get("/api/v1/dossiers"))
+        mockMvc.perform(get("/api/v1/dossiers").with(reviewer()))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].applicationId").value("APP-001"))
@@ -111,7 +117,7 @@ class DossierControllerTests {
     void filtersDossiersByApplicantName() throws Exception {
         given(dossierService.getAllDossiers("Thanh")).willReturn(List.of(dossierResponse()));
 
-        mockMvc.perform(get("/api/v1/dossiers").param("applicantName", "Thanh"))
+        mockMvc.perform(get("/api/v1/dossiers").with(reviewer()).param("applicantName", "Thanh"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].applicantName").value("Dao Quoc Thanh"));
@@ -121,9 +127,16 @@ class DossierControllerTests {
     void returnsEmptyListWhenNoDossiersMatch() throws Exception {
         given(dossierService.getAllDossiers("Unknown")).willReturn(List.of());
 
-        mockMvc.perform(get("/api/v1/dossiers").param("applicantName", "Unknown"))
+        mockMvc.perform(get("/api/v1/dossiers").with(reviewer()).param("applicantName", "Unknown"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    private RequestPostProcessor reviewer() {
+        return user("reviewer").authorities(
+                new SimpleGrantedAuthority("ROLE_REVIEWER"),
+                new SimpleGrantedAuthority("LENDER_DEFAULT")
+        );
     }
 
     private DossierResponse dossierResponse() {

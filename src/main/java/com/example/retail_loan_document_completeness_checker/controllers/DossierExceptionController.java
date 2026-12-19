@@ -11,6 +11,7 @@ import com.example.retail_loan_document_completeness_checker.repositories.Applic
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierExceptionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
@@ -19,6 +20,7 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
@@ -31,20 +33,36 @@ import org.springframework.web.bind.annotation.*;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
-/**
- * Policy Exception / Waiver workflow with Maker-Checker separation (RFP REV 02, REV 05, CHK 03).
- */
 @Validated
 @RestController
 @RequestMapping("/api/v1/dossiers/{applicationId}/exceptions")
 public class DossierExceptionController {
 
+    private static final int AUDIT_DETAILS_MAX_LENGTH = 1000;
+
     private final ApplicationRepository applicationRepository;
     private final DossierVersionRepository dossierVersionRepository;
     private final DossierExceptionRepository exceptionRepository;
     private final AuditLogRepository auditLogRepository;
+    private final LenderContextResolver lenderContextResolver;
+
+    @Autowired
+    public DossierExceptionController(
+            ApplicationRepository applicationRepository,
+            DossierVersionRepository dossierVersionRepository,
+            DossierExceptionRepository exceptionRepository,
+            AuditLogRepository auditLogRepository,
+            LenderContextResolver lenderContextResolver
+    ) {
+        this.applicationRepository = applicationRepository;
+        this.dossierVersionRepository = dossierVersionRepository;
+        this.exceptionRepository = exceptionRepository;
+        this.auditLogRepository = auditLogRepository;
+        this.lenderContextResolver = lenderContextResolver != null ? lenderContextResolver : new LenderContextResolver();
+    }
 
     public DossierExceptionController(
             ApplicationRepository applicationRepository,
@@ -52,10 +70,7 @@ public class DossierExceptionController {
             DossierExceptionRepository exceptionRepository,
             AuditLogRepository auditLogRepository
     ) {
-        this.applicationRepository = applicationRepository;
-        this.dossierVersionRepository = dossierVersionRepository;
-        this.exceptionRepository = exceptionRepository;
-        this.auditLogRepository = auditLogRepository;
+        this(applicationRepository, dossierVersionRepository, exceptionRepository, auditLogRepository, new LenderContextResolver());
     }
 
     public record CreateExceptionRequest(
@@ -71,25 +86,28 @@ public class DossierExceptionController {
     ) {}
 
     @GetMapping
-    @Transactional
+    @Transactional(readOnly = true)
     public ResponseEntity<List<DossierException>> list(
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             Authentication authentication
     ) {
-        requireStaff(authentication);
-        List<DossierException> list = exceptionRepository.findByApplicationIdOrderByCreatedAtDesc(applicationId);
+        requireReadStaff(authentication);
+        Application app = applicationRepository.findById(applicationId)
+                .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(authentication, app.getLenderId());
+
         Instant now = Instant.now();
-        boolean changed = false;
-        for (DossierException ex : list) {
-            if ((ex.getStatus() == DossierException.Status.PENDING || ex.getStatus() == DossierException.Status.APPROVED)
-                    && ex.getExpiresAt() != null && ex.getExpiresAt().isBefore(now)) {
-                ex.setStatus(DossierException.Status.EXPIRED);
-                changed = true;
-            }
-        }
-        if (changed) {
-            exceptionRepository.saveAll(list);
-        }
+        List<DossierException> list = exceptionRepository.findByApplicationIdOrderByCreatedAtDesc(applicationId)
+                .stream()
+                .map(ex -> {
+                    boolean active = ex.getStatus() == DossierException.Status.PENDING
+                            || ex.getStatus() == DossierException.Status.APPROVED;
+                    if (active && ex.getExpiresAt() != null && ex.getExpiresAt().isBefore(now)) {
+                        return copyWithStatus(ex, DossierException.Status.EXPIRED);
+                    }
+                    return ex;
+                })
+                .toList();
         return ResponseEntity.ok(list);
     }
 
@@ -102,7 +120,6 @@ public class DossierExceptionController {
     ) {
         requireStaff(authentication);
 
-        // RFP REV 05: Statutory obligations (Identity / CCCD) cannot be waived by software configuration.
         if (request.docType() == DocType.NATIONAL_ID) {
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                     HttpStatus.BAD_REQUEST,
@@ -113,8 +130,10 @@ public class DossierExceptionController {
             return ResponseEntity.badRequest().body(problem);
         }
 
-        Application app = applicationRepository.findById(applicationId)
+        Application app = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(authentication, app.getLenderId());
+
         DossierVersion latest = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
@@ -140,8 +159,8 @@ public class DossierExceptionController {
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
         audit.setAction("EXCEPTION_REQUESTED");
-        audit.setDetails("Đề xuất ngoại lệ cho " + request.docType() + " bởi " + authentication.getName()
-                + " (hạn " + days + " ngày): " + ex.getBasis());
+        audit.setDetails(truncate("Đề xuất ngoại lệ cho " + request.docType() + " bởi " + authentication.getName()
+                + " (hạn " + days + " ngày): " + ex.getBasis(), AUDIT_DETAILS_MAX_LENGTH));
         audit.setCreatedAt(now);
         audit.setApplication(app);
         auditLogRepository.save(audit);
@@ -157,24 +176,56 @@ public class DossierExceptionController {
             @Valid @RequestBody DecideExceptionRequest request,
             Authentication authentication
     ) {
-        boolean isReviewer = PersistedDossierFileScope.isIdentified(authentication)
-                && PersistedDossierFileScope.hasRole(authentication, "REVIEWER");
-        if (!isReviewer) {
+        if (!PersistedDossierFileScope.isIdentified(authentication)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to decide an exception request"
+            );
+        }
+        if (!PersistedDossierFileScope.hasRole(authentication, "CHECKER")) {
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                     HttpStatus.FORBIDDEN,
-                    "Chỉ tài khoản Reviewer được ủy quyền mới có quyền phê duyệt/từ chối ngoại lệ."
+                    "Chỉ tài khoản CHECKER được ủy quyền mới có quyền phê duyệt/từ chối ngoại lệ."
             );
-            problem.setTitle("Exception approver role required");
-            problem.setProperty("code", "EXCEPTION_APPROVER_REQUIRED");
+            problem.setTitle("Access denied");
+            problem.setProperty("code", "CHECKER_ROLE_REQUIRED");
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(problem);
         }
+
+        Application app = applicationRepository.findByIdForUpdate(applicationId)
+                .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        lenderContextResolver.requireSameLender(authentication, app.getLenderId());
 
         DossierException ex = exceptionRepository.findById(exceptionId)
                 .filter(candidate -> applicationId.equals(candidate.getApplicationId()))
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
 
-        // RFP REV 02 Maker-Checker: A preparer cannot approve their own exception.
-        if (authentication.getName().equalsIgnoreCase(ex.getRequestedBy())) {
+        Instant now = Instant.now();
+        if (ex.getStatus() != DossierException.Status.PENDING) {
+            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                    HttpStatus.CONFLICT,
+                    "Yêu cầu ngoại lệ đã được xử lý hoặc đã hết hạn (" + ex.getStatus() + ")."
+            );
+            problem.setTitle("Exception already resolved");
+            problem.setProperty("code", "EXCEPTION_ALREADY_DECIDED");
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
+        }
+
+        if (ex.getExpiresAt() != null && ex.getExpiresAt().isBefore(now)) {
+            ex.setStatus(DossierException.Status.EXPIRED);
+            exceptionRepository.save(ex);
+            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                    HttpStatus.CONFLICT,
+                    "Yêu cầu ngoại lệ đã quá hạn phê duyệt."
+            );
+            problem.setTitle("Exception expired");
+            problem.setProperty("code", "EXCEPTION_EXPIRED");
+            return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
+        }
+
+        if (ex.getRequestedBy() == null || ex.getRequestedBy().isBlank()
+                || authentication.getName().equalsIgnoreCase(ex.getRequestedBy())) {
             ProblemDetail problem = ProblemDetail.forStatusAndDetail(
                     HttpStatus.FORBIDDEN,
                     "Vi phạm nguyên tắc Maker-Checker (RFP REV 02): Người đề xuất ngoại lệ không được tự phê duyệt yêu cầu của chính mình."
@@ -184,7 +235,7 @@ public class DossierExceptionController {
             return ResponseEntity.status(HttpStatus.FORBIDDEN).body(problem);
         }
 
-        String upper = request.decision().trim().toUpperCase();
+        String upper = request.decision().trim().toUpperCase(Locale.ROOT);
         DossierException.Status nextStatus;
         if ("APPROVED".equals(upper)) {
             nextStatus = DossierException.Status.APPROVED;
@@ -198,21 +249,18 @@ public class DossierExceptionController {
             return ResponseEntity.badRequest().body(problem);
         }
 
-        Instant now = Instant.now();
         ex.setStatus(nextStatus);
         ex.setApprovedBy(authentication.getName());
         ex.setDecisionNote(request.note() != null ? request.note().trim() : null);
         ex.setDecidedAt(now);
         exceptionRepository.save(ex);
 
-        Application app = applicationRepository.findById(applicationId)
-                .orElseThrow(() -> new DossierNotFoundException(applicationId));
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
         audit.setAction("EXCEPTION_" + nextStatus.name());
-        audit.setDetails("Ngoại lệ " + ex.getDocType() + " được " + authentication.getName()
+        audit.setDetails(truncate("Ngoại lệ " + ex.getDocType() + " được " + authentication.getName()
                 + " chuyển sang " + nextStatus.name()
-                + (ex.getDecisionNote() != null ? " — " + ex.getDecisionNote() : ""));
+                + (ex.getDecisionNote() != null ? " — " + ex.getDecisionNote() : ""), AUDIT_DETAILS_MAX_LENGTH));
         audit.setCreatedAt(now);
         audit.setApplication(app);
         auditLogRepository.save(audit);
@@ -220,12 +268,67 @@ public class DossierExceptionController {
         return ResponseEntity.ok(ex);
     }
 
-    private void requireStaff(Authentication authentication) {
-        boolean staff = PersistedDossierFileScope.isIdentified(authentication)
-                && (PersistedDossierFileScope.hasRole(authentication, "OFFICER")
-                        || PersistedDossierFileScope.hasRole(authentication, "REVIEWER"));
-        if (!staff) {
-            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "EXCEPTION_ACCESS_DENIED");
+    private static DossierException copyWithStatus(DossierException src, DossierException.Status status) {
+        DossierException copy = new DossierException();
+        copy.setExceptionId(src.getExceptionId());
+        copy.setApplicationId(src.getApplicationId());
+        copy.setDossierVersion(src.getDossierVersion());
+        copy.setDocType(src.getDocType());
+        copy.setBasis(src.getBasis());
+        copy.setScope(src.getScope());
+        copy.setRequestedBy(src.getRequestedBy());
+        copy.setApprovedBy(src.getApprovedBy());
+        copy.setDecisionNote(src.getDecisionNote());
+        copy.setStatus(status);
+        copy.setExpiresAt(src.getExpiresAt());
+        copy.setCreatedAt(src.getCreatedAt());
+        copy.setDecidedAt(src.getDecidedAt());
+        return copy;
+    }
+
+    private void requireReadStaff(Authentication authentication) {
+        if (!PersistedDossierFileScope.isIdentified(authentication)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to access exceptions"
+            );
         }
+        boolean staff = PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER")
+                || PersistedDossierFileScope.hasRole(authentication, "CHECKER");
+        if (!staff) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "EXCEPTION_ACCESS_DENIED",
+                    "Only OFFICER, REVIEWER, or CHECKER can access exceptions"
+            );
+        }
+    }
+
+    private void requireStaff(Authentication authentication) {
+        if (!PersistedDossierFileScope.isIdentified(authentication)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to create an exception request"
+            );
+        }
+        boolean staff = PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER");
+        if (!staff) {
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "EXCEPTION_ACCESS_DENIED",
+                    "Only OFFICER or REVIEWER can create an exception request"
+            );
+        }
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
     }
 }

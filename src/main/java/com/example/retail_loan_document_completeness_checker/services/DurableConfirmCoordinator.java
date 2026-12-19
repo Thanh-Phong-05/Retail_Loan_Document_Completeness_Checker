@@ -29,11 +29,11 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-import java.time.Instant;
-import java.time.temporal.ChronoUnit;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
@@ -89,12 +89,16 @@ public class DurableConfirmCoordinator {
 
     public ConfirmOperationStatus status(String applicationId, String operationId, Authentication actor) {
         requireAccess(applicationId, actor);
+        Application app = applications.findById(applicationId).orElse(null);
+        if (app != null) {
+            lenderContextResolver.requireSameLender(actor, app.getLenderId());
+        }
         ConfirmOperation operation = operations.findById(operationId)
                 .filter(found -> applicationId.equals(found.getApplicationId()))
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         boolean currentReady = operation.getState() == ConfirmOperation.State.COMPLETED
-                && applications.findById(applicationId).map(application ->
-                application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW).orElse(false)
+                && app != null
+                && app.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW
                 && versions.findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .map(version -> version.getVersionNumber() == operation.getDossierVersion()).orElse(false);
         return new ConfirmOperationStatus(operation.getId(), operation.getApplicationId(),
@@ -298,6 +302,10 @@ public class DurableConfirmCoordinator {
                 || application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             throw failure(HttpStatus.CONFLICT, "STALE_DOSSIER_VERSION", "Dossier changed during confirmation");
         }
+        if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
+            throw failure(HttpStatus.CONFLICT, "DOSSIER_STALE_RECONFIRM_REQUIRED",
+                    "Dossier became STALE during confirmation; reopen review and reconfirm");
+        }
         var reviewed = requireEligibility(operation.getApplicationId(), operation.getDossierVersion());
         if (!operation.getSnapshotManifest().equals(reviewed.snapshot().manifestHash())
                 || !operation.getSnapshotContext().equals(reviewed.snapshot().contextVersion())
@@ -326,7 +334,7 @@ public class DurableConfirmCoordinator {
             DecisionHistory decisionRecord = new DecisionHistory();
             decisionRecord.setDecisionId(UUID.randomUUID().toString());
             decisionRecord.setApplication(application);
-            decisionRecord.setLenderId(DossierStaleService.DEFAULT_LENDER_ID);
+            decisionRecord.setLenderId(application.getLenderId());
             decisionRecord.setDossierVersion((int) operation.getDossierVersion());
             decisionRecord.setDecisionType(DecisionType.SNAPSHOT_VERIFIED);
             decisionRecord.setDecisionStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);

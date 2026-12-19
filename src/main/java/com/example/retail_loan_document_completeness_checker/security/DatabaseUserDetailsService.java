@@ -2,6 +2,7 @@ package com.example.retail_loan_document_completeness_checker.security;
 
 import com.example.retail_loan_document_completeness_checker.models.AppUser;
 import com.example.retail_loan_document_completeness_checker.repositories.AppUserRepository;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.User;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -10,10 +11,9 @@ import org.springframework.security.crypto.factory.PasswordEncoderFactories;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 import java.time.Instant;
+import java.util.List;
+import java.util.Locale;
 
-/**
- * SQL Server-backed UserDetailsService so registered customer accounts persist across restarts (RFP SEC 01).
- */
 public class DatabaseUserDetailsService implements UserDetailsService {
 
     private final AppUserRepository repository;
@@ -25,10 +25,15 @@ public class DatabaseUserDetailsService implements UserDetailsService {
     }
 
     private void seedDefaultUsers() {
-        seedIfMissing("reviewer", "reviewer123", "Alex Morgan", "REVIEWER", "UNIT-BANK-VN");
-        seedIfMissing("officer", "officer123", "Nguyễn Minh Officer", "OFFICER", "UNIT-BANK-VN");
-        seedIfMissing("customer", "customer123", "Khách hàng mẫu", "CUSTOMER", "UNIT-BANK-VN");
-        seedIfMissing("079099001234", "customer123", "Nguyễn Văn A", "CUSTOMER", "UNIT-BANK-VN");
+        seedIfMissing("reviewer", "reviewer123", "Alex Morgan", "REVIEWER", LenderContextResolver.DEFAULT_LENDER_ID);
+        seedIfMissing("officer", "officer123", "Nguyễn Minh Officer", "OFFICER", LenderContextResolver.DEFAULT_LENDER_ID);
+        seedIfMissing("checker", "checker123", "Trần Quốc Checker", "CHECKER", LenderContextResolver.DEFAULT_LENDER_ID);
+        seedIfMissing("customer", "customer123", "Khách hàng mẫu", "CUSTOMER", LenderContextResolver.DEFAULT_LENDER_ID);
+        seedIfMissing("079099001234", "customer123", "Nguyễn Văn A", "CUSTOMER", LenderContextResolver.DEFAULT_LENDER_ID);
+        seedIfMissing("reviewer_vcb", "reviewer123", "Reviewer VCB", "REVIEWER", "LENDER_VCB");
+        seedIfMissing("checker_vcb", "checker123", "Checker VCB", "CHECKER", "LENDER_VCB");
+        seedIfMissing("officer_bidv", "officer123", "Officer BIDV", "OFFICER", "LENDER_BIDV");
+        seedIfMissing("checker_bidv", "checker123", "Checker BIDV", "CHECKER", "LENDER_BIDV");
     }
 
     private void seedIfMissing(String username, String rawPassword, String fullName, String role, String lenderId) {
@@ -39,12 +44,12 @@ public class DatabaseUserDetailsService implements UserDetailsService {
                 user.setPasswordHash(passwordEncoder.encode(rawPassword));
                 user.setFullName(fullName);
                 user.setRole(role);
-                user.setLenderId(lenderId);
+                user.setLenderId(LenderContextResolver.normalizeLenderId(lenderId));
                 user.setCreatedAt(Instant.now());
                 repository.save(user);
             }
         } catch (RuntimeException ignored) {
-            // Table may not exist yet on first bootstrap before Hibernate DDL completes
+            // Bảng có thể chưa tạo xong trong lần khởi động đầu tiên
         }
     }
 
@@ -59,7 +64,7 @@ public class DatabaseUserDetailsService implements UserDetailsService {
         user.setFullName(fullName);
         user.setPhone(phone);
         user.setRole("CUSTOMER");
-        user.setLenderId("UNIT-BANK-VN");
+        user.setLenderId(LenderContextResolver.DEFAULT_LENDER_ID);
         user.setCreatedAt(Instant.now());
         repository.save(user);
     }
@@ -68,9 +73,15 @@ public class DatabaseUserDetailsService implements UserDetailsService {
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
         AppUser user = repository.findById(username)
                 .orElseThrow(() -> new UsernameNotFoundException("User not found: " + username));
+        String rawRole = user.getRole() == null ? "CUSTOMER" : user.getRole().trim().toUpperCase(Locale.ROOT);
+        String roleAuthority = rawRole.startsWith("ROLE_") ? rawRole : "ROLE_" + rawRole;
+        String lenderAuthority = LenderContextResolver.toAuthority(user.getLenderId());
         return User.withUsername(user.getUsername())
                 .password(user.getPasswordHash())
-                .roles(user.getRole())
+                .authorities(List.of(
+                        new SimpleGrantedAuthority(roleAuthority),
+                        new SimpleGrantedAuthority(lenderAuthority)
+                ))
                 .build();
     }
 }

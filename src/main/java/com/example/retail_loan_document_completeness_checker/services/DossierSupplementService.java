@@ -3,12 +3,16 @@ package com.example.retail_loan_document_completeness_checker.services;
 import com.example.retail_loan_document_completeness_checker.dto.RequestSupplementRequest;
 import com.example.retail_loan_document_completeness_checker.dto.RequestSupplementResponse;
 import com.example.retail_loan_document_completeness_checker.dto.SupplementRequestHistoryItem;
+import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.SupplementRequestException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
+import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -26,6 +30,7 @@ public class DossierSupplementService {
 
     private final ApplicationRepository applicationRepository;
     private final AuditLogRepository auditLogRepository;
+    private LenderContextResolver lenderContextResolver = new LenderContextResolver();
 
     public DossierSupplementService(ApplicationRepository applicationRepository,
                                     AuditLogRepository auditLogRepository) {
@@ -33,10 +38,19 @@ public class DossierSupplementService {
         this.auditLogRepository = auditLogRepository;
     }
 
+    @Autowired(required = false)
+    public void setLenderContextResolver(LenderContextResolver lenderContextResolver) {
+        if (lenderContextResolver != null) {
+            this.lenderContextResolver = lenderContextResolver;
+        }
+    }
+
     @Transactional
     public RequestSupplementResponse requestSupplement(String applicationId,
                                                        RequestSupplementRequest request,
                                                        Authentication authentication) {
+        String actor = resolveActor(authentication);
+
         if (request == null || request.reason() == null || request.reason().trim().isEmpty()) {
             throw new SupplementRequestException(
                     HttpStatus.BAD_REQUEST,
@@ -45,12 +59,14 @@ public class DossierSupplementService {
             );
         }
 
-        Application application = applicationRepository.findById(applicationId)
+        Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new SupplementRequestException(
                         HttpStatus.NOT_FOUND,
                         "DOSSIER_NOT_FOUND",
                         "Dossier not found with applicationId: " + applicationId
                 ));
+
+        lenderContextResolver.requireSameLender(authentication, application.getLenderId());
 
         CompletenessStatus previousStatus = application.getCompletenessStatus();
         if (previousStatus == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
@@ -60,14 +76,20 @@ public class DossierSupplementService {
                     "Cannot request supplement because dossier is already READY_FOR_CREDIT_REVIEW"
             );
         }
+        if (previousStatus == CompletenessStatus.STALE) {
+            throw new SupplementRequestException(
+                    HttpStatus.CONFLICT,
+                    "DOSSIER_STALE_REOPEN_REQUIRED",
+                    "Cannot request supplement because dossier is STALE; reopen review first"
+            );
+        }
 
         String sanitizedReason = request.reason().trim().replace("|", "/");
-        String actor = resolveActor(request.requestedBy(), authentication);
         List<String> missingDocs = request.missingDocuments() == null
                 ? List.of()
                 : request.missingDocuments().stream()
                 .filter(doc -> doc != null && !doc.isBlank())
-                .map(String::trim)
+                .map(doc -> doc.trim().replace("|", "/"))
                 .toList();
 
         Instant now = Instant.now();
@@ -123,15 +145,15 @@ public class DossierSupplementService {
                 .toList();
     }
 
-    private String resolveActor(String requestedBy, Authentication authentication) {
-        if (requestedBy != null && !requestedBy.trim().isEmpty()) {
-            return requestedBy.trim().replace("|", "/");
+    private String resolveActor(Authentication authentication) {
+        if (!PersistedDossierFileScope.isIdentified(authentication)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to request supplementary documents"
+            );
         }
-        if (authentication != null && authentication.isAuthenticated()
-                && authentication.getName() != null && !authentication.getName().isBlank()) {
-            return authentication.getName();
-        }
-        return "reviewer";
+        return authentication.getName().trim().replace("|", "/");
     }
 
     private String buildAuditDetails(String reason,
