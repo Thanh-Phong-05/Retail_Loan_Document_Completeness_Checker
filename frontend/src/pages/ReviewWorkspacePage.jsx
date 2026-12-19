@@ -11,17 +11,22 @@ import {
   Clock,
   Download,
   Eye,
+  FileArchive,
   History,
+  Layers,
   Lock,
   Pencil,
   Printer,
   ShieldCheck,
+  Stamp,
   XCircle,
 } from "lucide-react";
 import AppLayout from "../components/AppLayout";
 import ConfirmHandoffModal from "../components/ConfirmHandoffModal";
 import DocumentPreviewCanvas from "../components/DocumentPreviewCanvas";
+import GovernanceExceptionPanel from "../components/GovernanceExceptionPanel";
 import RequestSupplementModal from "../components/RequestSupplementModal";
+import ThreeLayerVerificationTable from "../components/ThreeLayerVerificationTable";
 import {
   CompletenessStatusBadge,
   DocStatusBadge,
@@ -40,8 +45,15 @@ import { useDossiers } from "../context/DossierContext";
 import { useToast } from "../context/ToastContext";
 import {
   createDossierException,
+  createGovernanceException,
   decideDossierException,
+  decideGovernanceException,
+  downloadEvidenceZip,
+  getExtractedFields,
   listDossierExceptions,
+  listGovernanceExceptions,
+  sealDossierSnapshot,
+  verifyExtractedFields,
 } from "../services/dossierApi";
 
 function formatDateTimeVi(isoStr) {
@@ -114,6 +126,207 @@ export default function ReviewWorkspacePage() {
   const [savingEx, setSavingEx] = useState(false);
   const [staleAffectedChecked, setStaleAffectedChecked] = useState(false);
   const [reopeningReview, setReopeningReview] = useState(false);
+  const [activeLeftTab, setActiveLeftTab] = useState("checklist");
+  const [extractedFields, setExtractedFields] = useState([]);
+  const [loadingFields, setLoadingFields] = useState(false);
+  const [savingFields, setSavingFields] = useState(false);
+  const [govExceptions, setGovExceptions] = useState([]);
+  const [savingGovEx, setSavingGovEx] = useState(false);
+  const [sealingSnapshot, setSealingSnapshot] = useState(false);
+  const [snapshotHash, setSnapshotHash] = useState(null);
+
+  const loadExtractedFields = async () => {
+    if (!applicationId || useMockApi) return;
+    setLoadingFields(true);
+    try {
+      const data = await getExtractedFields(applicationId, dossier?.version);
+      setExtractedFields(Array.isArray(data) ? data : []);
+    } catch {
+      setExtractedFields([]);
+    } finally {
+      setLoadingFields(false);
+    }
+  };
+
+  const loadGovExceptions = async () => {
+    if (!applicationId || useMockApi) return;
+    try {
+      const data = await listGovernanceExceptions(applicationId);
+      setGovExceptions(Array.isArray(data) ? data : []);
+    } catch {
+      // Fallback to legacy exceptions if governance route unavailable
+      try {
+        const legacy = await listDossierExceptions(applicationId);
+        setGovExceptions(Array.isArray(legacy) ? legacy : []);
+      } catch {
+        setGovExceptions([]);
+      }
+    }
+  };
+
+  useEffect(() => {
+    loadExtractedFields();
+    loadGovExceptions();
+  }, [applicationId, dossier?.version, useMockApi]);
+
+  const handleSaveThreeLayer = async (decisions) => {
+    if (!dossier || !decisions?.length || savingFields) return;
+    setSavingFields(true);
+    try {
+      const updated = await verifyExtractedFields(dossier.applicationId, {
+        dossierVersion: dossier.version,
+        fields: decisions,
+      });
+      if (Array.isArray(updated)) {
+        setExtractedFields(updated);
+      } else {
+        await loadExtractedFields();
+      }
+      showToast(
+        "Đã lưu xác minh 3 lớp",
+        `Đã cập nhật ${decisions.length} trường dữ liệu (Lớp 3 - Verified).`,
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        "Không thể lưu xác minh 3 lớp",
+        err?.response?.data?.detail || err?.message || "Vui lòng kiểm tra quyền truy cập.",
+        "error"
+      );
+    } finally {
+      setSavingFields(false);
+    }
+  };
+
+  const handleJumpToField = (field) => {
+    if (!dossier) return;
+    const docs = dossier.documents || [];
+    const targetDoc =
+      docs.find((d) => d.fileId === field.fileId) ||
+      docs.find((d) => normalizeDocType(d.docType) === normalizeDocType(field.docType)) ||
+      docs[0];
+    if (!targetDoc) return;
+    setSelectedFileId(targetDoc.fileId);
+    setCurrentPage(field.pageNumber > 0 ? field.pageNumber : 1);
+    setHighlightPulse(true);
+    window.setTimeout(() => setHighlightPulse(false), 1400);
+  };
+
+  const handleCreateGovException = async ({ exceptionType, justification }) => {
+    if (!dossier || savingGovEx) return false;
+    setSavingGovEx(true);
+    try {
+      await createGovernanceException(dossier.applicationId, {
+        dossierVersion: dossier.version,
+        exceptionType,
+        justification,
+      });
+      await loadGovExceptions();
+      showToast(
+        "Đã gửi đề xuất ngoại lệ (Cấp 1 - Maker)",
+        "Đang chờ tài khoản Checker khác phê duyệt theo quy tắc 2 cấp.",
+        "success"
+      );
+      return true;
+    } catch (err) {
+      showToast(
+        "Không thể tạo đề xuất ngoại lệ",
+        err?.response?.data?.detail || err?.message || "Vui lòng kiểm tra lại.",
+        "error"
+      );
+      return false;
+    } finally {
+      setSavingGovEx(false);
+    }
+  };
+
+  const handleDecideGovException = async (exceptionId, { decision, comment }) => {
+    if (!dossier || savingGovEx) return;
+    setSavingGovEx(true);
+    try {
+      await decideGovernanceException(dossier.applicationId, exceptionId, {
+        decision,
+        comment,
+      });
+      await loadGovExceptions();
+      showToast(
+        decision === "APPROVED"
+          ? "Checker đã phê duyệt ngoại lệ"
+          : "Checker đã từ chối ngoại lệ",
+        "Quyết định 2 cấp và lịch sử kiểm toán đã được ghi nhận.",
+        decision === "APPROVED" ? "success" : "warning"
+      );
+    } catch (err) {
+      showToast(
+        "Không thể phê duyệt ngoại lệ",
+        err?.response?.data?.detail || err?.message || "Chỉ tài khoản Checker khác Maker mới có quyền.",
+        "error"
+      );
+    } finally {
+      setSavingGovEx(false);
+    }
+  };
+
+  const handleDownloadZip = async () => {
+    if (!dossier || exporting) return;
+    setExporting(true);
+    try {
+      const blob = await downloadEvidenceZip(
+        dossier.applicationId,
+        dossier.version
+      );
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `EvidenceBundle_${dossier.applicationId}_v${dossier.version}.zip`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast(
+        "Đã tải gói bằng chứng (.ZIP)",
+        `Gồm JSON Manifest, CSV an toàn công thức và biên bản báo cáo cho ${dossier.applicationId}.`,
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        "Không thể tải gói bằng chứng .ZIP",
+        err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
+        "error"
+      );
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const handleSealSnapshot = async () => {
+    if (!dossier || sealingSnapshot) return;
+    setSealingSnapshot(true);
+    try {
+      const res = await sealDossierSnapshot(
+        dossier.applicationId,
+        dossier.version
+      );
+      setSnapshotHash(res?.snapshotSha256 || res?.manifestSha256 || "SEALED");
+      showToast(
+        "Đã niêm phong bản chụp hồ sơ",
+        res?.snapshotSha256
+          ? `SHA-256: ${res.snapshotSha256.slice(0, 18)}…`
+          : "Bản chụp hồ sơ đã được chứng thực toàn vẹn.",
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        "Chưa thể niêm phong bản chụp",
+        err?.response?.data?.detail ||
+          err?.message ||
+          "Cần hoàn tất xác minh các trường dữ liệu 3 lớp trước khi niêm phong.",
+        "error"
+      );
+    } finally {
+      setSealingSnapshot(false);
+    }
+  };
 
   const loadExceptions = async () => {
     if (!applicationId || useMockApi) return;
@@ -651,12 +864,32 @@ const handleConfirmHandoff = async (note) => {
             <button
               type="button"
               disabled={exporting}
+              onClick={handleDownloadZip}
+              title="Tải gói bằng chứng kiểm toán .ZIP (JSON + CSV an toàn + PDF/DOCX)"
+              className="h-10 px-3 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <FileArchive className="size-3.5" aria-hidden="true" />
+              <span>Tải gói .ZIP</span>
+            </button>
+            <button
+              type="button"
+              disabled={sealingSnapshot}
+              onClick={handleSealSnapshot}
+              title="Niêm phong & chứng thực bản chụp hồ sơ (Snapshot SHA-256)"
+              className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
+            >
+              <Stamp className="size-3.5" aria-hidden="true" />
+              <span>{snapshotHash ? "Đã niêm phong ✓" : "Niêm phong"}</span>
+            </button>
+            <button
+              type="button"
+              disabled={exporting}
               onClick={handleExportJson}
               title="Xuất gói bằng chứng JSON (DAT 01–06)"
               className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
             >
               <Download className="size-3.5" aria-hidden="true" />
-              <span>Xuất JSON</span>
+              <span>JSON</span>
             </button>
             <button
               type="button"
@@ -805,10 +1038,72 @@ const handleConfirmHandoff = async (note) => {
         )}
 
         {/* Main 2-Column Review Workspace (minmax(0,1fr) prevents right-edge overflow on laptops) */}
-        <div className="grid grid-cols-1 lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[400px_minmax(0,1fr)] gap-5 items-stretch min-w-0">
-          {/* Left Checklist Card */}
+        <div className="grid grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)] gap-5 items-stretch min-w-0">
+          {/* Left Review Column with 3 Sprint 4 Tabs */}
           <section className="min-w-0 bg-white border border-[#E2E8F0] rounded-[12px] flex flex-col justify-between overflow-hidden">
             <div>
+              {/* Sprint 4 Tab Switcher: Checklist | 3-Layer Table | Maker-Checker Governance */}
+              <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50/80 p-1.5 gap-1">
+                <button
+                  type="button"
+                  onClick={() => setActiveLeftTab("checklist")}
+                  className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors ${
+                    activeLeftTab === "checklist"
+                      ? "bg-white text-slate-900 shadow-xs border border-slate-200"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Checklist ({validCount}/{REQUIRED_DOC_ORDER.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveLeftTab("three-layer")}
+                  className={`py-2 px-2 rounded-lg text-[11px] font-semibold inline-flex items-center justify-center gap-1 transition-colors ${
+                    activeLeftTab === "three-layer"
+                      ? "bg-white text-sky-800 shadow-xs border border-sky-200"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  <Layers className="size-3" />
+                  <span>3 lớp ({extractedFields.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveLeftTab("governance")}
+                  className={`py-2 px-2 rounded-lg text-[11px] font-semibold transition-colors ${
+                    activeLeftTab === "governance"
+                      ? "bg-white text-slate-900 shadow-xs border border-slate-200"
+                      : "text-slate-600 hover:text-slate-900"
+                  }`}
+                >
+                  Ngoại lệ ({govExceptions.length})
+                </button>
+              </div>
+
+              {activeLeftTab === "three-layer" && (
+                <ThreeLayerVerificationTable
+                  fields={extractedFields}
+                  loading={loadingFields}
+                  saving={savingFields}
+                  readOnly={isAlreadyReady || isStale}
+                  onRefresh={loadExtractedFields}
+                  onSaveDecisions={handleSaveThreeLayer}
+                  onJumpToField={handleJumpToField}
+                />
+              )}
+
+              {activeLeftTab === "governance" && (
+                <GovernanceExceptionPanel
+                  exceptions={govExceptions}
+                  currentUserId={user?.identifier || ""}
+                  saving={savingGovEx}
+                  onCreate={handleCreateGovException}
+                  onDecide={handleDecideGovException}
+                />
+              )}
+
+              {activeLeftTab === "checklist" && (
+                <>
               {/* Checklist Heading + Coverage Progress */}
               <div className="px-[22px] pt-[18px] pb-4 border-b border-slate-200 flex flex-col gap-2.5">
                 <div className="flex items-center justify-between gap-2">
@@ -1123,6 +1418,8 @@ const handleConfirmHandoff = async (note) => {
                   );
                 })}
               </div>
+                </>
+              )}
             </div>
 
             {/* P2.1 Maker-Checker Policy Exceptions Card (RFP REV 02, REV 05) */}

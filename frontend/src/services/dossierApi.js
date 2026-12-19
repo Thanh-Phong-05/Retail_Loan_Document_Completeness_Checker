@@ -272,6 +272,92 @@ export async function getDecisionHistory(applicationId, lenderId) {
   return response.data;
 }
 
+// Sprint 4 (Phúc BE): Lấy bảng đối chiếu dữ liệu 3 lớp (raw_value - normalized_value - verified_value)
+export async function getExtractedFields(applicationId, version) {
+  const params = version ? { version } : undefined;
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/fields`,
+    { params }
+  );
+  return response.data;
+}
+
+// Sprint 4 (Phúc BE): Cán bộ OFFICER/REVIEWER xác minh hoặc chỉnh sửa lớp 3 (verifiedValue)
+export async function verifyExtractedFields(
+  applicationId,
+  { dossierVersion, fields }
+) {
+  const response = await apiClient.patch(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/fields/verify`,
+    { dossierVersion, fields }
+  );
+  return response.data;
+}
+
+// Sprint 4 (Phúc BE): Quản lý ngoại lệ 2 cấp Maker-Checker (/governance/exceptions)
+export async function listGovernanceExceptions(applicationId) {
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/governance/exceptions`
+  );
+  return response.data;
+}
+
+export async function createGovernanceException(
+  applicationId,
+  { dossierVersion, exceptionType, justification }
+) {
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/governance/exceptions`,
+    { dossierVersion, exceptionType, justification }
+  );
+  return response.data;
+}
+
+export async function decideGovernanceException(
+  applicationId,
+  exceptionId,
+  { decision, comment }
+) {
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/governance/exceptions/${encodeURIComponent(exceptionId)}/decision`,
+    { decision, comment }
+  );
+  return response.data;
+}
+
+// Sprint 4 (Phúc BE): Niêm phong & kiểm chứng bản chụp hồ sơ (Snapshot Seal)
+export async function sealDossierSnapshot(applicationId, version) {
+  const params = version ? { version } : undefined;
+  const response = await apiClient.post(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/snapshot`,
+    null,
+    { params }
+  );
+  return response.data;
+}
+
+export async function verifyDossierSnapshot(applicationId, version) {
+  const params = version ? { version } : undefined;
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/snapshot/verify`,
+    { params }
+  );
+  return response.data;
+}
+
+// Sprint 4 (Thành BE): Tải gói bằng chứng kiểm toán ngoại tuyến (.zip gồm JSON, CSV an toàn, PDF/DOCX)
+export async function downloadEvidenceZip(applicationId, dossierVersion) {
+  const params = dossierVersion ? { dossierVersion } : undefined;
+  const response = await apiClient.get(
+    `/api/v1/dossiers/${encodeURIComponent(applicationId)}/export.zip`,
+    {
+      params,
+      responseType: "blob",
+    }
+  );
+  return response.data;
+}
+
 // URL xem PDF thật từ Backend
 export function getDocumentFileUrl(applicationId, fileId) {
   return `${API_BASE_URL}/api/v1/dossiers/${encodeURIComponent(
