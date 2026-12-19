@@ -1,3 +1,4 @@
+
 package com.example.retail_loan_document_completeness_checker.workers;
 
 import com.example.retail_loan_document_completeness_checker.dto.OcrAnalyzeRequest;
@@ -7,18 +8,28 @@ import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
+import com.example.retail_loan_document_completeness_checker.models.WorkflowCorrelation;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
 import com.example.retail_loan_document_completeness_checker.services.OcrAiClient;
-import com.example.retail_loan_document_completeness_checker.services.OcrResultPersistenceService;
+import com.example.retail_loan_document_completeness_checker.services.OcrCompletionService;
+import com.example.retail_loan_document_completeness_checker.services.WorkerExecutionLogService;
+
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+
 import io.camunda.zeebe.client.api.response.ActivatedJob;
 import io.camunda.zeebe.client.api.worker.JobClient;
 import io.camunda.zeebe.spring.client.annotation.JobWorker;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -50,19 +61,28 @@ public class OcrCheckWorker {
 
     private final DossierVersionRepository dossierVersionRepository;
     private final OcrAiClient ocrAiClient;
-    private final OcrResultPersistenceService persistenceService;
     private final JobClient jobClient;
+    private final WorkflowCorrelationRepository workflowCorrelationRepository;
+    private final WorkerExecutionLogService workerExecutionLogService;
+    private final OcrCompletionService ocrCompletionService;
+    private final ObjectMapper objectMapper;
 
     public OcrCheckWorker(
             DossierVersionRepository dossierVersionRepository,
             OcrAiClient ocrAiClient,
-            OcrResultPersistenceService persistenceService,
-            JobClient jobClient
+            JobClient jobClient,
+            WorkflowCorrelationRepository workflowCorrelationRepository,
+            WorkerExecutionLogService workerExecutionLogService,
+            OcrCompletionService ocrCompletionService,
+            ObjectMapper objectMapper
     ) {
         this.dossierVersionRepository = dossierVersionRepository;
         this.ocrAiClient = ocrAiClient;
-        this.persistenceService = persistenceService;
         this.jobClient = jobClient;
+        this.workflowCorrelationRepository = workflowCorrelationRepository;
+        this.workerExecutionLogService = workerExecutionLogService;
+        this.ocrCompletionService = ocrCompletionService;
+        this.objectMapper = objectMapper;
     }
 
     @JobWorker(
@@ -72,65 +92,329 @@ public class OcrCheckWorker {
             enabled = true
     )
     public void handleOcrCheck(ActivatedJob job) {
+
+        String applicationId;
+        int dossierVersion;
+        String tenantId;
+
+        /*
+         * STEP 1: Read and validate Camunda variables.
+         * Find tenantId through WorkflowCorrelation.
+         */
         try {
-            processOcrCheck(job);
+            Map<String, Object> variables = job.getVariablesAsMap();
+
+            applicationId = (String) variables.get("applicationId");
+
+            Object versionValue = variables.get("dossierVersion");
+
+            if (applicationId == null || applicationId.isBlank()) {
+                throw new IllegalArgumentException(
+                        "Missing applicationId from Camunda"
+                );
+            }
+
+            if (!(versionValue instanceof Number)) {
+                throw new IllegalArgumentException(
+                        "Missing or invalid dossierVersion from Camunda"
+                );
+            }
+
+            dossierVersion = ((Number) versionValue).intValue();
+
+            if (dossierVersion <= 0) {
+                throw new IllegalArgumentException(
+                        "dossierVersion must be greater than zero"
+                );
+            }
+
+            WorkflowCorrelation correlation =
+                    workflowCorrelationRepository
+                            .findByApplicationIdAndDossierVersion(
+                                    applicationId,
+                                    dossierVersion
+                            )
+                            .orElseThrow(() -> new IllegalStateException(
+                                    "Workflow correlation not found for applicationId="
+                                            + applicationId
+                                            + ", dossierVersion="
+                                            + dossierVersion
+                            ));
+
+            if (correlation.getProcessInstanceKey() == null) {
+                throw new IllegalStateException(
+                        "Workflow process instance has not been fully correlated yet"
+                );
+            }
+
+            if (correlation.getState() != WorkflowCorrelation.State.STARTED) {
+                throw new IllegalStateException(
+                        "Workflow correlation is not in STARTED state"
+                );
+            }
+
+            if (correlation.getProcessInstanceKey() != job.getProcessInstanceKey()) {
+                throw new IllegalStateException(
+                        "Process instance key does not match workflow correlation"
+                );
+            }
+
+            if (!correlation.getProcessId().equals(job.getBpmnProcessId())) {
+                throw new IllegalStateException(
+                        "BPMN process ID does not match workflow correlation"
+                );
+            }
+
+            if (!correlation.getProcessDefinitionKey().equals(job.getProcessDefinitionKey())) {
+                throw new IllegalStateException(
+                        "Process definition key does not match workflow correlation"
+                );
+            }
+
+            if (!correlation.getProcessDefinitionVersion().equals(
+                    job.getProcessDefinitionVersion())) {
+                throw new IllegalStateException(
+                        "Process definition version does not match workflow correlation"
+                );
+            }
+
+            String jobTenantId = job.getTenantId() == null
+                    ? "<default>"
+                    : job.getTenantId();
+
+            if (!correlation.getTenantId().equals(jobTenantId)) {
+                throw new IllegalStateException(
+                        "Tenant ID does not match workflow correlation"
+                );
+            }
+
+            tenantId = correlation.getTenantId();
+
+            log.info(
+                    "Received OCR job: applicationId={}, dossierVersion={}, tenantId={}, jobKey={}",
+                    applicationId,
+                    dossierVersion,
+                    tenantId,
+                    job.getKey()
+            );
+
         } catch (Exception e) {
-            int remainingRetries = Math.max(0, job.getRetries() - 1);
+            failJob(
+                    job,
+                    Math.max(0, job.getRetries() - 1),
+                    e.getMessage(),
+                    Duration.ofSeconds(2)
+            );
+            return;
+        }
+
+        /*
+         * STEP 2: Claim idempotency before calling Python AI.
+         */
+        WorkerExecutionLogService.ClaimResult claim;
+
+        try {
+            claim = workerExecutionLogService.claim(
+                    tenantId,
+                    applicationId,
+                    dossierVersion,
+                    "ocr-check"
+            );
+
+        } catch (Exception e) {
+            log.error("Could not claim OCR execution", e);
+
+            failJob(
+                    job,
+                    Math.max(0, job.getRetries() - 1),
+                    e.getMessage(),
+                    Duration.ofSeconds(2)
+            );
+            return;
+        }
+
+        /*
+         * STEP 3: Handle claim result.
+         */
+        switch (claim.status()) {
+
+            case ALREADY_COMPLETED -> {
+                log.info(
+                        "OCR already completed. Reusing saved result: {}",
+                        claim.idempotencyKey()
+                );
+
+                Map<String, Object> savedVariables;
+
+                try {
+                    if (claim.resultPayload() == null
+                            || claim.resultPayload().isBlank()) {
+                        throw new IllegalStateException(
+                                "Completed OCR execution has no result payload"
+                        );
+                    }
+
+                    savedVariables = objectMapper.readValue(
+                            claim.resultPayload(),
+                            new TypeReference<Map<String, Object>>() {}
+                    );
+
+                } catch (Exception e) {
+                    log.error(
+                            "Could not deserialize completed OCR result",
+                            e
+                    );
+
+                    failJob(
+                            job,
+                            0,
+                            "Could not deserialize completed OCR result: "
+                                    + e.getMessage(),
+                            Duration.ZERO
+                    );
+
+                    return;
+                }
+
+                completeJob(job, savedVariables);
+
+                return;
+            }
+
+            case BUSY -> {
+                log.info(
+                        "OCR execution is currently leased by another worker: {}",
+                        claim.idempotencyKey()
+                );
+
+                // Do not consume another SQL execution attempt.
+                failJob(
+                        job,
+                        job.getRetries(),
+                        "OCR execution is currently being processed by another worker",
+                        Duration.ofSeconds(2)
+                );
+
+                return;
+            }
+
+            case REQUIRES_INTERVENTION -> {
+                log.error(
+                        "OCR requires manual intervention: {}",
+                        claim.idempotencyKey()
+                );
+
+                // Retries = 0 makes Zeebe create an incident.
+                failJob(
+                        job,
+                        0,
+                        "OCR requires manual intervention after maximum attempts",
+                        Duration.ZERO
+                );
+
+                return;
+            }
+
+            case ACQUIRED -> {
+                log.info(
+                        "OCR execution lease acquired: {}",
+                        claim.idempotencyKey()
+                );
+            }
+        }
+
+        /*
+         * STEP 4: Process OCR after acquiring the lease.
+         */
+        Map<String, Object> dmnVariables;
+
+        try {
+            dmnVariables = processOcrCheck(
+                    applicationId,
+                    dossierVersion,
+                    claim.idempotencyKey(),
+                    claim.leaseToken()
+            );
+
+        } catch (Exception e) {
 
             String errorMessage = e.getMessage() != null
                     ? e.getMessage()
                     : e.getClass().getSimpleName();
 
             log.error(
-                    "OCR job failed: jobKey={}, remainingRetries={}",
-                    job.getKey(),
-                    remainingRetries,
+                    "OCR processing failed: applicationId={}, dossierVersion={}",
+                    applicationId,
+                    dossierVersion,
                     e
             );
 
-            jobClient.newFailCommand(job.getKey())
-                    .retries(remainingRetries)
-                    .errorMessage(errorMessage)
-                    .send()
-                    .join();
+            try {
+                WorkerExecutionLogService.FailureResult failure =
+                        workerExecutionLogService.recordFailure(
+                                claim.idempotencyKey(),
+                                claim.leaseToken(),
+                                errorMessage
+                        );
+
+                int remainingRetries = failure.requiresIntervention()
+                        ? 0
+                        : Math.max(0, job.getRetries() - 1);
+
+                Duration retryDelay = Duration.ofSeconds(2);
+
+                if (failure.nextRetryAt() != null) {
+                    retryDelay = Duration.between(
+                            Instant.now(),
+                            failure.nextRetryAt()
+                    );
+
+                    if (retryDelay.isNegative() || retryDelay.isZero()) {
+                        retryDelay = Duration.ofSeconds(1);
+                    }
+                }
+
+                failJob(
+                        job,
+                        remainingRetries,
+                        errorMessage,
+                        retryDelay
+                );
+
+            } catch (Exception failureException) {
+                log.error(
+                        "Could not record OCR execution failure",
+                        failureException
+                );
+
+                failJob(
+                        job,
+                        0,
+                        "Could not record OCR execution failure",
+                        Duration.ZERO
+                );
+            }
+
+            return;
         }
+
+        /*
+         * STEP 5: SQL transaction has committed successfully.
+         * Only now send Zeebe Complete.
+         *
+         * If this command fails, do not mark the SQL execution FAILED.
+         * Zeebe can redeliver the job and ALREADY_COMPLETED will reuse
+         * the saved resultPayload.
+         */
+        completeJob(job, dmnVariables);
     }
 
-    private void processOcrCheck(ActivatedJob job) {
-
-        Map<String, Object> variables = job.getVariablesAsMap();
-
-        String applicationId =
-                (String) variables.get("applicationId");
-
-        Object versionValue = variables.get("dossierVersion");
-
-        if (applicationId == null || applicationId.isBlank()) {
-            throw new IllegalArgumentException(
-                    "Missing applicationId from Camunda"
-            );
-        }
-
-        if (!(versionValue instanceof Number)) {
-            throw new IllegalArgumentException(
-                    "Missing or invalid dossierVersion from Camunda"
-            );
-        }
-
-        int dossierVersion = ((Number) versionValue).intValue();
-
-        if (dossierVersion <= 0) {
-            throw new IllegalArgumentException(
-                    "dossierVersion must be greater than zero"
-            );
-        }
-
-        log.info(
-                "Received OCR job: applicationId={}, dossierVersion={}, jobKey={}",
-                applicationId,
-                dossierVersion,
-                job.getKey()
-        );
+    private Map<String, Object> processOcrCheck(
+            String applicationId,
+            int dossierVersion,
+            String idempotencyKey,
+            String leaseToken
+    ) {
 
         DossierVersion version = dossierVersionRepository
                 .findByApplicationApplicationIdAndVersionNumber(
@@ -139,7 +423,9 @@ public class OcrCheckWorker {
                 )
                 .orElseThrow(() -> new IllegalArgumentException(
                         "Dossier version not found: "
-                                + applicationId + ", version " + dossierVersion
+                                + applicationId
+                                + ", version "
+                                + dossierVersion
                 ));
 
         List<DocumentFile> documents = version.getDocuments();
@@ -164,8 +450,12 @@ public class OcrCheckWorker {
                 files
         );
 
-        log.info("Prepared OCR request with {} file(s)", files.size());
+        log.info(
+                "Prepared OCR request with {} file(s)",
+                files.size()
+        );
 
+        // Python AI is called only after idempotency claim succeeds.
         OcrAnalyzeResponse response = ocrAiClient.analyze(request);
 
         if (response == null
@@ -182,28 +472,84 @@ public class OcrCheckWorker {
             );
         }
 
-        persistenceService.saveResults(response);
+        /*
+         * Save OCR results and mark WorkerExecutionLog COMPLETED
+         * in the same SQL transaction.
+         *
+         * DMN variables are built inside the transaction after
+         * OCR persistence, so staleReasonCode uses the updated
+         * application state.
+         */
+        Map<String, Object> dmnVariables =
+                ocrCompletionService.saveResultsAndComplete(
+                        response,
+                        applicationId,
+                        dossierVersion,
+                        idempotencyKey,
+                        leaseToken,
+                        application -> buildDmnVariables(
+                                response,
+                                application
+                        )
+                );
 
         log.info(
-                "OCR processing completed: applicationId={}, dossierVersion={}, resultCount={}",
+                "OCR processing and SQL completion committed: applicationId={}, dossierVersion={}, resultCount={}",
                 applicationId,
                 dossierVersion,
                 response.results().size()
         );
 
-        Map<String, Object> dmnVariables = buildDmnVariables(response, version.getApplication());
+        return dmnVariables;
+    }
 
-        log.info("Prepared DMN variables: {}", dmnVariables);
-
+    private void completeJob(
+            ActivatedJob job,
+            Map<String, Object> variables
+    ) {
         jobClient.newCompleteCommand(job.getKey())
-                .variables(dmnVariables)
+                .variables(variables)
                 .send()
                 .join();
 
-        log.info("Camunda job completed: jobKey={}", job.getKey());
+        log.info(
+                "Camunda job completed: jobKey={}",
+                job.getKey()
+        );
+    }
+
+    private void failJob(
+            ActivatedJob job,
+            int retries,
+            String errorMessage,
+            Duration retryBackoff
+    ) {
+        String safeErrorMessage = errorMessage != null
+                ? errorMessage
+                : "Unknown OCR worker error";
+
+        var command = jobClient.newFailCommand(job.getKey())
+                .retries(retries)
+                .errorMessage(safeErrorMessage);
+
+        if (retryBackoff != null
+                && !retryBackoff.isZero()
+                && !retryBackoff.isNegative()) {
+            command = command.retryBackoff(retryBackoff);
+        }
+
+        command.send().join();
+
+        log.warn(
+                "OCR job failed: jobKey={}, retries={}, error={}",
+                job.getKey(),
+                retries,
+                safeErrorMessage
+        );
     }
 
     private String validateAndGetFilePath(DocumentFile document) {
+
         String storagePath = document.getStoragePath();
 
         if (storagePath == null || storagePath.isBlank()) {
@@ -216,7 +562,8 @@ public class OcrCheckWorker {
                 .toAbsolutePath()
                 .normalize();
 
-        if (!Files.isRegularFile(filePath) || !Files.isReadable(filePath)) {
+        if (!Files.isRegularFile(filePath)
+                || !Files.isReadable(filePath)) {
             throw new IllegalArgumentException(
                     "Document file does not exist or is not readable: "
                             + document.getFileId()
@@ -283,11 +630,14 @@ public class OcrCheckWorker {
         );
 
         String staleReasonCode = "NONE";
+
         if (application != null
                 && application.getCompletenessStatus() == CompletenessStatus.STALE
                 && application.getStaleReasonCode() != null) {
+
             staleReasonCode = application.getStaleReasonCode().name();
         }
+
         dmnVariables.put("staleReasonCode", staleReasonCode);
 
         return dmnVariables;
@@ -311,14 +661,16 @@ public class OcrCheckWorker {
         Map<String, Integer> priority = Map.of(
                 "VALID", 0,
                 "PENDING", 1,
-                "MISSING_SIGNATURE", 2,
-                "BLURRY", 3,
-                "PERIOD_GAP", 4,
-                "MISSING_BACK_SIDE", 5,
-                "MISSING", 6
+                "UNKNOWN", 2,
+                "MISSING_SIGNATURE", 3,
+                "BLURRY", 4,
+                "PERIOD_GAP", 5,
+                "MISSING_BACK_SIDE", 6,
+                "MISSING", 7
         );
 
-        return priority.get(incoming) > priority.get(current)
+        return priority.getOrDefault(incoming, 2)
+                > priority.getOrDefault(current, 2)
                 ? incoming
                 : current;
     }
