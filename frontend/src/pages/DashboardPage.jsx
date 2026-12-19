@@ -1,6 +1,11 @@
 import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { ChevronLeft, ChevronRight, Search } from "lucide-react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  Database,
+} from "lucide-react";
 import AppLayout from "../components/AppLayout";
 import DocumentMatrix from "../components/DocumentMatrix";
 import { CompletenessStatusBadge } from "../components/StatusBadge";
@@ -16,7 +21,7 @@ function formatDateVi(dateStr) {
 const PAGE_SIZE = 6;
 
 export default function DashboardPage({ queueOnly = false }) {
-  const { dossiers, isLoading } = useDossiers();
+  const { dossiers, isLoading, useMockApi } = useDossiers();
   const navigate = useNavigate();
 
   const [search, setSearch] = useState("");
@@ -142,6 +147,44 @@ export default function DashboardPage({ queueOnly = false }) {
               Bấm vào thẻ thống kê để lọc nhanh danh sách · Ma trận 4 vạch hiển
               thị tình trạng từng nhóm chứng từ
             </p>
+            {useMockApi ? (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mt-2 inline-flex items-center gap-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-[12px] font-medium text-amber-800"
+              >
+                <Database
+                  className="size-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>
+                  Chế độ dữ liệu mô phỏng (Mock)
+                </span>
+              </div>
+            ) : (
+              <div
+                role="status"
+                className="mt-2 inline-flex items-center gap-2 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] font-medium text-emerald-800"
+              >
+                <Database
+                  className="size-4 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>
+                  Chế độ dữ liệu trực tiếp (Live Backend)
+                </span>
+              </div>
+            )}
+
+            <div
+              role="status"
+              aria-live="polite"
+              className="mt-2 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-[12px] font-medium text-slate-700"
+            >
+              <Database className="size-4 shrink-0" aria-hidden="true" />
+              <span>Thông báo: Chế độ bản chụp dữ liệu (Snapshot)</span>
+            </div>
+
           </div>
           <button
             type="button"

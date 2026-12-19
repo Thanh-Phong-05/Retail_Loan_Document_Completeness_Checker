@@ -39,6 +39,12 @@ export default function AppLayout({ children }) {
   const [cmdQuery, setCmdQuery] = useState("");
 
   const isCustomer = user?.role === "CUSTOMER";
+  const roleLabel = {
+    CUSTOMER: "Khách hàng",
+    OFFICER: "Cán bộ tín dụng",
+    REVIEWER: "Cán bộ rà soát",
+    CHECKER: "Cán bộ kiểm soát",
+  }[user?.role] || "Người dùng";
 
   const customerDossiers = useMemo(() => {
     const targetName = (user?.fullName || "").trim().toLowerCase();
@@ -52,7 +58,7 @@ export default function AppLayout({ children }) {
   const queueCount = useMemo(
     () =>
       dossiers.filter(
-        (d) => d.completenessStatus !== "READY_FOR_CREDIT_REVIEW"
+        (d) => d.completenessStatus === "REVIEW_NEEDED"
       ).length,
     [dossiers]
   );
@@ -387,7 +393,7 @@ export default function AppLayout({ children }) {
                 : "Không gian Thẩm định Tín dụng Bán lẻ"}
             </span>
             <span className="hidden sm:inline-flex px-2.5 py-0.5 rounded-md text-[11px] font-medium bg-sky-50 text-sky-800 border border-sky-200/80 shrink-0">
-              {isCustomer ? "Khách hàng" : "Loan Officer"}
+              {roleLabel}
             </span>
           </div>
 
