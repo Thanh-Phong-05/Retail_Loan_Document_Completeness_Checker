@@ -79,3 +79,18 @@ doan. Exit code la `0` khi dat muc tieu Macro F1, `1` neu khong dat. Bo
 `ai\classifier\sample\labels.csv` hien chi co 5 trang trong mot PDF mau, nen
 ket qua tren bo nay la smoke test, khong thay the danh gia tren tap du lieu
 thuc te doc lap.
+
+
+## Sprint 4 - Trich xuat truong, tach trang, chong trung (AI/OCR - Le Minh Tan)
+    python pipeline.py sample/bo1_ho_so_day_du.pdf --out result.json --split-dir out_pdf
+    python -m pytest -q tests/test_extraction.py
+
+Da gan vao `/api/ai/analyze` (`app.py`): them `results[].segments[]` va `pageHash`/`isDuplicate`/`duplicateOf` cho tung trang.
+Cau truc JSON + danh sach 15 truong: `docs/ai-extraction-response.md`.
+
+| Module | Viec |
+|---|---|
+| `normalizers.py` | raw -> normalized: ngay ISO, tien VND (int), CCCD (string), so tai khoan (che, string), ky han. Mo ho -> loi, khong doan |
+| `field_extractor.py` | 15 truong; moi truong `raw_value` / `normalized_value` / `verified_value` (AI luon None), `pageAnchor`, `confidence`. Mo/thap tin cay -> null + `needsReview`. (Dat ten `field_extractor` de khong trung thu muc `ai/extractor/`) |
+| `pipeline.py` | `analyze_pages()` (dung cho API) + CLI: phan loai -> tach segment (PDF hon hop -> tung file PDF) -> chong trung -> trich xuat |
+| `dedupe.py` | `pageHash`; trang sao ke trung: EXACT / FUZZY / ROWS. Khong xoa trang, gan `duplicateOf` |

@@ -19,6 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from ai.classifier.classifier import SUPPORTED, process_documents
+from ai.classifier.pipeline import analyze_pages
 from ai.classifier.statement_contract_checker import StatementContractChecker
 from ai.extractor.id_card_checker import check_id_card, process_from_classifier_result
 
@@ -71,6 +72,12 @@ class OcrPageResult(BaseModel):
     matchedKeywords: list[str]
     ocrUsed: bool
     needsReview: bool
+    # --- SPRINT 4 (AI/OCR trich xuat & tach trang): truong tuy chon, khong anh huong client cu ---
+    pageHash: str | None = None
+    isDuplicate: bool | None = None
+    duplicateOf: int | None = None
+    duplicateReason: str | None = None
+    segmentIndex: int | None = None
 
 
 class OcrFileResult(BaseModel):
@@ -85,6 +92,8 @@ class OcrFileResult(BaseModel):
     error: str | None
     reviewHint: str | None = None
     signatureHintOnly: bool | None = None
+    # tai lieu da tach + 15 truong (raw/normalized/verified) - xem docs/ai-extraction-response.md
+    segments: list[dict] | None = None
 
 
 class AnalyzeResponse(BaseModel):
@@ -301,8 +310,21 @@ def _normalize_page(page: dict, fallback_anchor: int) -> dict:
     return normalized
 
 
-def _page_result(page: dict) -> OcrPageResult:
+_EXTRA_PAGE_KEYS = ("pageHash", "isDuplicate", "duplicateOf", "duplicateReason", "segmentIndex")
+
+
+def _extract_safe(pages: list[dict]) -> dict | None:
+    """Trich xuat truong + tach trang + chong trung. Loi o day KHONG duoc lam hong ket qua cu."""
+    try:
+        return analyze_pages(pages)
+    except Exception:
+        return None
+
+
+def _page_result(page: dict, extra: dict | None = None) -> OcrPageResult:
+    extra = {k: extra[k] for k in _EXTRA_PAGE_KEYS if extra and k in extra}
     return OcrPageResult(
+        **extra,
         pageAnchor=page["pageAnchor"],
         documentClass=page["documentClass"],
         confidence=float(page.get("confidence") or 0.0),
@@ -374,6 +396,11 @@ def _analyze_file(
             error=analysis["error"],
         )
 
+    extraction = _extract_safe(pages)
+    if extraction:
+        extras = {p["pageAnchor"]: p for p in extraction["pages"]}
+        response_pages = [_page_result(page, extras.get(page["pageAnchor"])) for page in pages]
+
     pages_by_class = {}
     for page in pages:
         document_class = page["documentClass"]
@@ -437,6 +464,7 @@ def _analyze_file(
         error=None,
         reviewHint=selected.get("reviewHint"),
         signatureHintOnly=selected.get("signatureHintOnly"),
+        segments=extraction["segments"] if extraction else None,
     )
 
 
