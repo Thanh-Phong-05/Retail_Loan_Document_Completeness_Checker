@@ -13,13 +13,19 @@ import {
 } from "lucide-react";
 import AppLayout from "../components/AppLayout";
 import ProgressStepper from "../components/ProgressStepper";
+import { pdfjs } from "react-pdf";
 import { PRODUCT_TYPES } from "../constants/statusCodes";
 import { useAuth } from "../context/AuthContext";
 import { useDossiers } from "../context/DossierContext";
 import { useToast } from "../context/ToastContext";
 
+pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+  "pdfjs-dist/build/pdf.worker.min.mjs",
+  import.meta.url
+).toString();
+
 const MAX_FILES = 20;
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const ACCEPTED_EXTENSIONS = ["pdf", "jpg", "jpeg", "png"];
 
 const REQUIRED_SLOTS = [
@@ -34,6 +40,49 @@ function formatBytes(bytes) {
   const mb = bytes / (1024 * 1024);
   if (mb >= 0.1) return `${mb.toFixed(1).replace(".", ",")} MB`;
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+
+async function inspectPdfEncryption(file) {
+  let loadingTask;
+
+  try {
+    const data = await file.arrayBuffer();
+
+    loadingTask = pdfjs.getDocument({ data });
+
+    const pdf = await loadingTask.promise;
+
+    await pdf.destroy();
+
+    return {
+      encrypted: false,
+      code: null,
+      reason: null,
+    };
+  } catch (err) {
+    if (err?.name === "PasswordException") {
+      return {
+        encrypted: true,
+        code: "ENCRYPTED",
+        reason: "PDF được bảo vệ bằng mật khẩu, không thể đọc nội dung.",
+      };
+    }
+
+    return {
+      encrypted: false,
+      code: "PDF_READ_ERROR",
+      reason: "Không thể đọc cấu trúc PDF. Vui lòng kiểm tra lại tệp.",
+    };
+  } finally {
+    if (loadingTask) {
+      try {
+        await loadingTask.destroy();
+      } catch {
+        // Loading task may already be closed.
+      }
+    }
+  }
 }
 
 function guessDocTypeFromName(name = "") {
@@ -114,6 +163,7 @@ export default function UploadDossierPage() {
       (isOfficer ? "Nguyễn Văn A" : user?.fullName || "Nguyễn Văn A")
   );
   const [files, setFiles] = useState([]);
+  const [fileErrors, setFileErrors] = useState([]);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -156,38 +206,110 @@ export default function UploadDossierPage() {
   ).length;
   const coveragePct = Math.round((coverageCount / 4) * 100);
 
-  const addValidatedFiles = (incomingList) => {
+  const addValidatedFiles = async (incomingList) => {
     setError("");
+
     const incoming = Array.from(incomingList || []);
     if (incoming.length === 0) return;
 
-    if (files.length + incoming.length > MAX_FILES) {
-      setError(`Tối đa chỉ được đính kèm ${MAX_FILES} tệp cho mỗi lần nộp.`);
-      return;
-    }
+    const availableSlots = Math.max(
+      0,
+      MAX_FILES - files.length - fileErrors.length
+    );
+
+
+    const acceptedFiles = incoming.slice(0, availableSlots);
+    const rejectedByLimit = incoming.slice(availableSlots);
 
     const validToAdd = [];
-    for (const file of incoming) {
+    const rejectedFiles = rejectedByLimit.map((file) => ({
+      fileName: file.name,
+      size: file.size,
+      reason: `Vượt quá giới hạn ${MAX_FILES} tệp trong một hồ sơ.`,
+      code: "MAX_FILES_EXCEEDED",
+    }));
+
+    for (const file of acceptedFiles) {
       const ext = file.name.split(".").pop()?.toLowerCase() || "";
+
       if (!ACCEPTED_EXTENSIONS.includes(ext)) {
-        setError(
-          `Tệp "${file.name}" không đúng định dạng. Chỉ chấp nhận PDF, JPG, JPEG hoặc PNG.`
-        );
-        return;
+        rejectedFiles.push({
+          fileName: file.name,
+          reason: "Định dạng tệp không được hỗ trợ. Chỉ chấp nhận PDF, JPG, JPEG hoặc PNG.",
+          code: "INVALID_FORMAT",
+        });
+        continue;
       }
+
       if (file.size > MAX_FILE_BYTES) {
-        setError(`Tệp "${file.name}" vượt quá giới hạn 10 MB/tệp.`);
-        return;
+        rejectedFiles.push({
+          fileName: file.name,
+          size: file.size,
+          code: "FILE_TOO_LARGE",
+          reason: "Kích thước tệp vượt quá giới hạn 20 MiB.",
+        });
+        continue;
       }
+
+      if (ext === "pdf") {
+        const inspection = await inspectPdfEncryption(file);
+
+        if (inspection.encrypted) {
+          rejectedFiles.push({
+            fileName: file.name,
+            size: file.size,
+            code: "ENCRYPTED",
+            reason: inspection.reason,
+          });
+          continue;
+        }
+
+        if (inspection.code === "PDF_READ_ERROR") {
+          rejectedFiles.push({
+            fileName: file.name,
+            size: file.size,
+            code: "PDF_READ_ERROR",
+            reason: inspection.reason,
+          });
+          continue;
+        }
+      }
+
       validToAdd.push(file);
     }
 
     setFiles((prev) => [...prev, ...validToAdd]);
-    showToast(
-      `Đã đính kèm ${validToAdd.length} tệp`,
-      "Bạn có thể xem thử lại trước khi gửi hồ sơ.",
-      "info"
-    );
+    setFileErrors((prev) => [...prev, ...rejectedFiles]);
+
+    const messages = [];
+
+    if (rejectedByLimit.length > 0) {
+      const names = rejectedByLimit
+        .map((file) => file.name)
+        .join(", ");
+
+      messages.push(
+        `${rejectedByLimit.length} tệp vượt quá giới hạn ${MAX_FILES}: ${names}. Các tệp này không được ghi nhận vào hồ sơ.`
+      );
+    } 
+
+    if (rejectedFiles.length > 0) {
+      messages.push(
+        `${rejectedFiles.length} tệp bị chặn do sai định dạng, dung lượng hoặc mã hóa. Vui lòng xem danh sách kiểm kê lỗi.`
+      );
+    }
+
+    if (messages.length > 0) {
+      setError(messages.join(" "));
+    }
+
+    if (validToAdd.length > 0) {
+      showToast(
+        `Đã tiếp nhận ${validToAdd.length} tệp hợp lệ`,
+        "Các tệp bị chặn vẫn được ghi nhận trong danh sách kiểm kê.",
+        "info"
+      );
+    }
   };
 
   const handleDrop = (e) => {
@@ -290,7 +412,7 @@ export default function UploadDossierPage() {
                 {isSupplementMode ? "Nộp bổ sung chứng từ" : "Tải chứng từ"}
               </span>
             </nav>
-            <h1 className="text-[24px] font-semibold tracking-tight text-slate-900">
+            <h1 className="mt-1 text-[24px] font-semibold tracking-tight text-slate-900">
               {isSupplementMode
                 ? `Nộp bổ sung chứng từ · ${applicationId}`
                 : "Tải chứng từ hồ sơ vay"}
@@ -447,14 +569,14 @@ export default function UploadDossierPage() {
                 <span className="text-sky-700 underline">chọn tệp từ máy</span>
               </div>
               <div className="text-[12px] text-slate-600">
-                Hỗ trợ PDF, PNG, JPG/JPEG · Tối đa 10 MB mỗi tệp
+                Hỗ trợ PDF, PNG, JPG/JPEG · Tối đa 20 MiB mỗi tệp
               </div>
             </div>
 
             {/* Attached Files List */}
             <div className="flex items-center justify-between text-[13px]">
               <span className="font-semibold text-slate-900 tabular-nums">
-                Tệp đã đính kèm ({files.length} / {MAX_FILES})
+                Tệp đã ghi nhận ({files.length + fileErrors.length} / {MAX_FILES})
               </span>
               {files.length > 0 && (
                 <span className="text-[12px] text-slate-500">
@@ -465,8 +587,9 @@ export default function UploadDossierPage() {
 
             {files.length === 0 ? (
               <div className="rounded-xl border border-slate-200 bg-slate-50/70 px-4 py-6 text-center text-[12px] text-slate-600">
-                Chưa có tệp nào được chọn. Hãy chọn các bản chụp hoặc PDF giấy
-                tờ của bạn từ máy tính.
+                {fileErrors.length > 0
+                  ? "Không có tệp hợp lệ. Vui lòng chọn lại các tệp được hỗ trợ."
+                  : "Chưa có tệp nào được chọn. Hãy chọn các bản chụp hoặc PDF giấy tờ của bạn từ máy tính."}
               </div>
             ) : (
               <div className="flex flex-col gap-2.5">
@@ -518,6 +641,73 @@ export default function UploadDossierPage() {
                 })}
               </div>
             )}
+
+            {/* Rejected Files Inventory */}
+            {fileErrors.length > 0 && (
+              <section
+                aria-labelledby="file-errors-title"
+                className="rounded-xl border border-rose-200 bg-rose-50/70 p-4"
+              >
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  <div className="flex items-center gap-2">
+                    <AlertCircle
+                      className="size-5 text-rose-700 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <h3
+                      id="file-errors-title"
+                      className="text-[14px] font-semibold text-rose-900"
+                    >
+                       Danh sách tệp bị chặn
+                    </h3>
+                  </div>
+
+                   <span className="text-[12px] font-semibold text-rose-800 tabular-nums">
+                      {fileErrors.length} tệp lỗi
+                    </span>
+                </div>
+
+                <p className="text-[12px] text-rose-800 mb-3">
+                  Các tệp dưới đây vẫn được tính trong tổng số tệp đầu vào
+                  và cần được giải trình.
+                </p>
+
+                <div className="flex flex-col gap-2">
+                  {fileErrors.map((file, index) => (
+                    <div
+                      key={`${file.fileName}-${index}`}
+                      className="flex items-start justify-between gap-3 rounded-lg border border-rose-200 bg-white p-3"
+                    >
+                      <div className="flex items-start gap-2 min-w-0">
+                        <AlertCircle
+                          className="size-4 text-rose-600 shrink-0 mt-0.5"
+                          aria-hidden="true"
+                        />
+
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold text-slate-900 break-all">
+                            {file.fileName}
+                          </p>
+
+                          <p className="text-[12px] text-rose-700 mt-1">
+                            {file.reason}
+                          </p>
+
+                          <span className="text-[11px] text-slate-500">
+                            Mã lỗi: {file.code}
+                          </span>
+                        </div>
+                      </div>
+
+                      <span className="shrink-0 text-[11px] font-semibold text-rose-700">
+                        Bị chặn
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100">
               <button
