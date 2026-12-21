@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { ArrowRight, X } from "lucide-react";
+import { ArrowRight, RefreshCw, X } from "lucide-react";
 import { DISCLAIMER_TEXT } from "../constants/statusCodes";
+import { parseConflictError } from "../utils/conflictAndFallback";
 
 function formatNow() {
   return new Intl.DateTimeFormat("vi-VN", {
@@ -18,16 +19,19 @@ export default function ConfirmHandoffModal({
   dossier,
   reviewerName,
   onConfirm,
+  onReloadLatest,
 }) {
   const [note, setNote] = useState(
     "Đã kiểm tra đối chiếu CCCD 2 mặt, Hợp đồng lao động có mộc đỏ và hồ sơ vay vốn. Đủ điều kiện bàn giao bộ phận Thẩm định tín dụng."
   );
   const [error, setError] = useState("");
+  const [conflictInfo, setConflictInfo] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (isOpen) {
       setError("");
+      setConflictInfo(null);
     }
   }, [isOpen]);
 
@@ -41,20 +45,18 @@ export default function ConfirmHandoffModal({
     }
     setSubmitting(true);
     setError("");
+    setConflictInfo(null);
     try {
       await onConfirm(note.trim());
       onClose();
     } catch (err) {
       const status = err?.response?.status;
-      const code = err?.response?.data?.code;
+      const conflict = parseConflictError(err);
       const backendDetail =
         err?.response?.data?.detail || err?.response?.data?.message;
-      if (code === "DOSSIER_NOT_ELIGIBLE" || status === 409) {
-        setError(
-          backendDetail
-            ? `Hồ sơ chưa đủ điều kiện xác nhận bàn giao: ${backendDetail}`
-            : "Hồ sơ chưa đủ điều kiện xác nhận bàn giao (cần đủ 4 chứng từ hợp lệ)."
-        );
+      if (conflict.isConflict) {
+        setConflictInfo(conflict);
+        setError(conflict.message);
       } else if (status === 401 || status === 403) {
         setError(
           "Tài khoản hiện tại không có quyền xác nhận bàn giao hồ sơ này."
@@ -162,7 +164,25 @@ export default function ConfirmHandoffModal({
               sửa đổi vào bảng <code className="font-mono">AuditLogs</code>.
             </p>
             {error && (
-              <p className="text-[12px] text-[#DC2626] font-medium">{error}</p>
+              <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2.5 flex flex-col gap-2">
+                <p className="text-[12px] text-[#DC2626] font-medium">
+                  {conflictInfo?.code ? `[${conflictInfo.code}] ` : ""}
+                  {error}
+                </p>
+                {conflictInfo?.isVersionConflict && onReloadLatest && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await onReloadLatest();
+                      onClose();
+                    }}
+                    className="self-start inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold"
+                  >
+                    <RefreshCw className="size-3" />
+                    <span>Tải lại phiên bản mới nhất</span>
+                  </button>
+                )}
+              </div>
             )}
           </div>
 
