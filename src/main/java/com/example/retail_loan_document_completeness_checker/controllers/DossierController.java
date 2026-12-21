@@ -5,14 +5,19 @@ import com.example.retail_loan_document_completeness_checker.dto.DocumentContent
 import com.example.retail_loan_document_completeness_checker.dto.DossierResponse;
 import com.example.retail_loan_document_completeness_checker.dto.ReviewDocumentRequest;
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
+import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
+import com.example.retail_loan_document_completeness_checker.models.AuditLog;
+import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
 import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
+import com.example.retail_loan_document_completeness_checker.security.PiiMaskingUtil;
 import com.example.retail_loan_document_completeness_checker.services.ConfirmService;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
 import com.example.retail_loan_document_completeness_checker.services.DurableConfirmCoordinator;
@@ -21,6 +26,8 @@ import jakarta.validation.Valid;
 import jakarta.validation.Validator;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
@@ -45,12 +52,17 @@ import org.springframework.web.multipart.MultipartFile;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 @Validated
 @RestController
 @RequestMapping("/api/v1/dossiers")
 public class DossierController {
+
+    private static final Logger log = LoggerFactory.getLogger(DossierController.class);
+    private static final int AUDIT_DETAILS_MAX_LENGTH = 1000;
 
     private final DossierService dossierService;
     private final Validator validator;
@@ -59,6 +71,7 @@ public class DossierController {
     private final DossierFileAuthorizationService fileAuthorization;
     private final ObjectProvider<ApplicationRepository> applicationRepositories;
     private final ObjectProvider<LenderContextResolver> lenderContextResolvers;
+    private final ObjectProvider<AuditLogRepository> auditLogRepositories;
 
     @Autowired
     public DossierController(DossierService dossierService, Validator validator,
@@ -67,7 +80,8 @@ public class DossierController {
                              DossierFileAuthorizationService fileAuthorization,
                              ObjectProvider<FieldVerificationService> fieldVerificationServices,
                              ObjectProvider<ApplicationRepository> applicationRepositories,
-                             ObjectProvider<LenderContextResolver> lenderContextResolvers) {
+                             ObjectProvider<LenderContextResolver> lenderContextResolvers,
+                             ObjectProvider<AuditLogRepository> auditLogRepositories) {
         this.dossierService = dossierService;
         this.validator = validator;
         this.confirmServices = confirmServices;
@@ -75,6 +89,18 @@ public class DossierController {
         this.fileAuthorization = fileAuthorization;
         this.applicationRepositories = applicationRepositories;
         this.lenderContextResolvers = lenderContextResolvers;
+        this.auditLogRepositories = auditLogRepositories;
+    }
+
+    public DossierController(DossierService dossierService, Validator validator,
+                             ObjectProvider<ConfirmService> confirmServices,
+                             ObjectProvider<DurableConfirmCoordinator> durableConfirm,
+                             DossierFileAuthorizationService fileAuthorization,
+                             ObjectProvider<FieldVerificationService> fieldVerificationServices,
+                             ObjectProvider<ApplicationRepository> applicationRepositories,
+                             ObjectProvider<LenderContextResolver> lenderContextResolvers) {
+        this(dossierService, validator, confirmServices, durableConfirm, fileAuthorization,
+                fieldVerificationServices, applicationRepositories, lenderContextResolvers, null);
     }
 
     public DossierController(DossierService dossierService, Validator validator,
@@ -83,7 +109,7 @@ public class DossierController {
                              DossierFileAuthorizationService fileAuthorization,
                              ObjectProvider<FieldVerificationService> fieldVerificationServices) {
         this(dossierService, validator, confirmServices, durableConfirm, fileAuthorization,
-                fieldVerificationServices, null, null);
+                fieldVerificationServices, null, null, null);
     }
 
     public DossierController(DossierService dossierService, Validator validator,
@@ -91,7 +117,7 @@ public class DossierController {
                              ObjectProvider<DurableConfirmCoordinator> durableConfirm,
                              DossierFileAuthorizationService fileAuthorization) {
         this(dossierService, validator, confirmServices, durableConfirm, fileAuthorization,
-                null, null, null);
+                null, null, null, null);
     }
 
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
@@ -100,15 +126,58 @@ public class DossierController {
             @RequestPart("files") List<MultipartFile> files,
             Authentication authentication
     ) {
+        if (!PersistedDossierFileScope.isIdentified(authentication)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to upload dossier documents"
+            );
+        }
+        boolean allowedUploader = PersistedDossierFileScope.hasRole(authentication, "CUSTOMER")
+                || PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER");
+        if (!allowedUploader) {
+            Application existingForAudit = findApplication(metadata.applicationId());
+            recordSecurityAudit(existingForAudit, "UPLOAD_ACCESS_DENIED", authentication,
+                    "UPLOAD_ROLE_DENIED",
+                    "Unauthorized role attempted upload for applicationId=" + metadata.applicationId());
+            throw new DossierFileAccessException(
+                    HttpStatus.FORBIDDEN,
+                    "UPLOAD_ROLE_DENIED",
+                    "Only CUSTOMER, OFFICER, or REVIEWER can upload dossier documents"
+            );
+        }
+
         ApplicationRepository appRepo = applicationRepositories != null ? applicationRepositories.getIfAvailable() : null;
         LenderContextResolver resolver = lenderContextResolvers != null ? lenderContextResolvers.getIfAvailable() : null;
         String actorLender = null;
-        if (authentication != null && PersistedDossierFileScope.isIdentified(authentication) && resolver != null) {
+        if (resolver != null) {
             actorLender = resolver.resolveLenderId(authentication);
             if (appRepo != null && metadata.applicationId() != null && !metadata.applicationId().isBlank()) {
                 Application existing = appRepo.findById(metadata.applicationId()).orElse(null);
                 if (existing != null) {
-                    resolver.requireSameLender(authentication, existing.getLenderId());
+                    try {
+                        resolver.requireSameLender(authentication, existing.getLenderId());
+                    } catch (DossierFileAccessException ex) {
+                        recordSecurityAudit(existing, "CROSS_LENDER_ACCESS_DENIED", authentication,
+                                ex.code(),
+                                "Upload blocked for applicationId=" + metadata.applicationId());
+                        throw ex;
+                    }
+                    boolean isStaff = PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                            || PersistedDossierFileScope.hasRole(authentication, "REVIEWER");
+                    if (!isStaff
+                            && (existing.getOwnerSubject() == null
+                            || !existing.getOwnerSubject().equals(authentication.getName()))) {
+                        recordSecurityAudit(existing, "DOSSIER_ACCESS_DENIED", authentication,
+                                "DOSSIER_ACCESS_DENIED",
+                                "Customer attempted upload to another dossier applicationId=" + metadata.applicationId());
+                        throw new DossierFileAccessException(
+                                HttpStatus.FORBIDDEN,
+                                "DOSSIER_ACCESS_DENIED",
+                                "You can only upload files to your own dossier"
+                        );
+                    }
                 }
             }
         }
@@ -162,22 +231,30 @@ public class DossierController {
             return ResponseEntity.badRequest().body(problem);
         }
 
-        DurableConfirmCoordinator coordinator = durableConfirm.getIfAvailable();
-        if (coordinator != null) {
-            var result = coordinator.confirm(applicationId, request, authentication);
-            return result.state() == ConfirmOperation.State.COMPLETED
-                    ? ResponseEntity.ok(result)
-                    : ResponseEntity.accepted().location(URI.create(result.statusUrl())).body(result);
+        try {
+            DurableConfirmCoordinator coordinator = durableConfirm.getIfAvailable();
+            if (coordinator != null) {
+                var result = coordinator.confirm(applicationId, request, authentication);
+                return result.state() == ConfirmOperation.State.COMPLETED
+                        ? ResponseEntity.ok(result)
+                        : ResponseEntity.accepted().location(URI.create(result.statusUrl())).body(result);
+            }
+            ConfirmService service = confirmServices.getIfAvailable();
+            if (service == null) {
+                ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                        HttpStatus.SERVICE_UNAVAILABLE, "Dossier confirmation is currently unavailable");
+                problem.setTitle("Dossier confirmation unavailable");
+                problem.setProperty("code", "DOSSIER_CONFIRMATION_UNAVAILABLE");
+                return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(problem);
+            }
+            return ResponseEntity.ok(service.confirm(applicationId, request, authentication));
+        } catch (ConfirmException ex) {
+            if (ex.status() == HttpStatus.FORBIDDEN) {
+                recordSecurityAudit(findApplication(applicationId), "CONFIRM_ACCESS_DENIED",
+                        authentication, ex.code(), "Confirm blocked for applicationId=" + applicationId);
+            }
+            throw ex;
         }
-        ConfirmService service = confirmServices.getIfAvailable();
-        if (service == null) {
-            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
-                    HttpStatus.SERVICE_UNAVAILABLE, "Dossier confirmation is currently unavailable");
-            problem.setTitle("Dossier confirmation unavailable");
-            problem.setProperty("code", "DOSSIER_CONFIRMATION_UNAVAILABLE");
-            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(problem);
-        }
-        return ResponseEntity.ok(service.confirm(applicationId, request, authentication));
     }
 
     @GetMapping("/{applicationId}/confirm-operations/{operationId}")
@@ -200,7 +277,16 @@ public class DossierController {
             problem.setProperty("code", "DOSSIER_CONFIRMATION_UNAVAILABLE");
             return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(problem);
         }
-        return ResponseEntity.ok(coordinator.status(applicationId, operationId, authentication));
+        try {
+            return ResponseEntity.ok(coordinator.status(applicationId, operationId, authentication));
+        } catch (ConfirmException ex) {
+            if (ex.status() == HttpStatus.FORBIDDEN) {
+                recordSecurityAudit(findApplication(applicationId), "CONFIRM_STATUS_ACCESS_DENIED",
+                        authentication, ex.code(),
+                        "Confirm status read blocked for applicationId=" + applicationId);
+            }
+            throw ex;
+        }
     }
 
     @GetMapping
@@ -264,7 +350,7 @@ public class DossierController {
             Authentication authentication
     ) {
         if (fileAuthorization != null) {
-            fileAuthorization.requireRead(authentication, applicationId);
+            requireReadWithAudit(authentication, applicationId, "Read dossier blocked");
         }
         return dossierService.getLatest(applicationId);
     }
@@ -285,7 +371,7 @@ public class DossierController {
             String fileId,
             Authentication authentication
     ) {
-        fileAuthorization.requireRead(authentication, applicationId);
+        requireReadWithAudit(authentication, applicationId, "Read file blocked for fileId=" + fileId);
         DocumentContent content = dossierService.getFileContent(applicationId, fileId);
         MediaType mediaType = switch (content.contentType()) {
             case MediaType.APPLICATION_PDF_VALUE -> MediaType.APPLICATION_PDF;
@@ -311,10 +397,19 @@ public class DossierController {
             @Valid @RequestBody ReviewDocumentRequest request,
             Authentication authentication
     ) {
-        boolean staff = PersistedDossierFileScope.isIdentified(authentication)
-                && (PersistedDossierFileScope.hasRole(authentication, "OFFICER")
-                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER"));
+        if (!PersistedDossierFileScope.isIdentified(authentication)) {
+            throw new DossierFileAccessException(
+                    HttpStatus.UNAUTHORIZED,
+                    "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to review documents"
+            );
+        }
+        boolean staff = PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER");
         if (!staff) {
+            recordSecurityAudit(findApplication(applicationId), "DOCUMENT_REVIEW_DENIED",
+                    authentication, "DOCUMENT_REVIEW_DENIED",
+                    "Non-staff attempted document review for fileId=" + fileId);
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "DOCUMENT_REVIEW_DENIED",
@@ -327,7 +422,35 @@ public class DossierController {
             if (appRepo != null && resolver != null) {
                 Application app = appRepo.findById(applicationId).orElse(null);
                 if (app != null) {
-                    resolver.requireSameLender(authentication, app.getLenderId());
+                    try {
+                        resolver.requireSameLender(authentication, app.getLenderId());
+                    } catch (DossierFileAccessException ex) {
+                        recordSecurityAudit(app, "CROSS_LENDER_ACCESS_DENIED", authentication,
+                                ex.code(), "Review document blocked for fileId=" + fileId);
+                        throw ex;
+                    }
+                    if (app.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+                        recordSecurityAudit(app, "DOCUMENT_REVIEW_BLOCKED_CONFIRMED", authentication,
+                                "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
+                                "Review document blocked on confirmed dossier;fileId=" + fileId);
+                        throw new ConfirmException(
+                                HttpStatus.CONFLICT,
+                                "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
+                                "Dossier already confirmed",
+                                "Cannot review or modify documents on a confirmed dossier without reopening review first"
+                        );
+                    }
+                    if (app.getCompletenessStatus() == CompletenessStatus.STALE) {
+                        recordSecurityAudit(app, "DOCUMENT_REVIEW_BLOCKED_STALE", authentication,
+                                "DOSSIER_STALE_RECONFIRM_REQUIRED",
+                                "Review document blocked on STALE dossier;fileId=" + fileId);
+                        throw new ConfirmException(
+                                HttpStatus.CONFLICT,
+                                "DOSSIER_STALE_RECONFIRM_REQUIRED",
+                                "Dossier is STALE",
+                                "Cannot review documents while dossier is STALE; reopen review first"
+                        );
+                    }
                 }
             }
         }
@@ -341,16 +464,76 @@ public class DossierController {
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             Authentication authentication
     ) {
-        fileAuthorization.requireRead(authentication, applicationId);
+        requireReadWithAudit(authentication, applicationId, "Export evidence blocked");
         String exportedBy = PersistedDossierFileScope.isIdentified(authentication)
-                ? authentication.getName()
+                ? PiiMaskingUtil.maskIdentifier(authentication.getName())
                 : "anonymous";
         var evidencePackage = dossierService.exportEvidencePackage(applicationId, exportedBy);
         ContentDisposition disposition = ContentDisposition.attachment()
                 .filename("Evidence_" + applicationId + ".json", StandardCharsets.UTF_8)
                 .build();
         return ResponseEntity.ok()
+                .header(HttpHeaders.CACHE_CONTROL, "no-store")
                 .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString())
                 .body(evidencePackage);
+    }
+
+    private void requireReadWithAudit(Authentication authentication, String applicationId, String reasonPrefix) {
+        try {
+            fileAuthorization.requireRead(authentication, applicationId);
+        } catch (DossierFileAccessException ex) {
+            if (ex.status() == HttpStatus.FORBIDDEN) {
+                recordSecurityAudit(findApplication(applicationId), "CROSS_LENDER_OR_READ_DENIED",
+                        authentication, ex.code(),
+                        reasonPrefix + " for applicationId=" + applicationId);
+            }
+            throw ex;
+        }
+    }
+
+    private Application findApplication(String applicationId) {
+        if (applicationRepositories == null || applicationId == null || applicationId.isBlank()) {
+            return null;
+        }
+        ApplicationRepository appRepo = applicationRepositories.getIfAvailable();
+        return appRepo != null ? appRepo.findById(applicationId).orElse(null) : null;
+    }
+
+    private void recordSecurityAudit(
+            Application app,
+            String action,
+            Authentication authentication,
+            String reasonCode,
+            String message
+    ) {
+        String safeActor = authentication != null ? PiiMaskingUtil.maskIdentifier(authentication.getName()) : "anonymous";
+        String safeTargetLender = app != null
+                ? PiiMaskingUtil.maskText(LenderContextResolver.normalizeLenderId(app.getLenderId()))
+                : "UNKNOWN";
+        String details = PiiMaskingUtil.maskText(
+                "reason=" + reasonCode
+                        + ";actor=" + safeActor
+                        + ";targetLender=" + safeTargetLender
+                        + ";detail=" + message
+        );
+        log.warn("SECURITY_AUDIT {} {}", action, details);
+        if (app != null && auditLogRepositories != null) {
+            AuditLogRepository auditRepo = auditLogRepositories.getIfAvailable();
+            if (auditRepo != null) {
+                try {
+                    AuditLog audit = new AuditLog();
+                    audit.setAuditLogId(UUID.randomUUID().toString());
+                    audit.setAction(action);
+                    audit.setDetails(details.length() <= AUDIT_DETAILS_MAX_LENGTH
+                            ? details
+                            : details.substring(0, AUDIT_DETAILS_MAX_LENGTH));
+                    audit.setCreatedAt(Instant.now());
+                    audit.setApplication(app);
+                    auditRepo.save(audit);
+                } catch (RuntimeException ex) {
+                    log.warn("Could not persist {} audit log for {}", action, PiiMaskingUtil.maskText(app.getApplicationId()));
+                }
+            }
+        }
     }
 }

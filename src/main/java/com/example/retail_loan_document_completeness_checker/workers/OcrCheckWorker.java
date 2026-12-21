@@ -124,7 +124,7 @@ public class OcrCheckWorker {
         String tenantId;
 
         /*
-         * STEP 1: Read and validate Camunda variables.
+         *  STEP 1: Read and validate Camunda variables.
          * Find tenantId through WorkflowCorrelation.
          */
         try {

@@ -14,7 +14,10 @@ import com.example.retail_loan_document_completeness_checker.services.DossierSer
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -36,6 +39,7 @@ import java.util.UUID;
 @RequestMapping("/api/v1/dossiers")
 public class ManifestImportController {
 
+    private static final Logger log = LoggerFactory.getLogger(ManifestImportController.class);
     private static final int AUDIT_DETAILS_MAX_LENGTH = 1000;
 
     private final DossierService dossierService;
@@ -66,11 +70,11 @@ public class ManifestImportController {
 
     public record ManifestImportRequest(
             @NotBlank @Size(max = 50) String lenderId,
-            @NotBlank @Size(max = 50) String applicationId,
+            @NotBlank @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             @NotBlank @Size(max = 100) String productType,
             @NotBlank @Size(max = 200) String applicantName,
             @NotBlank @Size(max = 30) String policyVersion,
-            String exportTime,
+            @Size(max = 64) String exportTime,
             @Min(1) int expectedFileCount
     ) {}
 
@@ -98,7 +102,11 @@ public class ManifestImportController {
         }
 
         String actorLender = lenderContextResolver.resolveLenderId(authentication);
+        Application existing = applicationRepository.findById(manifest.applicationId()).orElse(null);
+
         if (!LenderContextResolver.sameLender(actorLender, manifest.lenderId())) {
+            recordCrossLenderDenied(existing, manifest.applicationId(), authentication.getName(),
+                    actorLender, manifest.lenderId(), "MANIFEST_LENDER_MISMATCH");
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "CROSS_LENDER_ACCESS_DENIED",
@@ -106,9 +114,14 @@ public class ManifestImportController {
             );
         }
 
-        Application existing = applicationRepository.findById(manifest.applicationId()).orElse(null);
         if (existing != null) {
-            lenderContextResolver.requireSameLender(authentication, existing.getLenderId());
+            try {
+                lenderContextResolver.requireSameLender(authentication, existing.getLenderId());
+            } catch (DossierFileAccessException ex) {
+                recordCrossLenderDenied(existing, manifest.applicationId(), authentication.getName(),
+                        actorLender, existing.getLenderId(), ex.code());
+                throw ex;
+            }
         }
 
         int actualCount = files == null ? 0 : files.size();
@@ -137,24 +150,65 @@ public class ManifestImportController {
                 applicationRepository.save(app);
             }
             String actor = PiiMaskingUtil.maskIdentifier(authentication.getName());
-            String details = "lenderId=" + actorLender
-                    + ";policyVersion=" + manifest.policyVersion()
-                    + ";exportTime=" + (manifest.exportTime() != null ? manifest.exportTime() : Instant.now())
+            String safePolicy = PiiMaskingUtil.maskText(manifest.policyVersion());
+            String safeExportTime = PiiMaskingUtil.maskText(
+                    manifest.exportTime() != null ? manifest.exportTime() : Instant.now().toString());
+            String details = "lenderId=" + PiiMaskingUtil.maskText(actorLender)
+                    + ";policyVersion=" + safePolicy
+                    + ";exportTime=" + safeExportTime
                     + ";fileCount=" + actualCount
                     + ";importedBy=" + actor;
-            AuditLog log = new AuditLog();
-            log.setAuditLogId(UUID.randomUUID().toString());
-            log.setAction("MANIFEST_IMPORTED");
-            log.setDetails(details.length() <= AUDIT_DETAILS_MAX_LENGTH
-                    ? details
-                    : details.substring(0, AUDIT_DETAILS_MAX_LENGTH));
-            log.setCreatedAt(Instant.now());
-            log.setApplication(app);
-            auditLogRepository.save(log);
+            AuditLog auditLog = new AuditLog();
+            auditLog.setAuditLogId(UUID.randomUUID().toString());
+            auditLog.setAction("MANIFEST_IMPORTED");
+            auditLog.setDetails(truncate(details, AUDIT_DETAILS_MAX_LENGTH));
+            auditLog.setCreatedAt(Instant.now());
+            auditLog.setApplication(app);
+            auditLogRepository.save(auditLog);
         }
 
         return ResponseEntity
                 .created(URI.create("/api/v1/dossiers/" + dossier.applicationId()))
                 .body(dossier);
+    }
+
+    private void recordCrossLenderDenied(
+            Application existing,
+            String applicationId,
+            String actorName,
+            String actorLender,
+            String targetLender,
+            String reasonCode
+    ) {
+        String safeActor = PiiMaskingUtil.maskIdentifier(actorName);
+        String safeAppId = PiiMaskingUtil.maskText(applicationId);
+        String safeActorLender = PiiMaskingUtil.maskText(actorLender);
+        String safeTargetLender = PiiMaskingUtil.maskText(targetLender);
+        String details = "reason=" + reasonCode
+                + ";applicationId=" + safeAppId
+                + ";actor=" + safeActor
+                + ";actorLender=" + safeActorLender
+                + ";targetLender=" + safeTargetLender;
+        log.warn("SECURITY_AUDIT CROSS_LENDER_ACCESS_DENIED {}", details);
+        if (existing != null) {
+            try {
+                AuditLog audit = new AuditLog();
+                audit.setAuditLogId(UUID.randomUUID().toString());
+                audit.setAction("CROSS_LENDER_ACCESS_DENIED");
+                audit.setDetails(truncate(details, AUDIT_DETAILS_MAX_LENGTH));
+                audit.setCreatedAt(Instant.now());
+                audit.setApplication(existing);
+                auditLogRepository.save(audit);
+            } catch (RuntimeException ex) {
+                log.warn("Could not persist CROSS_LENDER_ACCESS_DENIED audit log for {}", safeAppId);
+            }
+        }
+    }
+
+    private static String truncate(String value, int maxLength) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= maxLength ? value : value.substring(0, maxLength);
     }
 }
