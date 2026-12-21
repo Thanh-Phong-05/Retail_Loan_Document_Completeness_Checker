@@ -1,6 +1,7 @@
 package com.example.retail_loan_document_completeness_checker.controllers;
 
 import com.example.retail_loan_document_completeness_checker.exceptions.SupplementRequestException;
+import com.example.retail_loan_document_completeness_checker.security.PiiMaskingUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.http.HttpStatus;
@@ -54,7 +55,8 @@ public class DossierSupplementExceptionHandler {
                                                              String code,
                                                              String detail,
                                                              String path) {
-        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+        String safeDetail = PiiMaskingUtil.maskText(detail);
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, safeDetail);
         problem.setTitle(status.getReasonPhrase());
         if (path != null && !path.isBlank()) {
             problem.setInstance(URI.create(path));

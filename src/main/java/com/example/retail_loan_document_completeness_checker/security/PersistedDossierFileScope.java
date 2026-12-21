@@ -2,6 +2,8 @@ package com.example.retail_loan_document_completeness_checker.security;
 
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
@@ -13,13 +15,16 @@ import java.util.Optional;
 /** PO policy for reading/downloading files. Does not grant confirm or credit approval. */
 @Component
 public class PersistedDossierFileScope implements DossierFileScope {
+
+    private static final Logger log = LoggerFactory.getLogger(PersistedDossierFileScope.class);
+
     private final ApplicationRepository applications;
     private final LenderContextResolver lenderContextResolver;
 
     @Autowired
     public PersistedDossierFileScope(ApplicationRepository applications, LenderContextResolver lenderContextResolver) {
         this.applications = applications;
-        this.lenderContextResolver = lenderContextResolver;
+        this.lenderContextResolver = lenderContextResolver != null ? lenderContextResolver : new LenderContextResolver();
     }
 
     public PersistedDossierFileScope(ApplicationRepository applications) {
@@ -45,7 +50,12 @@ public class PersistedDossierFileScope implements DossierFileScope {
         Application application = found.get();
         String actorLender = lenderContextResolver.resolveLenderId(actor);
         String appLender = LenderContextResolver.normalizeLenderId(application.getLenderId());
-        if (!actorLender.equalsIgnoreCase(appLender)) {
+        if (!LenderContextResolver.sameLender(actorLender, appLender)) {
+            log.warn("SECURITY_AUDIT CROSS_LENDER_READ_DENIED applicationId={};actor={};actorLender={};targetLender={}",
+                    PiiMaskingUtil.maskText(applicationId),
+                    PiiMaskingUtil.maskIdentifier(actor.getName()),
+                    PiiMaskingUtil.maskText(actorLender),
+                    PiiMaskingUtil.maskText(appLender));
             return false;
         }
 

@@ -5,12 +5,17 @@ import com.example.retail_loan_document_completeness_checker.dto.MarkStaleReques
 import com.example.retail_loan_document_completeness_checker.dto.ReopenReviewRequest;
 import com.example.retail_loan_document_completeness_checker.dto.StaleStatusResponse;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
+import com.example.retail_loan_document_completeness_checker.models.Application;
+import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
 import com.example.retail_loan_document_completeness_checker.services.DossierStaleService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -33,9 +38,22 @@ import java.util.Map;
 public class DossierStaleController {
 
     private final DossierStaleService staleService;
+    private final ObjectProvider<ApplicationRepository> applicationRepositories;
+    private final ObjectProvider<LenderContextResolver> lenderContextResolvers;
+
+    @Autowired
+    public DossierStaleController(
+            DossierStaleService staleService,
+            ObjectProvider<ApplicationRepository> applicationRepositories,
+            ObjectProvider<LenderContextResolver> lenderContextResolvers
+    ) {
+        this.staleService = staleService;
+        this.applicationRepositories = applicationRepositories;
+        this.lenderContextResolvers = lenderContextResolvers;
+    }
 
     public DossierStaleController(DossierStaleService staleService) {
-        this.staleService = staleService;
+        this(staleService, null, null);
     }
 
     public record PolicyChangedRequest(
@@ -50,6 +68,7 @@ public class DossierStaleController {
             Authentication authentication
     ) {
         requireStaffWrite(authentication);
+        requireSameLenderIfPresent(authentication, applicationId);
         return ResponseEntity.ok(staleService.markStale(applicationId, request, authentication));
     }
 
@@ -60,6 +79,7 @@ public class DossierStaleController {
             Authentication authentication
     ) {
         requireStaffWrite(authentication);
+        requireSameLenderIfPresent(authentication, applicationId);
         return ResponseEntity.ok(staleService.reopenReview(applicationId, request, authentication));
     }
 
@@ -70,6 +90,7 @@ public class DossierStaleController {
             Authentication authentication
     ) {
         requireStaffWrite(authentication);
+        requireSameLenderIfPresent(authentication, applicationId);
         return staleService.triggerPolicyVersionChanged(
                         applicationId, request.newPolicyVersion(), request.reasonDetail(), authentication)
                 .<ResponseEntity<?>>map(ResponseEntity::ok)
@@ -85,7 +106,8 @@ public class DossierStaleController {
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             Authentication authentication
     ) {
-        requireStaffRead(authentication);
+        requireStaffWrite(authentication);
+        requireSameLenderIfPresent(authentication, applicationId);
         return staleService.checkAndMarkExpiredExceptions(applicationId, authentication)
                 .<ResponseEntity<?>>map(ResponseEntity::ok)
                 .orElseGet(() -> ResponseEntity.ok(Map.of(
@@ -102,7 +124,36 @@ public class DossierStaleController {
             Authentication authentication
     ) {
         requireStaffRead(authentication);
+        requireSameLenderIfPresent(authentication, applicationId);
+        if (lenderId != null && !lenderId.isBlank()) {
+            requireMatchingRequestedLender(authentication, lenderId.trim());
+        }
         return ResponseEntity.ok(staleService.getDecisionHistory(applicationId, lenderId, authentication));
+    }
+
+    private void requireSameLenderIfPresent(Authentication authentication, String applicationId) {
+        if (applicationRepositories == null || lenderContextResolvers == null) {
+            return;
+        }
+        ApplicationRepository appRepo = applicationRepositories.getIfAvailable();
+        LenderContextResolver resolver = lenderContextResolvers.getIfAvailable();
+        if (appRepo == null || resolver == null) {
+            return;
+        }
+        Application app = appRepo.findById(applicationId).orElse(null);
+        if (app != null) {
+            resolver.requireSameLender(authentication, app.getLenderId());
+        }
+    }
+
+    private void requireMatchingRequestedLender(Authentication authentication, String requestedLenderId) {
+        if (lenderContextResolvers == null) {
+            return;
+        }
+        LenderContextResolver resolver = lenderContextResolvers.getIfAvailable();
+        if (resolver != null) {
+            resolver.requireSameLender(authentication, requestedLenderId);
+        }
     }
 
     private void requireStaffWrite(Authentication authentication) {

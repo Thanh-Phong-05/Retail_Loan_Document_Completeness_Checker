@@ -4,6 +4,7 @@ import com.example.retail_loan_document_completeness_checker.exceptions.DossierF
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
+import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.models.DossierException;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
@@ -13,6 +14,7 @@ import com.example.retail_loan_document_completeness_checker.repositories.Dossie
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
+import com.example.retail_loan_document_completeness_checker.security.PiiMaskingUtil;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
@@ -20,6 +22,8 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -41,6 +45,7 @@ import java.util.UUID;
 @RequestMapping("/api/v1/dossiers/{applicationId}/exceptions")
 public class DossierExceptionController {
 
+    private static final Logger log = LoggerFactory.getLogger(DossierExceptionController.class);
     private static final int AUDIT_DETAILS_MAX_LENGTH = 1000;
 
     private final ApplicationRepository applicationRepository;
@@ -86,7 +91,6 @@ public class DossierExceptionController {
     ) {}
 
     @GetMapping
-    @Transactional(readOnly = true)
     public ResponseEntity<List<DossierException>> list(
             @PathVariable @Size(max = 50) @Pattern(regexp = "[A-Za-z0-9_-]+") String applicationId,
             Authentication authentication
@@ -94,7 +98,14 @@ public class DossierExceptionController {
         requireReadStaff(authentication);
         Application app = applicationRepository.findById(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
-        lenderContextResolver.requireSameLender(authentication, app.getLenderId());
+        try {
+            lenderContextResolver.requireSameLender(authentication, app.getLenderId());
+        } catch (DossierFileAccessException ex) {
+            // Không bọc @Transactional ở list() để bản ghi AuditLog commit bền vững trước khi trả 403.
+            recordSecurityAudit(app, "CROSS_LENDER_ACCESS_DENIED", authentication, ex.code(),
+                    "List exceptions blocked for applicationId=" + applicationId);
+            throw ex;
+        }
 
         Instant now = Instant.now();
         List<DossierException> list = exceptionRepository.findByApplicationIdOrderByCreatedAtDesc(applicationId)
@@ -121,18 +132,40 @@ public class DossierExceptionController {
         requireStaff(authentication);
 
         if (request.docType() == DocType.NATIONAL_ID) {
-            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+            return problemResponse(
                     HttpStatus.BAD_REQUEST,
+                    "Statutory obligation cannot be waived",
+                    "STATUTORY_OBLIGATION_NON_WAIVABLE",
                     "Không thể miễn giảm nghĩa vụ định danh pháp lý bắt buộc (CCCD/CMND) theo quy định RFP REV 05."
             );
-            problem.setTitle("Statutory obligation cannot be waived");
-            problem.setProperty("code", "STATUTORY_OBLIGATION_NON_WAIVABLE");
-            return ResponseEntity.badRequest().body(problem);
         }
 
         Application app = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
-        lenderContextResolver.requireSameLender(authentication, app.getLenderId());
+        try {
+            lenderContextResolver.requireSameLender(authentication, app.getLenderId());
+        } catch (DossierFileAccessException ex) {
+            recordSecurityAudit(app, "CROSS_LENDER_ACCESS_DENIED", authentication, ex.code(),
+                    "Create exception blocked for applicationId=" + applicationId);
+            return problemResponse(ex.status(), "Access denied", ex.code(), ex.getMessage());
+        }
+
+        if (app.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+            return problemResponse(
+                    HttpStatus.CONFLICT,
+                    "Dossier already confirmed",
+                    "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
+                    "Không thể tạo ngoại lệ trên hồ sơ đã xác nhận READY_FOR_CREDIT_REVIEW khi chưa mở lại thẩm định."
+            );
+        }
+        if (app.getCompletenessStatus() == CompletenessStatus.STALE) {
+            return problemResponse(
+                    HttpStatus.CONFLICT,
+                    "Dossier is STALE",
+                    "DOSSIER_STALE_RECONFIRM_REQUIRED",
+                    "Không thể tạo ngoại lệ trên hồ sơ đang ở trạng thái STALE; vui lòng mở lại thẩm định trước."
+            );
+        }
 
         DossierVersion latest = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
@@ -156,14 +189,12 @@ public class DossierExceptionController {
         ex.setExpiresAt(now.plus(Duration.ofDays(days)));
         exceptionRepository.save(ex);
 
-        AuditLog audit = new AuditLog();
-        audit.setAuditLogId(UUID.randomUUID().toString());
-        audit.setAction("EXCEPTION_REQUESTED");
-        audit.setDetails(truncate("Đề xuất ngoại lệ cho " + request.docType() + " bởi " + authentication.getName()
-                + " (hạn " + days + " ngày): " + ex.getBasis(), AUDIT_DETAILS_MAX_LENGTH));
-        audit.setCreatedAt(now);
-        audit.setApplication(app);
-        auditLogRepository.save(audit);
+        String safeActor = PiiMaskingUtil.maskIdentifier(authentication.getName());
+        String safeBasis = PiiMaskingUtil.maskText(ex.getBasis());
+        saveAudit(app, "EXCEPTION_REQUESTED",
+                "Đề xuất ngoại lệ cho " + request.docType() + " bởi " + safeActor
+                        + " (hạn " + days + " ngày): " + safeBasis,
+                now);
 
         return ResponseEntity.status(HttpStatus.CREATED).body(ex);
     }
@@ -184,18 +215,37 @@ public class DossierExceptionController {
             );
         }
         if (!PersistedDossierFileScope.hasRole(authentication, "CHECKER")) {
-            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+            Application existing = applicationRepository.findById(applicationId).orElse(null);
+            recordSecurityAudit(existing, "EXCEPTION_DECISION_DENIED", authentication, "CHECKER_ROLE_REQUIRED",
+                    "Non-CHECKER attempted to decide exceptionId=" + exceptionId);
+            return problemResponse(
                     HttpStatus.FORBIDDEN,
+                    "Access denied",
+                    "CHECKER_ROLE_REQUIRED",
                     "Chỉ tài khoản CHECKER được ủy quyền mới có quyền phê duyệt/từ chối ngoại lệ."
             );
-            problem.setTitle("Access denied");
-            problem.setProperty("code", "CHECKER_ROLE_REQUIRED");
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(problem);
         }
 
         Application app = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
-        lenderContextResolver.requireSameLender(authentication, app.getLenderId());
+        try {
+            lenderContextResolver.requireSameLender(authentication, app.getLenderId());
+        } catch (DossierFileAccessException ex) {
+            recordSecurityAudit(app, "CROSS_LENDER_ACCESS_DENIED", authentication, ex.code(),
+                    "Decide exception blocked for applicationId=" + applicationId + ";exceptionId=" + exceptionId);
+            return problemResponse(ex.status(), "Access denied", ex.code(), ex.getMessage());
+        }
+
+        if (app.getCompletenessStatus() == CompletenessStatus.STALE) {
+            recordSecurityAudit(app, "EXCEPTION_DECISION_BLOCKED_STALE", authentication, "DOSSIER_STALE_RECONFIRM_REQUIRED",
+                    "Decide exception blocked on STALE dossier;exceptionId=" + exceptionId);
+            return problemResponse(
+                    HttpStatus.CONFLICT,
+                    "Dossier is STALE",
+                    "DOSSIER_STALE_RECONFIRM_REQUIRED",
+                    "Không thể phê duyệt/từ chối ngoại lệ trên hồ sơ đang ở trạng thái STALE; vui lòng mở lại thẩm định trước."
+            );
+        }
 
         DossierException ex = exceptionRepository.findById(exceptionId)
                 .filter(candidate -> applicationId.equals(candidate.getApplicationId()))
@@ -203,36 +253,35 @@ public class DossierExceptionController {
 
         Instant now = Instant.now();
         if (ex.getStatus() != DossierException.Status.PENDING) {
-            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+            return problemResponse(
                     HttpStatus.CONFLICT,
+                    "Exception already resolved",
+                    "EXCEPTION_ALREADY_DECIDED",
                     "Yêu cầu ngoại lệ đã được xử lý hoặc đã hết hạn (" + ex.getStatus() + ")."
             );
-            problem.setTitle("Exception already resolved");
-            problem.setProperty("code", "EXCEPTION_ALREADY_DECIDED");
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
         }
 
         if (ex.getExpiresAt() != null && ex.getExpiresAt().isBefore(now)) {
             ex.setStatus(DossierException.Status.EXPIRED);
             exceptionRepository.save(ex);
-            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+            return problemResponse(
                     HttpStatus.CONFLICT,
+                    "Exception expired",
+                    "EXCEPTION_EXPIRED",
                     "Yêu cầu ngoại lệ đã quá hạn phê duyệt."
             );
-            problem.setTitle("Exception expired");
-            problem.setProperty("code", "EXCEPTION_EXPIRED");
-            return ResponseEntity.status(HttpStatus.CONFLICT).body(problem);
         }
 
         if (ex.getRequestedBy() == null || ex.getRequestedBy().isBlank()
                 || authentication.getName().equalsIgnoreCase(ex.getRequestedBy())) {
-            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+            recordSecurityAudit(app, "SELF_APPROVAL_DENIED", authentication, "SELF_APPROVAL_DENIED",
+                    "Maker attempted to self-decide exceptionId=" + exceptionId);
+            return problemResponse(
                     HttpStatus.FORBIDDEN,
+                    "Self-approval denied",
+                    "SELF_APPROVAL_DENIED",
                     "Vi phạm nguyên tắc Maker-Checker (RFP REV 02): Người đề xuất ngoại lệ không được tự phê duyệt yêu cầu của chính mình."
             );
-            problem.setTitle("Self-approval denied");
-            problem.setProperty("code", "SELF_APPROVAL_DENIED");
-            return ResponseEntity.status(HttpStatus.FORBIDDEN).body(problem);
         }
 
         String upper = request.decision().trim().toUpperCase(Locale.ROOT);
@@ -242,11 +291,12 @@ public class DossierExceptionController {
         } else if ("REJECTED".equals(upper)) {
             nextStatus = DossierException.Status.REJECTED;
         } else {
-            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
-                    HttpStatus.BAD_REQUEST, "Quyết định phải là APPROVED hoặc REJECTED.");
-            problem.setTitle("Invalid exception decision");
-            problem.setProperty("code", "INVALID_EXCEPTION_DECISION");
-            return ResponseEntity.badRequest().body(problem);
+            return problemResponse(
+                    HttpStatus.BAD_REQUEST,
+                    "Invalid exception decision",
+                    "INVALID_EXCEPTION_DECISION",
+                    "Quyết định phải là APPROVED hoặc REJECTED."
+            );
         }
 
         ex.setStatus(nextStatus);
@@ -255,17 +305,57 @@ public class DossierExceptionController {
         ex.setDecidedAt(now);
         exceptionRepository.save(ex);
 
-        AuditLog audit = new AuditLog();
-        audit.setAuditLogId(UUID.randomUUID().toString());
-        audit.setAction("EXCEPTION_" + nextStatus.name());
-        audit.setDetails(truncate("Ngoại lệ " + ex.getDocType() + " được " + authentication.getName()
-                + " chuyển sang " + nextStatus.name()
-                + (ex.getDecisionNote() != null ? " — " + ex.getDecisionNote() : ""), AUDIT_DETAILS_MAX_LENGTH));
-        audit.setCreatedAt(now);
-        audit.setApplication(app);
-        auditLogRepository.save(audit);
+        String safeActor = PiiMaskingUtil.maskIdentifier(authentication.getName());
+        String safeNote = ex.getDecisionNote() != null ? PiiMaskingUtil.maskText(ex.getDecisionNote()) : null;
+        saveAudit(app, "EXCEPTION_" + nextStatus.name(),
+                "Ngoại lệ " + ex.getDocType() + " được " + safeActor
+                        + " chuyển sang " + nextStatus.name()
+                        + (safeNote != null ? " — " + safeNote : ""),
+                now);
 
         return ResponseEntity.ok(ex);
+    }
+
+    private void recordSecurityAudit(
+            Application app,
+            String action,
+            Authentication authentication,
+            String reasonCode,
+            String message
+    ) {
+        String safeActor = authentication != null ? PiiMaskingUtil.maskIdentifier(authentication.getName()) : "anonymous";
+        String safeTargetLender = app != null ? PiiMaskingUtil.maskText(LenderContextResolver.normalizeLenderId(app.getLenderId())) : "UNKNOWN";
+        String details = PiiMaskingUtil.maskText(
+                "reason=" + reasonCode
+                        + ";actor=" + safeActor
+                        + ";targetLender=" + safeTargetLender
+                        + ";detail=" + message
+        );
+        log.warn("SECURITY_AUDIT {} {}", action, details);
+        if (app != null) {
+            try {
+                saveAudit(app, action, details, Instant.now());
+            } catch (RuntimeException ex) {
+                log.warn("Could not persist {} audit log for {}", action, PiiMaskingUtil.maskText(app.getApplicationId()));
+            }
+        }
+    }
+
+    private void saveAudit(Application app, String action, String details, Instant createdAt) {
+        AuditLog audit = new AuditLog();
+        audit.setAuditLogId(UUID.randomUUID().toString());
+        audit.setAction(action);
+        audit.setDetails(truncate(PiiMaskingUtil.maskText(details), AUDIT_DETAILS_MAX_LENGTH));
+        audit.setCreatedAt(createdAt);
+        audit.setApplication(app);
+        auditLogRepository.save(audit);
+    }
+
+    private ResponseEntity<ProblemDetail> problemResponse(HttpStatus status, String title, String code, String detail) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, PiiMaskingUtil.maskText(detail));
+        problem.setTitle(title);
+        problem.setProperty("code", code);
+        return ResponseEntity.status(status).body(problem);
     }
 
     private static DossierException copyWithStatus(DossierException src, DossierException.Status status) {

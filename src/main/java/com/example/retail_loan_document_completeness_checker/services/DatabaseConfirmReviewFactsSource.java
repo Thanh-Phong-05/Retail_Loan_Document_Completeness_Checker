@@ -5,10 +5,12 @@ import com.example.retail_loan_document_completeness_checker.models.Completeness
 import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
+import com.example.retail_loan_document_completeness_checker.models.DossierException;
 import com.example.retail_loan_document_completeness_checker.models.DossierSnapshot;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
 import com.example.retail_loan_document_completeness_checker.models.ExtractedFieldVerification;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DossierExceptionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierSnapshotRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.ExceptionRequestRepository;
@@ -25,6 +27,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 
 @Service
@@ -38,6 +41,7 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
     private final ObjectProvider<ExtractedFieldVerificationRepository> fieldRepositories;
     private final ObjectProvider<DossierSnapshotRepository> snapshotRepositories;
     private final ObjectProvider<ExceptionRequestRepository> exceptionRepositories;
+    private final ObjectProvider<DossierExceptionRepository> dossierExceptionRepositories;
 
     @Autowired
     public DatabaseConfirmReviewFactsSource(
@@ -45,20 +49,32 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
             DossierVersionRepository dossierVersionRepository,
             ObjectProvider<ExtractedFieldVerificationRepository> fieldRepositories,
             ObjectProvider<DossierSnapshotRepository> snapshotRepositories,
-            ObjectProvider<ExceptionRequestRepository> exceptionRepositories
+            ObjectProvider<ExceptionRequestRepository> exceptionRepositories,
+            ObjectProvider<DossierExceptionRepository> dossierExceptionRepositories
     ) {
         this.applicationRepository = applicationRepository;
         this.dossierVersionRepository = dossierVersionRepository;
         this.fieldRepositories = fieldRepositories;
         this.snapshotRepositories = snapshotRepositories;
         this.exceptionRepositories = exceptionRepositories;
+        this.dossierExceptionRepositories = dossierExceptionRepositories;
+    }
+
+    public DatabaseConfirmReviewFactsSource(
+            ApplicationRepository applicationRepository,
+            DossierVersionRepository dossierVersionRepository,
+            ObjectProvider<ExtractedFieldVerificationRepository> fieldRepositories,
+            ObjectProvider<DossierSnapshotRepository> snapshotRepositories,
+            ObjectProvider<ExceptionRequestRepository> exceptionRepositories
+    ) {
+        this(applicationRepository, dossierVersionRepository, fieldRepositories, snapshotRepositories, exceptionRepositories, null);
     }
 
     public DatabaseConfirmReviewFactsSource(
             ApplicationRepository applicationRepository,
             DossierVersionRepository dossierVersionRepository
     ) {
-        this(applicationRepository, dossierVersionRepository, null, null, null);
+        this(applicationRepository, dossierVersionRepository, null, null, null, null);
     }
 
     @Override
@@ -106,7 +122,7 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
                 && "SEALED".equalsIgnoreCase(snapshotEntity.getStatus())
                 && snapshotEntity.getSnapshotSha256() != null
                 && !snapshotEntity.getSnapshotSha256().isBlank()
-                && appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(snapshotEntity.getLenderId()))
+                && LenderContextResolver.sameLender(appLender, snapshotEntity.getLenderId())
                 && allFieldsMatchLender(fields, appLender)) {
             DossierSnapshotService.SnapshotComputation recomputed =
                     DossierSnapshotService.computeSnapshot(application, version, fields);
@@ -121,20 +137,6 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
         Instant importTime = version.getCreatedAt() != null ? version.getCreatedAt() : now.minusSeconds(60);
         Instant asOf = now.isBefore(importTime) ? importTime : now;
         Instant validUntil = importTime.plus(Duration.ofDays(30));
-
-        ConfirmEligibilityService.SnapshotFacts snapshot = new ConfirmEligibilityService.SnapshotFacts(
-                applicationId,
-                dossierVersion,
-                manifestHash,
-                contextVersion,
-                importTime,
-                asOf,
-                validUntil,
-                manifestProcessingComplete,
-                criticalFieldsVerified,
-                snapshotAttested,
-                noKnownSourceChange
-        );
 
         List<ConfirmEligibilityService.RequirementFact> requirements = new ArrayList<>();
         if (documents == null || documents.isEmpty()) {
@@ -153,9 +155,42 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
                     .forEach(requirements::add);
         }
 
+        boolean hasPendingException = false;
         ExceptionRequestRepository exceptionRepo = exceptionRepositories != null ? exceptionRepositories.getIfAvailable() : null;
         if (exceptionRepo != null
                 && exceptionRepo.existsByApplicationIdAndDossierVersionAndStatus(applicationId, targetVersion, "PENDING_APPROVAL")) {
+            hasPendingException = true;
+        }
+
+        // Đồng bộ kiểm tra thêm bảng dossier_exceptions (P2 Maker-Checker)
+        DossierExceptionRepository dossierExRepo = dossierExceptionRepositories != null
+                ? dossierExceptionRepositories.getIfAvailable()
+                : null;
+        if (dossierExRepo != null) {
+            List<DossierException> legacyExceptions = dossierExRepo.findByApplicationIdOrderByCreatedAtDesc(applicationId);
+            for (DossierException ex : legacyExceptions) {
+                if (ex == null || ex.getDossierVersion() != targetVersion) {
+                    continue;
+                }
+                if (ex.getStatus() == DossierException.Status.PENDING) {
+                    hasPendingException = true;
+                } else if (ex.getStatus() == DossierException.Status.APPROVED
+                        && ex.getExpiresAt() != null
+                        && ex.getExpiresAt().isBefore(now)) {
+                    noKnownSourceChange = false;
+                    requirements.add(new ConfirmEligibilityService.RequirementFact(
+                            "EXPIRED_EXCEPTION_" + ex.getExceptionId(),
+                            ConfirmEligibilityService.Applicability.APPLICABLE,
+                            null,
+                            ConfirmEligibilityService.EvidenceState.FAILED,
+                            List.of(),
+                            ConfirmEligibilityService.ExceptionState.UNRESOLVED
+                    ));
+                }
+            }
+        }
+
+        if (hasPendingException) {
             requirements.add(new ConfirmEligibilityService.RequirementFact(
                     "EXCEPTION_APPROVAL_GATE",
                     ConfirmEligibilityService.Applicability.APPLICABLE,
@@ -165,6 +200,20 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
                     ConfirmEligibilityService.ExceptionState.UNRESOLVED
             ));
         }
+
+        ConfirmEligibilityService.SnapshotFacts snapshot = new ConfirmEligibilityService.SnapshotFacts(
+                applicationId,
+                dossierVersion,
+                manifestHash,
+                contextVersion,
+                importTime,
+                asOf,
+                validUntil,
+                manifestProcessingComplete,
+                criticalFieldsVerified,
+                snapshotAttested,
+                noKnownSourceChange
+        );
 
         ConfirmEligibilityService.ChecklistFacts checklist = new ConfirmEligibilityService.ChecklistFacts(
                 applicationId,
@@ -183,10 +232,10 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
         if (field == null || field.getVerificationStatus() == null) {
             return false;
         }
-        if (!appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(field.getLenderId()))) {
+        if (!LenderContextResolver.sameLender(appLender, field.getLenderId())) {
             return false;
         }
-        return ACCEPTED_FIELD_STATUSES.contains(field.getVerificationStatus().toUpperCase(java.util.Locale.ROOT))
+        return ACCEPTED_FIELD_STATUSES.contains(field.getVerificationStatus().toUpperCase(Locale.ROOT))
                 && field.getVerifiedBy() != null && !field.getVerifiedBy().isBlank()
                 && field.getVerifiedAt() != null;
     }
@@ -196,7 +245,7 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
             return true;
         }
         return fields.stream().allMatch(f -> f != null
-                && appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(f.getLenderId())));
+                && LenderContextResolver.sameLender(appLender, f.getLenderId()));
     }
 
     private ConfirmEligibilityService.RequirementFact toRequirementFact(DocumentFile document) {

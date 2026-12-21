@@ -21,6 +21,9 @@ import com.example.retail_loan_document_completeness_checker.repositories.Dossie
 import com.example.retail_loan_document_completeness_checker.repositories.ExtractedFieldVerificationRepository;
 import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
+import com.example.retail_loan_document_completeness_checker.security.PiiMaskingUtil;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
@@ -39,6 +42,7 @@ import java.util.stream.Collectors;
 @Service
 public class DossierSnapshotService {
 
+    private static final Logger log = LoggerFactory.getLogger(DossierSnapshotService.class);
     private static final int AUDIT_DETAILS_MAX_LENGTH = 1000;
 
     private final ApplicationRepository applicationRepository;
@@ -70,12 +74,12 @@ public class DossierSnapshotService {
         this.lenderContextResolver = lenderContextResolver;
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = {DossierFileAccessException.class, ConfirmException.class})
     public SnapshotSealResponse sealSnapshot(String applicationId, Integer versionNumber, Authentication actor) {
         return sealSnapshot(applicationId, versionNumber, null, actor);
     }
 
-    @Transactional
+    @Transactional(noRollbackFor = {DossierFileAccessException.class, ConfirmException.class})
     public SnapshotSealResponse sealSnapshot(
             String applicationId,
             Integer versionNumber,
@@ -87,14 +91,29 @@ public class DossierSnapshotService {
 
         Application application = applicationRepository.findByIdForUpdate(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
-        lenderContextResolver.requireSameLender(actor, application.getLenderId());
+        requireSameLenderWithAudit(application, actor, "Seal snapshot blocked for applicationId=" + applicationId);
 
         if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
+            recordSecurityAudit(application, "SNAPSHOT_SEAL_BLOCKED_STALE", actor,
+                    "DOSSIER_STALE_RECONFIRM_REQUIRED",
+                    "Seal snapshot blocked on STALE dossier");
             throw new ConfirmException(
                     HttpStatus.CONFLICT,
                     "DOSSIER_STALE_RECONFIRM_REQUIRED",
                     "Dossier is STALE",
                     "Cannot seal snapshot while dossier is STALE; reopen review and reconfirm affected items first"
+            );
+        }
+
+        if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
+            recordSecurityAudit(application, "SNAPSHOT_SEAL_BLOCKED_CONFIRMED", actor,
+                    "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
+                    "Seal snapshot blocked on confirmed dossier");
+            throw new ConfirmException(
+                    HttpStatus.CONFLICT,
+                    "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
+                    "Dossier already confirmed",
+                    "Cannot reseal snapshot on a confirmed dossier without reopening review first"
             );
         }
 
@@ -144,7 +163,10 @@ public class DossierSnapshotService {
                 .findByApplicationIdAndDossierVersionOrderByPageNumberAscFieldKeyAsc(applicationId, targetVersion);
         String appLender = LenderContextResolver.normalizeLenderId(application.getLenderId());
         for (ExtractedFieldVerification field : fields) {
-            if (!appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(field.getLenderId()))) {
+            if (!LenderContextResolver.sameLender(appLender, field.getLenderId())) {
+                recordSecurityAudit(application, "CROSS_LENDER_ACCESS_DENIED", actor,
+                        "CROSS_LENDER_ACCESS_DENIED",
+                        "Extracted field lender mismatch during sealSnapshot for fieldKey=" + field.getFieldKey());
                 throw new DossierFileAccessException(
                         HttpStatus.FORBIDDEN,
                         "CROSS_LENDER_ACCESS_DENIED",
@@ -155,6 +177,7 @@ public class DossierSnapshotService {
 
         SnapshotComputation computed = computeSnapshot(application, version, fields);
         Instant now = Instant.now();
+        String safeActor = PiiMaskingUtil.maskIdentifier(actor.getName());
 
         DossierSnapshot snapshot = snapshotRepository
                 .findByApplicationIdAndDossierVersion(applicationId, targetVersion)
@@ -170,7 +193,7 @@ public class DossierSnapshotService {
         snapshot.setFilesManifestSha256(computed.filesManifestSha256());
         snapshot.setFieldsManifestSha256(computed.fieldsManifestSha256());
         snapshot.setCanonicalPayload(truncate(computed.canonicalPayload(), 4000));
-        snapshot.setSealedBy(actor.getName());
+        snapshot.setSealedBy(safeActor);
         snapshot.setSealedAt(now);
         snapshot.setStatus("SEALED");
         snapshotRepository.saveAndFlush(snapshot);
@@ -182,21 +205,18 @@ public class DossierSnapshotService {
         history.setDossierVersion(targetVersion);
         history.setLenderId(appLender);
         history.setDecisionType("SNAPSHOT_VERIFIED");
-        history.setActorId(actor.getName());
+        history.setActorId(safeActor);
         history.setActorRole(role);
         history.setReasonCode("SHA256_SEALED");
-        history.setComment(truncate("Sealed dossier snapshot SHA-256=" + computed.snapshotSha256(), AUDIT_DETAILS_MAX_LENGTH));
+        history.setComment(truncate(PiiMaskingUtil.maskText(
+                "Sealed dossier snapshot SHA-256=" + computed.snapshotSha256()), AUDIT_DETAILS_MAX_LENGTH));
         history.setSnapshotSha256(computed.snapshotSha256());
         history.setCreatedAt(now);
         decisionHistoryRepository.save(history);
 
-        AuditLog audit = new AuditLog();
-        audit.setAuditLogId(UUID.randomUUID().toString());
-        audit.setAction("DOSSIER_SNAPSHOT_SEALED");
-        audit.setDetails(truncate("Sealed version " + targetVersion + " SHA-256=" + computed.snapshotSha256(), AUDIT_DETAILS_MAX_LENGTH));
-        audit.setCreatedAt(now);
-        audit.setApplication(application);
-        auditLogRepository.save(audit);
+        saveAudit(application, "DOSSIER_SNAPSHOT_SEALED",
+                "Sealed version " + targetVersion + " by " + safeActor + " SHA-256=" + computed.snapshotSha256(),
+                now);
 
         return new SnapshotSealResponse(
                 snapshot.getSnapshotId(),
@@ -212,12 +232,12 @@ public class DossierSnapshotService {
         );
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(noRollbackFor = {DossierFileAccessException.class, ConfirmException.class})
     public SnapshotVerifyResponse verifySnapshot(String applicationId, Integer versionNumber, Authentication actor) {
         return verifySnapshot(applicationId, versionNumber, null, actor);
     }
 
-    @Transactional(readOnly = true)
+    @Transactional(noRollbackFor = {DossierFileAccessException.class, ConfirmException.class})
     public SnapshotVerifyResponse verifySnapshot(
             String applicationId,
             Integer versionNumber,
@@ -230,7 +250,7 @@ public class DossierSnapshotService {
         Application application = applicationRepository.findById(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         String appLender = LenderContextResolver.normalizeLenderId(application.getLenderId());
-        lenderContextResolver.requireSameLender(actor, appLender);
+        requireSameLenderWithAudit(application, actor, "Verify snapshot blocked for applicationId=" + applicationId);
 
         if (expectedVersion != null) {
             DossierVersion latest = dossierVersionRepository
@@ -258,7 +278,10 @@ public class DossierSnapshotService {
                         "No sealed snapshot exists for this dossier version"
                 ));
 
-        if (!appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(snapshot.getLenderId()))) {
+        if (!LenderContextResolver.sameLender(appLender, snapshot.getLenderId())) {
+            recordSecurityAudit(application, "CROSS_LENDER_ACCESS_DENIED", actor,
+                    "CROSS_LENDER_ACCESS_DENIED",
+                    "Snapshot lender mismatch during verifySnapshot for version=" + targetVersion);
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "CROSS_LENDER_ACCESS_DENIED",
@@ -269,7 +292,10 @@ public class DossierSnapshotService {
         List<ExtractedFieldVerification> fields = fieldRepository
                 .findByApplicationIdAndDossierVersionOrderByPageNumberAscFieldKeyAsc(applicationId, targetVersion);
         for (ExtractedFieldVerification field : fields) {
-            if (!appLender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(field.getLenderId()))) {
+            if (!LenderContextResolver.sameLender(appLender, field.getLenderId())) {
+                recordSecurityAudit(application, "CROSS_LENDER_ACCESS_DENIED", actor,
+                        "CROSS_LENDER_ACCESS_DENIED",
+                        "Extracted field lender mismatch during verifySnapshot for fieldKey=" + field.getFieldKey());
                 throw new DossierFileAccessException(
                         HttpStatus.FORBIDDEN,
                         "CROSS_LENDER_ACCESS_DENIED",
@@ -279,7 +305,20 @@ public class DossierSnapshotService {
         }
 
         SnapshotComputation recomputed = computeSnapshot(application, version, fields);
-        boolean valid = snapshot.getSnapshotSha256().equalsIgnoreCase(recomputed.snapshotSha256());
+        boolean isSealed = "SEALED".equalsIgnoreCase(snapshot.getStatus());
+        boolean hashMatched = snapshot.getSnapshotSha256() != null
+                && !snapshot.getSnapshotSha256().isBlank()
+                && snapshot.getSnapshotSha256().equalsIgnoreCase(recomputed.snapshotSha256());
+        boolean valid = isSealed && hashMatched;
+
+        String message;
+        if (!isSealed) {
+            message = "Snapshot is not SEALED (status=" + snapshot.getStatus() + ")";
+        } else if (hashMatched) {
+            message = "Snapshot integrity verified (SHA-256 matched)";
+        } else {
+            message = "TAMPER DETECTED: Current documents or verified fields do not match sealed SHA-256";
+        }
 
         return new SnapshotVerifyResponse(
                 applicationId,
@@ -290,8 +329,7 @@ public class DossierSnapshotService {
                 recomputed.snapshotSha256(),
                 snapshot.getSealedBy(),
                 snapshot.getSealedAt(),
-                valid ? "Snapshot integrity verified (SHA-256 matched)"
-                        : "TAMPER DETECTED: Current documents or verified fields do not match sealed SHA-256"
+                message
         );
     }
 
@@ -346,6 +384,52 @@ public class DossierSnapshotService {
         String snapshotHash = sha256(masterPayload);
 
         return new SnapshotComputation(snapshotHash, filesHash, fieldsHash, masterPayload);
+    }
+
+    private void requireSameLenderWithAudit(Application application, Authentication actor, String message) {
+        try {
+            lenderContextResolver.requireSameLender(actor, application.getLenderId());
+        } catch (DossierFileAccessException ex) {
+            recordSecurityAudit(application, "CROSS_LENDER_ACCESS_DENIED", actor, ex.code(), message);
+            throw ex;
+        }
+    }
+
+    private void recordSecurityAudit(
+            Application app,
+            String action,
+            Authentication actor,
+            String reasonCode,
+            String message
+    ) {
+        String safeActor = actor != null ? PiiMaskingUtil.maskIdentifier(actor.getName()) : "anonymous";
+        String safeTargetLender = app != null
+                ? PiiMaskingUtil.maskText(LenderContextResolver.normalizeLenderId(app.getLenderId()))
+                : "UNKNOWN";
+        String details = PiiMaskingUtil.maskText(
+                "reason=" + reasonCode
+                        + ";actor=" + safeActor
+                        + ";targetLender=" + safeTargetLender
+                        + ";detail=" + message
+        );
+        log.warn("SECURITY_AUDIT {} {}", action, details);
+        if (app != null) {
+            try {
+                saveAudit(app, action, details, Instant.now());
+            } catch (RuntimeException ex) {
+                log.warn("Could not persist {} audit log for {}", action, PiiMaskingUtil.maskText(app.getApplicationId()));
+            }
+        }
+    }
+
+    private void saveAudit(Application app, String action, String details, Instant createdAt) {
+        AuditLog audit = new AuditLog();
+        audit.setAuditLogId(UUID.randomUUID().toString());
+        audit.setAction(action);
+        audit.setDetails(truncate(PiiMaskingUtil.maskText(details), AUDIT_DETAILS_MAX_LENGTH));
+        audit.setCreatedAt(createdAt);
+        audit.setApplication(app);
+        auditLogRepository.save(audit);
     }
 
     private void validateVersionParameters(Integer versionNumber, Integer expectedVersion) {
