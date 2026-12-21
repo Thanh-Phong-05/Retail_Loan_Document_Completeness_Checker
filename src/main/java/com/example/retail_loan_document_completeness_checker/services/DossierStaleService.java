@@ -36,6 +36,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -104,6 +106,15 @@ public class DossierStaleService {
     ) {
         this(applicationRepository, dossierVersionRepository, auditLogRepository,
                 decisionHistoryRepository, processStarter, null);
+    }
+
+    private TransactionTemplate transactionTemplate;
+
+    @Autowired(required = false)
+    public void setTransactionManager(PlatformTransactionManager transactionManager) {
+        this.transactionTemplate = transactionManager != null
+                ? new TransactionTemplate(transactionManager)
+                : null;
     }
 
     @Autowired(required = false)
@@ -275,7 +286,13 @@ public class DossierStaleService {
         List<Application> applications = applicationRepository.findAll();
         for (Application application : applications) {
             try {
-                checkAndMarkExpiredExceptions(application.getApplicationId(), null);
+                if (transactionTemplate != null) {
+                    transactionTemplate.executeWithoutResult(
+                            status -> checkAndMarkExpiredExceptions(application.getApplicationId(), null)
+                    );
+                } else {
+                    checkAndMarkExpiredExceptions(application.getApplicationId(), null);
+                }
             } catch (RuntimeException ex) {
                 log.warn("Expired exception scan failed for {}: {}", application.getApplicationId(), ex.getMessage());
             }
