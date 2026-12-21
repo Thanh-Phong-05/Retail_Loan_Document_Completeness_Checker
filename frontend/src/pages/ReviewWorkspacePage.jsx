@@ -19,14 +19,21 @@ import {
   Printer,
   ShieldCheck,
   Stamp,
+  Wrench,
   XCircle,
 } from "lucide-react";
+import AiDegradedModeBanner from "../components/AiDegradedModeBanner";
 import AppLayout from "../components/AppLayout";
 import ConfirmHandoffModal from "../components/ConfirmHandoffModal";
 import DocumentPreviewCanvas from "../components/DocumentPreviewCanvas";
 import GovernanceExceptionPanel from "../components/GovernanceExceptionPanel";
 import RequestSupplementModal from "../components/RequestSupplementModal";
 import ThreeLayerVerificationTable from "../components/ThreeLayerVerificationTable";
+import VersionConflictBanner from "../components/VersionConflictBanner";
+import {
+  detectAiDegradedState,
+  parseConflictError,
+} from "../utils/conflictAndFallback";
 import {
   CompletenessStatusBadge,
   DocStatusBadge,
@@ -94,7 +101,6 @@ export default function ReviewWorkspacePage() {
     getDossier,
     fetchDossierDetail,
     fileUrlsByFileId,
-    useMockApi,
     confirmHandoff,
     requestSupplement,
     reviewDocument,
@@ -134,22 +140,38 @@ export default function ReviewWorkspacePage() {
   const [savingGovEx, setSavingGovEx] = useState(false);
   const [sealingSnapshot, setSealingSnapshot] = useState(false);
   const [snapshotHash, setSnapshotHash] = useState(null);
+  const [versionConflict, setVersionConflict] = useState(null);
+  const [reloadingLatest, setReloadingLatest] = useState(false);
+  const [fieldsError, setFieldsError] = useState(null);
+  const [manualFallbackEnabled, setManualFallbackEnabled] = useState(false);
+  const [manualEffortMinutes, setManualEffortMinutes] = useState(5);
+  const [pendingElapsedSeconds, setPendingElapsedSeconds] = useState(0);
+
+  const captureConflict = (err) => {
+    const parsed = parseConflictError(err);
+    if (parsed.isConflict) {
+      setVersionConflict(parsed);
+    }
+    return parsed;
+  };
 
   const loadExtractedFields = async () => {
-    if (!applicationId || useMockApi) return;
+    if (!applicationId) return;
     setLoadingFields(true);
     try {
       const data = await getExtractedFields(applicationId, dossier?.version);
       setExtractedFields(Array.isArray(data) ? data : []);
-    } catch {
+      setFieldsError(null);
+    } catch (err) {
       setExtractedFields([]);
+      setFieldsError(err);
     } finally {
       setLoadingFields(false);
     }
   };
 
   const loadGovExceptions = async () => {
-    if (!applicationId || useMockApi) return;
+    if (!applicationId) return;
     try {
       const data = await listGovernanceExceptions(applicationId);
       setGovExceptions(Array.isArray(data) ? data : []);
@@ -164,10 +186,34 @@ export default function ReviewWorkspacePage() {
     }
   };
 
+  const handleReloadLatestVersion = async () => {
+    if (!applicationId || reloadingLatest) return;
+    setReloadingLatest(true);
+    try {
+      await fetchDossierDetail(applicationId);
+      await Promise.all([loadExtractedFields(), loadGovExceptions()]);
+      setVersionConflict(null);
+      setPendingElapsedSeconds(0);
+      showToast(
+        "Đã đồng bộ phiên bản mới nhất",
+        `Dữ liệu hồ sơ ${applicationId} đã được cập nhật từ Backend.`,
+        "success"
+      );
+    } catch (err) {
+      showToast(
+        "Không thể tải lại hồ sơ",
+        err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
+        "error"
+      );
+    } finally {
+      setReloadingLatest(false);
+    }
+  };
+
   useEffect(() => {
     loadExtractedFields();
     loadGovExceptions();
-  }, [applicationId, dossier?.version, useMockApi]);
+  }, [applicationId, dossier?.version]);
 
   const handleSaveThreeLayer = async (decisions) => {
     if (!dossier || !decisions?.length || savingFields) return;
@@ -182,15 +228,21 @@ export default function ReviewWorkspacePage() {
       } else {
         await loadExtractedFields();
       }
+      setVersionConflict(null);
       showToast(
         "Đã lưu xác minh 3 lớp",
         `Đã cập nhật ${decisions.length} trường dữ liệu (Lớp 3 - Verified).`,
         "success"
       );
     } catch (err) {
+      const conflict = captureConflict(err);
       showToast(
-        "Không thể lưu xác minh 3 lớp",
-        err?.response?.data?.detail || err?.message || "Vui lòng kiểm tra quyền truy cập.",
+        conflict.isConflict
+          ? "Xung đột phiên bản (409)"
+          : "Không thể lưu xác minh 3 lớp",
+        conflict.isConflict
+          ? conflict.message
+          : err?.response?.data?.detail || err?.message || "Vui lòng kiểm tra quyền truy cập.",
         "error"
       );
     } finally {
@@ -229,9 +281,14 @@ export default function ReviewWorkspacePage() {
       );
       return true;
     } catch (err) {
+      const conflict = captureConflict(err);
       showToast(
-        "Không thể tạo đề xuất ngoại lệ",
-        err?.response?.data?.detail || err?.message || "Vui lòng kiểm tra lại.",
+        conflict.isConflict
+          ? "Xung đột phiên bản (409)"
+          : "Không thể tạo đề xuất ngoại lệ",
+        conflict.isConflict
+          ? conflict.message
+          : err?.response?.data?.detail || err?.message || "Vui lòng kiểm tra lại.",
         "error"
       );
       return false;
@@ -257,9 +314,14 @@ export default function ReviewWorkspacePage() {
         decision === "APPROVED" ? "success" : "warning"
       );
     } catch (err) {
+      const conflict = captureConflict(err);
       showToast(
-        "Không thể phê duyệt ngoại lệ",
-        err?.response?.data?.detail || err?.message || "Chỉ tài khoản Checker khác Maker mới có quyền.",
+        conflict.isConflict
+          ? "Xung đột phiên bản / Ngoại lệ (409)"
+          : "Không thể phê duyệt ngoại lệ",
+        conflict.isConflict
+          ? conflict.message
+          : err?.response?.data?.detail || err?.message || "Chỉ tài khoản Checker khác Maker mới có quyền.",
         "error"
       );
     } finally {
@@ -316,11 +378,16 @@ export default function ReviewWorkspacePage() {
         "success"
       );
     } catch (err) {
+      const conflict = captureConflict(err);
       showToast(
-        "Chưa thể niêm phong bản chụp",
-        err?.response?.data?.detail ||
-          err?.message ||
-          "Cần hoàn tất xác minh các trường dữ liệu 3 lớp trước khi niêm phong.",
+        conflict.isConflict
+          ? "Xung đột phiên bản khi niêm phong (409)"
+          : "Chưa thể niêm phong bản chụp",
+        conflict.isConflict
+          ? conflict.message
+          : err?.response?.data?.detail ||
+            err?.message ||
+            "Cần hoàn tất xác minh các trường dữ liệu 3 lớp trước khi niêm phong.",
         "error"
       );
     } finally {
@@ -329,7 +396,7 @@ export default function ReviewWorkspacePage() {
   };
 
   const loadExceptions = async () => {
-    if (!applicationId || useMockApi) return;
+    if (!applicationId) return;
     try {
       const list = await listDossierExceptions(applicationId);
       setExceptions(Array.isArray(list) ? list : []);
@@ -340,7 +407,7 @@ export default function ReviewWorkspacePage() {
 
   useEffect(() => {
     loadExceptions();
-  }, [applicationId, useMockApi]);
+  }, [applicationId]);
 
   const handleCreateException = async (e) => {
     e.preventDefault();
@@ -400,10 +467,10 @@ export default function ReviewWorkspacePage() {
   };
 
   useEffect(() => {
-    if (applicationId && !useMockApi) {
+    if (applicationId) {
       fetchDossierDetail(applicationId).catch(() => {});
     }
-  }, [applicationId, useMockApi]);
+  }, [applicationId]);
 
   const hasPendingOcr = useMemo(
     () =>
@@ -416,14 +483,37 @@ export default function ReviewWorkspacePage() {
     [dossier]
   );
 
+  // Track elapsed PENDING seconds to auto-detect AI outage (OPS-01 Manual Fallback)
+  useEffect(() => {
+    if (!hasPendingOcr) {
+      setPendingElapsedSeconds(0);
+      return undefined;
+    }
+    const secTimer = window.setInterval(() => {
+      setPendingElapsedSeconds((s) => s + 1);
+    }, 1000);
+    return () => window.clearInterval(secTimer);
+  }, [hasPendingOcr]);
+
+  const aiDegradedState = useMemo(
+    () =>
+      detectAiDegradedState({
+        dossier,
+        fieldsError,
+        pendingElapsedSeconds,
+        manualOverride: manualFallbackEnabled,
+      }),
+    [dossier, fieldsError, pendingElapsedSeconds, manualFallbackEnabled]
+  );
+
   // Auto-refresh every 3s while AI/OCR is still processing uploaded files
   useEffect(() => {
-    if (!applicationId || useMockApi || !hasPendingOcr) return undefined;
+    if (!applicationId || !hasPendingOcr) return undefined;
     const timer = window.setInterval(() => {
       fetchDossierDetail(applicationId).catch(() => {});
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [applicationId, useMockApi, hasPendingOcr]);
+  }, [applicationId, hasPendingOcr]);
 
   const checklistItems = useMemo(() => {
     if (!dossier) return [];
@@ -613,29 +703,36 @@ export default function ReviewWorkspacePage() {
 
 const handleConfirmHandoff = async (note) => {
   setActionSuccessMsg("");
+  try {
+    const result = await confirmHandoff(dossier.applicationId, {
+      reviewerName: user?.fullName || "Alex Morgan",
+      note: aiDegradedState.isDegraded
+        ? `${note} [Degraded Mode · Manual Fallback · +${manualEffortMinutes} phút]`
+        : note,
+    });
 
-  const result = await confirmHandoff(dossier.applicationId, {
-    reviewerName: user?.fullName || "Alex Morgan",
-    note,
-  });
+    setVersionConflict(null);
+    if (result?.state === "COMPLETED") {
+      const msg = `Đã xác nhận bàn giao hồ sơ ${dossier.applicationId} thành công`;
+      setActionSuccessMsg(msg);
+      showToast("Bàn giao tín dụng thành công", msg, "success");
+      return;
+    }
 
-  if (useMockApi || result?.state === "COMPLETED") {
-    const msg = `Đã xác nhận bàn giao hồ sơ ${dossier.applicationId} thành công`;
-    setActionSuccessMsg(msg);
-    showToast("Bàn giao tín dụng thành công", msg, "success");
-    return;
+    if (result?.httpStatus === 202) {
+      const msg =
+        `Camunda 8.5 đã tiếp nhận yêu cầu xác nhận hồ sơ ${dossier.applicationId}. ` +
+        `Trạng thái: ${result.state || "PENDING"}. Hệ thống đang hoàn tất tác vụ.`;
+      setActionSuccessMsg(msg);
+      showToast("Đã tiếp nhận xác nhận Camunda (202)", msg, "info");
+      return;
+    }
+
+    throw new Error("Phản hồi xác nhận từ Backend không hợp lệ.");
+  } catch (err) {
+    captureConflict(err);
+    throw err;
   }
-
-  if (result?.httpStatus === 202) {
-    const msg =
-      `Backend đã tiếp nhận yêu cầu xác nhận hồ sơ ${dossier.applicationId}. ` +
-      `Trạng thái: ${result.state || "PENDING"}. Chưa hoàn tất bàn giao.`;
-    setActionSuccessMsg(msg);
-    showToast("Đã tiếp nhận xác nhận (202)", msg, "info");
-    return;
-  }
-
-  throw new Error("Phản hồi xác nhận từ Backend không hợp lệ.");
 };
 
 
@@ -802,22 +899,34 @@ const handleConfirmHandoff = async (note) => {
     if (!dossier || !doc?.fileId || savingReview) return;
     setSavingReview(true);
     try {
-      const payload = overridePayload || {
+      const basePayload = overridePayload || {
         decision: editDecision,
         overrideDocType: editDocType || null,
         note: editNote,
       };
-      await reviewDocument(dossier.applicationId, doc.fileId, payload);
+      const finalNote = aiDegradedState.isDegraded
+        ? `${basePayload.note || "Rà soát thủ công khi AI gián đoạn."} [Degraded Mode · +${manualEffortMinutes} phút]`
+        : basePayload.note;
+      await reviewDocument(dossier.applicationId, doc.fileId, {
+        ...basePayload,
+        note: finalNote,
+      });
       setEditingFileId(null);
+      setVersionConflict(null);
       showToast(
         "Đã lưu kết quả rà soát",
         `Cập nhật xác minh cho tệp ${doc.fileName} (đã ghi Audit Log).`,
         "success"
       );
     } catch (err) {
+      const conflict = captureConflict(err);
       showToast(
-        "Không thể lưu rà soát chứng từ",
-        err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
+        conflict.isConflict
+          ? "Xung đột phiên bản (409)"
+          : "Không thể lưu rà soát chứng từ",
+        conflict.isConflict
+          ? conflict.message
+          : err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
         "error"
       );
     } finally {
@@ -861,6 +970,19 @@ const handleConfirmHandoff = async (note) => {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setManualFallbackEnabled((v) => !v)}
+              title="Bật chế độ rà soát thủ công khi dịch vụ AI/OCR gián đoạn (OPS-01)"
+              className={`h-10 px-3 rounded-xl border text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                aiDegradedState.isDegraded
+                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                  : "border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
+              }`}
+            >
+              <Wrench className="size-3.5" aria-hidden="true" />
+              <span>{aiDegradedState.isDegraded ? "Đang rà soát thủ công" : "Thủ công"}</span>
+            </button>
             <button
               type="button"
               disabled={exporting}
@@ -959,6 +1081,22 @@ const handleConfirmHandoff = async (note) => {
             </span>
           </div>
         )}
+
+        <VersionConflictBanner
+          conflict={versionConflict}
+          reloading={reloadingLatest}
+          onReload={handleReloadLatestVersion}
+          onDismiss={() => setVersionConflict(null)}
+        />
+
+        <AiDegradedModeBanner
+          degradedState={aiDegradedState}
+          manualEffortMinutes={manualEffortMinutes}
+          onChangeEffortMinutes={setManualEffortMinutes}
+          retrying={reloadingLatest}
+          onRetryAi={handleReloadLatestVersion}
+          onExitManualMode={() => setManualFallbackEnabled(false)}
+        />
 
         {isStale && (
           <div className="rounded-[12px] border border-[#D8B4FE] bg-[#FAF5FF] px-5 py-4 flex flex-col gap-3">
@@ -1289,8 +1427,8 @@ const handleConfirmHandoff = async (note) => {
                           </p>
                         )}
 
-                      {/* P1.2 Human-in-the-loop Review Strip */}
-                      {item.document && item.status !== "PENDING" && (
+                      {/* P1.2 Human-in-the-loop Review Strip (also unlocked on PENDING during AI Degraded Mode) */}
+                      {item.document && (item.status !== "PENDING" || aiDegradedState.isDegraded) && (
                         <div
                           className="pt-2 border-t border-slate-100 flex flex-col gap-2"
                           onClick={(e) => e.stopPropagation()}
@@ -1597,7 +1735,7 @@ const handleConfirmHandoff = async (note) => {
               localFileUrl={
                 activeDoc ? fileUrlsByFileId[activeDoc.fileId] : null
               }
-              useMockApi={useMockApi}
+              useMockApi={false}
               highlightPulse={highlightPulse}
               onPageCountKnown={(count) => {
                 if (!activeDoc) return;
@@ -1731,6 +1869,7 @@ const handleConfirmHandoff = async (note) => {
         dossier={dossier}
         reviewerName={user?.fullName || "Alex Morgan"}
         onConfirm={handleConfirmHandoff}
+        onReloadLatest={handleReloadLatestVersion}
       />
 
       {/* Supplement Request Modal */}
