@@ -1,0 +1,257 @@
+# Retail Loan Document Completeness Checker — Release v1.0 Full 5-Tier Stack
+# Compatible with Camunda 8.5.0, SQL Server 2022, FastAPI AI/OCR, Spring Boot, and React/Vite.
+# Usage:
+#   cp .env.release-v1.example .env.release-v1   # fill DB_PASSWORD locally (never commit .env.release-v1)
+#   docker compose --env-file .env.release-v1 -f docker-compose.release-v1.yml up -d
+#
+# Does NOT modify legacy docker-compose.yml or docs/testing/confirm-camunda85.compose.yaml.
+
+name: retail-loan-release-v1
+
+services:
+  # ----------------------------------------------------------------------------
+  # Tier 1: SQL Server 2022 (Domain DB, Immutable DecisionHistory, AuditLogs)
+  # ----------------------------------------------------------------------------
+  sqlserver:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: rl-v1-sqlserver
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_PID: "${MSSQL_PID:-Developer}"
+      MSSQL_SA_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD must be set via environment or --env-file}"
+    ports:
+      - "${SQLSERVER_PORT:-1433}:1433"
+    volumes:
+      - sqlserver-data:/var/opt/mssql
+      - sqlserver-backup:/var/opt/mssql/backup
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -C -Q \"SELECT 1\" >/dev/null 2>&1"
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+      start_period: 25s
+    networks:
+      - retail-loan-v1-net
+
+  # ----------------------------------------------------------------------------
+  # Tier 2: Camunda 8.5.0 Stack (Elasticsearch 8.13 + Zeebe + Operate + Tasklist)
+  # ----------------------------------------------------------------------------
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.13.0
+    container_name: rl-v1-elasticsearch
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: "${ES_JAVA_OPTS:--Xms512m -Xmx512m}"
+    volumes:
+      - elastic-data:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+    networks:
+      - retail-loan-v1-net
+
+  zeebe:
+    image: camunda/zeebe:8.5.0
+    container_name: rl-v1-zeebe
+    environment:
+      JAVA_TOOL_OPTIONS: "${ZEEBE_JAVA_OPTS:--Xms512m -Xmx512m}"
+      ZEEBE_BROKER_CLUSTER_CLUSTERSIZE: "1"
+      ZEEBE_BROKER_CLUSTER_PARTITIONSCOUNT: "1"
+      ZEEBE_BROKER_CLUSTER_REPLICATIONFACTOR: "1"
+      ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_CLASSNAME: io.camunda.zeebe.exporter.ElasticsearchExporter
+      ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_ARGS_URL: http://elasticsearch:9200
+      ZEEBE_BROKER_EXPORTERS_ELASTICSEARCH_ARGS_BULK_SIZE: "1"
+    ports:
+      - "${CAMUNDA_GRPC_PORT:-26500}:26500"
+      - "${CAMUNDA_REST_PORT:-8088}:8080"
+      - "${CAMUNDA_MONITOR_PORT:-9600}:9600"
+    volumes:
+      - zeebe-data:/usr/local/zeebe/data
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9600/ready >/dev/null"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 25s
+    networks:
+      - retail-loan-v1-net
+
+  operate:
+    image: camunda/operate:8.5.0
+    container_name: rl-v1-operate
+    environment:
+      JAVA_TOOL_OPTIONS: "${OPERATE_JAVA_OPTS:--Xms256m -Xmx512m}"
+      CAMUNDA_OPERATE_ZEEBE_GATEWAYADDRESS: zeebe:26500
+      CAMUNDA_OPERATE_ELASTICSEARCH_URL: http://elasticsearch:9200
+      CAMUNDA_OPERATE_ZEEBEELASTICSEARCH_URL: http://elasticsearch:9200
+    ports:
+      - "${CAMUNDA_OPERATE_PORT:-8081}:8080"
+    depends_on:
+      zeebe:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health/readiness >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 25
+      start_period: 30s
+    networks:
+      - retail-loan-v1-net
+
+  tasklist:
+    image: camunda/tasklist:8.5.0
+    container_name: rl-v1-tasklist
+    environment:
+      JAVA_TOOL_OPTIONS: "${TASKLIST_JAVA_OPTS:--Xms256m -Xmx512m}"
+      CAMUNDA_TASKLIST_ZEEBE_GATEWAYADDRESS: zeebe:26500
+      CAMUNDA_TASKLIST_ZEEBE_RESTADDRESS: http://zeebe:8080
+      CAMUNDA_TASKLIST_ELASTICSEARCH_URL: http://elasticsearch:9200
+      CAMUNDA_TASKLIST_ZEEBEELASTICSEARCH_URL: http://elasticsearch:9200
+    ports:
+      - "${CAMUNDA_TASKLIST_PORT:-8082}:8080"
+    depends_on:
+      zeebe:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/actuator/health/readiness >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 25
+      start_period: 30s
+    networks:
+      - retail-loan-v1-net
+
+  # ----------------------------------------------------------------------------
+  # Tier 3: AI / OCR Classification & Field Extraction Service (FastAPI)
+  # ----------------------------------------------------------------------------
+  ai-service:
+    image: python:3.11-slim
+    container_name: rl-v1-ai-service
+    working_dir: /app
+    volumes:
+      - ./ai:/app/ai:ro
+      - uploads-data:/app/uploads:ro
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONPATH: "/app"
+    command:
+      [
+        "sh",
+        "-c",
+        "pip install --no-cache-dir -r /app/ai/requirements.txt && uvicorn ai.app:app --host 0.0.0.0 --port 8000"
+      ]
+    ports:
+      - "${AI_SERVICE_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/openapi.json', timeout=3)"
+        ]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 45s
+    networks:
+      - retail-loan-v1-net
+
+  # ----------------------------------------------------------------------------
+  # Tier 4: Backend API & Camunda Workers (Spring Boot 4 / Java 17)
+  # ----------------------------------------------------------------------------
+  backend:
+    image: eclipse-temurin:17-jdk
+    container_name: rl-v1-backend
+    working_dir: /workspace
+    volumes:
+      - .:/workspace
+      - maven-repo:/root/.m2
+      - uploads-data:/workspace/uploads
+    environment:
+      DB_URL: "jdbc:sqlserver://sqlserver:1433;databaseName=${DB_NAME:-RetailLoanDB};encrypt=false;trustServerCertificate=true"
+      DB_USERNAME: "${DB_USERNAME:-sa}"
+      DB_PASSWORD: "${DB_PASSWORD:?DB_PASSWORD must be set via environment or --env-file}"
+      JPA_DDL_AUTO: "${JPA_DDL_AUTO:-update}"
+      CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:3000}"
+      APP_STORAGE_LOCATION: "/workspace/uploads"
+      APP_AI_BASE_URL: "http://ai-service:8000"
+      CAMUNDA_ENABLED: "${CAMUNDA_ENABLED:-true}"
+      CAMUNDA_DEPLOY_WORKFLOW: "${CAMUNDA_DEPLOY_WORKFLOW:-true}"
+      CAMUNDA_GRPC_ADDRESS: "http://zeebe:26500"
+      CAMUNDA_REST_ADDRESS: "http://zeebe:8080"
+      CAMUNDA_OPERATE_ADDRESS: "http://operate:8080"
+      CAMUNDA_TASKLIST_ADDRESS: "http://tasklist:8080"
+    command: ["sh", "-c", "chmod +x ./mvnw && ./mvnw spring-boot:run"]
+    ports:
+      - "${BACKEND_PORT:-8080}:8080"
+    depends_on:
+      sqlserver:
+        condition: service_healthy
+      zeebe:
+        condition: service_healthy
+      ai-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/dossiers >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+    networks:
+      - retail-loan-v1-net
+
+  # ----------------------------------------------------------------------------
+  # Tier 5: Frontend Web Portal (React / Vite)
+  # ----------------------------------------------------------------------------
+  frontend:
+    image: node:20-alpine
+    container_name: rl-v1-frontend
+    working_dir: /app
+    volumes:
+      - ./frontend:/app
+      - frontend-node-modules:/app/node_modules
+    environment:
+      VITE_API_BASE_URL: "${VITE_API_BASE_URL:-http://localhost:8080}"
+    command: ["sh", "-c", "npm ci && npm run dev -- --host 0.0.0.0 --port 5173"]
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:5173 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+    networks:
+      - retail-loan-v1-net
+
+volumes:
+  sqlserver-data:
+  sqlserver-backup:
+  elastic-data:
+  zeebe-data:
+  uploads-data:
+  maven-repo:
+  frontend-node-modules:
+
+networks:
+  retail-loan-v1-net:
+    driver: bridge
