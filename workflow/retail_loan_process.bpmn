@@ -5,11 +5,6 @@
       <zeebe:subscription correlationKey="= applicationId" />
     </bpmn:extensionElements>
   </bpmn:message>
-  <bpmn:message id="Message_DossierStale" name="msg_dossier_stale">
-    <bpmn:extensionElements>
-      <zeebe:subscription correlationKey="= applicationId" />
-    </bpmn:extensionElements>
-  </bpmn:message>
   <bpmn:process id="retail-loan-document-completeness" name="Retail Loan Document Completeness Process" isExecutable="true">
     <bpmn:startEvent id="StartEvent_1" name="Nhan ho so">
       <bpmn:outgoing>Flow_Start_To_Ocr</bpmn:outgoing>
@@ -48,7 +43,7 @@
         <bpmn:timeDuration xsi:type="bpmn:tFormalExpression">= if reviewSlaDuration != null then reviewSlaDuration else "PT72H"</bpmn:timeDuration>
       </bpmn:timerEventDefinition>
     </bpmn:boundaryEvent>
-    <bpmn:exclusiveGateway id="Gateway_StaffDecision" name="Quyet dinh" default="Flow_Decision_Approved">
+    <bpmn:exclusiveGateway id="Gateway_StaffDecision" name="Quyet dinh">
       <bpmn:incoming>Flow_Staff_To_Gateway</bpmn:incoming>
       <bpmn:outgoing>Flow_Decision_Approved</bpmn:outgoing>
       <bpmn:outgoing>Flow_Decision_Rejected</bpmn:outgoing>
@@ -56,7 +51,9 @@
       <bpmn:outgoing>Flow_Decision_Escalated</bpmn:outgoing>
     </bpmn:exclusiveGateway>
     <bpmn:sequenceFlow id="Flow_Staff_To_Gateway" sourceRef="Activity_0462f5z" targetRef="Gateway_StaffDecision" />
-    <bpmn:sequenceFlow id="Flow_Decision_Approved" name="APPROVED" sourceRef="Gateway_StaffDecision" targetRef="Event_17rzuno" />
+    <bpmn:sequenceFlow id="Flow_Decision_Approved" name="APPROVED" sourceRef="Gateway_StaffDecision" targetRef="Event_17rzuno">
+      <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= reviewAction = "APPROVED"</bpmn:conditionExpression>
+    </bpmn:sequenceFlow>
     <bpmn:sequenceFlow id="Flow_Decision_Rejected" name="REJECTED" sourceRef="Gateway_StaffDecision" targetRef="EndEvent_Rejected">
       <bpmn:conditionExpression xsi:type="bpmn:tFormalExpression">= reviewAction = "REJECTED"</bpmn:conditionExpression>
     </bpmn:sequenceFlow>
