@@ -120,10 +120,13 @@ public class DurableConfirmCoordinator {
         if (version != request.expectedVersion()) {
             throw failure(HttpStatus.CONFLICT, "STALE_DOSSIER_VERSION", "Expected dossier version is stale");
         }
+        if (current.hasBlockedInput()) {
+            throw failure(HttpStatus.CONFLICT, "INCOMPLETE_INTAKE", "Resolve blocked files before confirmation");
+        }
         if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_ALREADY_CONFIRMED", "Dossier is already confirmed");
         }
-        if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
+        if (application.requiresReopen()) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_STALE_RECONFIRM_REQUIRED",
                     "Dossier is STALE; reopen review and confirm affected section before re-confirming");
         }
@@ -298,11 +301,11 @@ public class DurableConfirmCoordinator {
                 || operation.getUserTaskKey() == null) return;
         var current = versions.findFirstByApplicationApplicationIdOrderByVersionNumberDesc(operation.getApplicationId())
                 .orElseThrow(() -> new DossierNotFoundException(operation.getApplicationId()));
-        if (current.getVersionNumber() != operation.getDossierVersion()
+        if (current.hasBlockedInput() || current.getVersionNumber() != operation.getDossierVersion()
                 || application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             throw failure(HttpStatus.CONFLICT, "STALE_DOSSIER_VERSION", "Dossier changed during confirmation");
         }
-        if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
+        if (application.requiresReopen()) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_STALE_RECONFIRM_REQUIRED",
                     "Dossier became STALE during confirmation; reopen review and reconfirm");
         }

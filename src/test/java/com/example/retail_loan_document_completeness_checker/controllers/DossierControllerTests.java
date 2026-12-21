@@ -27,6 +27,8 @@ import java.util.List;
 
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.BDDMockito.given;
 import static org.springframework.security.test.web.servlet.request.SecurityMockMvcRequestPostProcessors.user;
@@ -71,7 +73,7 @@ class DossierControllerTests {
                 "%PDF-1.4\nexample".getBytes()
         );
 
-        mockMvc.perform(multipart("/api/v1/dossiers/upload").file(metadata).file(document))
+        mockMvc.perform(multipart("/api/v1/dossiers/upload").file(metadata).file(document).with(reviewer()))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("Location", "/api/v1/dossiers/APP-001"))
                 .andExpect(jsonPath("$.applicationId").value("APP-001"))
@@ -103,7 +105,7 @@ class DossierControllerTests {
 
     @Test
     void returnsAllDossiersWhenApplicantNameIsNotProvided() throws Exception {
-        given(dossierService.getAllDossiers()).willReturn(List.of(dossierResponse()));
+        given(dossierService.getAllDossiers(isNull(), any(), eq(org.springframework.data.domain.Pageable.unpaged()))).willReturn(List.of(dossierResponse()));
 
         mockMvc.perform(get("/api/v1/dossiers").with(reviewer()))
                 .andExpect(status().isOk())
@@ -115,7 +117,7 @@ class DossierControllerTests {
 
     @Test
     void filtersDossiersByApplicantName() throws Exception {
-        given(dossierService.getAllDossiers("Thanh")).willReturn(List.of(dossierResponse()));
+        given(dossierService.getAllDossiers(eq("Thanh"), any(), eq(org.springframework.data.domain.Pageable.unpaged()))).willReturn(List.of(dossierResponse()));
 
         mockMvc.perform(get("/api/v1/dossiers").with(reviewer()).param("applicantName", "Thanh"))
                 .andExpect(status().isOk())
@@ -125,7 +127,7 @@ class DossierControllerTests {
 
     @Test
     void returnsEmptyListWhenNoDossiersMatch() throws Exception {
-        given(dossierService.getAllDossiers("Unknown")).willReturn(List.of());
+        given(dossierService.getAllDossiers(eq("Unknown"), any(), eq(org.springframework.data.domain.Pageable.unpaged()))).willReturn(List.of());
 
         mockMvc.perform(get("/api/v1/dossiers").with(reviewer()).param("applicantName", "Unknown"))
                 .andExpect(status().isOk())

@@ -41,6 +41,8 @@ Default values are configured in src/main/resources/application.properties and c
 | JPA_DDL_AUTO | update | Hibernate DDL mode |
 | CORS_ALLOWED_ORIGINS | http://localhost:5173 | Allowed frontend CORS origin |
 | APP_STORAGE_LOCATION | uploads | Local upload storage directory |
+| APP_INTAKE_CLAMD_PORT | 0 | Local ClamD TCP port. Uploads return 503 until configured. |
+| APP_INTAKE_SCAN_TIMEOUT_MS | 5000 | Maximum scan time per file in milliseconds |
 | CAMUNDA_ENABLED | false | Enable or disable Camunda Zeebe integration |
 | CAMUNDA_DEPLOY_WORKFLOW | false | Deploy the packaged loan BPMN and DMN at startup |
 | CAMUNDA_PROCESS_ID | retail-loan-document-completeness | Target BPMN process ID |
@@ -58,6 +60,10 @@ Default values are configured in src/main/resources/application.properties and c
     cd Retail_Loan_Document_Completeness_Checker
 
 ### Step 2: Run the Backend
+
+For an existing SQL Server database, apply [V2](database/scripts/V2_EvidenceRetention.sql), [V3](database/scripts/V3_IntakeInventory.sql) and [V4](database/scripts/V4_UploadRequestId.sql) in order before deploying. For a fresh Hibernate-created schema, apply the same scripts after table creation and before serving requests. V4 adds a filtered unique index for upload retries.
+
+Run ClamD on the same loopback interface as Spring. Set the port to the one configured for your local daemon, for example `$env:APP_INTAKE_CLAMD_PORT = "3310"`. Check the [intake setup and test guide](docs/testing/Sprint5-safe-intake.md) before uploading files.
 
 #### Option A: Standalone Mode
 
@@ -81,7 +87,7 @@ In PowerShell, enable Camunda and automatic deployment of the checked-in BPMN/DM
     $env:CAMUNDA_TASKLIST_ADDRESS = "http://127.0.0.1:18092"
     .\mvnw.cmd spring-boot:run
 
-Start the FastAPI OCR service separately with `python -m ai.classifier.app`. To use the Spring upload path in the Vite frontend, restart Vite with `$env:VITE_USE_MOCK_API = "false"` before `npm run dev`. Without that setting, the frontend stays in Local + AI OCR mode and does not create Camunda processes.
+Start the FastAPI OCR service separately with `python -m ai.classifier.app`. The Vite frontend uses the backend by default. Set `VITE_USE_MOCK_API=true` only to browse sample data. Uploading files requires the backend and a working scanner.
 
 The backend runs at http://localhost:8080. Each Camunda-enabled startup with `CAMUNDA_DEPLOY_WORKFLOW=true` deploys `workflow/retail_loan_process.bpmn` and `workflow/retail_loan_completeness.dmn`.
 
@@ -97,6 +103,8 @@ The backend runs at http://localhost:8080. Each Camunda-enabled startup with `CA
 | Method | Endpoint | Description |
 | :--- | :--- | :--- |
 | POST | /api/v1/dossiers/upload | Create a loan dossier and upload documents |
+| POST | /api/v1/dossiers/upload-inventory | Submit a batch with a receipt and optional retry key |
+| GET | /api/v1/dossiers | List visible dossiers. Optional zero-based page and size from 1 to 100 |
 | GET | /api/v1/dossiers/{applicationId} | Get dossier details, documents, and completeness status |
 | POST | /api/v1/dossiers/{applicationId}/confirm | Confirm dossier completeness and set status to READY_FOR_CREDIT_REVIEW |
 | POST | /api/v1/dossiers/{applicationId}/request-supplement | Request missing documents, set status to INCOMPLETE, and log reason |

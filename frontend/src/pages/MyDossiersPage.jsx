@@ -1,3 +1,4 @@
+import IntakeNotice from "../components/IntakeNotice";
 import { useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
@@ -398,6 +399,7 @@ export default function MyDossiersPage() {
               </button>
             </div>
             <div className="p-6 flex flex-col gap-3 max-h-[65vh] overflow-y-auto">
+              <IntakeNotice dossier={selectedDetail} />
               {(selectedDetail.documents || []).length === 0 ? (
                 <div className="text-center py-6 text-[13px] text-slate-500">
                   Chưa có tệp chứng từ nào được ghi nhận cho hồ sơ này.

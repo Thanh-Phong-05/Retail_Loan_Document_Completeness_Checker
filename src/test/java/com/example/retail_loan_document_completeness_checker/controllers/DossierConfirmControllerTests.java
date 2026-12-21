@@ -135,9 +135,8 @@ class DossierConfirmControllerTests {
                         .content("""
                                 {"reviewerName":"Chief Officer","note":null,"expectedVersion":3}
                                 """))
-                // HTTP is public. This MVC slice has no Confirm service; real service auth is tested separately.
-                .andExpect(status().isServiceUnavailable())
-                .andExpect(jsonPath("$.code").value("DOSSIER_CONFIRMATION_UNAVAILABLE"));
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.code").value("CONFIRM_AUTHENTICATION_REQUIRED"));
         verifyNoInteractions(dossierService);
     }
 

@@ -1,5 +1,7 @@
+import { hasBlockedInput } from "../services/intakeInventory";
+import IntakeNotice from "../components/IntakeNotice";
 
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -25,7 +27,6 @@ import {
 import AiDegradedModeBanner from "../components/AiDegradedModeBanner";
 import AppLayout from "../components/AppLayout";
 import ConfirmHandoffModal from "../components/ConfirmHandoffModal";
-import DocumentPreviewCanvas from "../components/DocumentPreviewCanvas";
 import GovernanceExceptionPanel from "../components/GovernanceExceptionPanel";
 import RequestSupplementModal from "../components/RequestSupplementModal";
 import ThreeLayerVerificationTable from "../components/ThreeLayerVerificationTable";
@@ -63,8 +64,10 @@ import {
   verifyExtractedFields,
 } from "../services/dossierApi";
 
+const DocumentPreviewCanvas = lazy(() => import("../components/DocumentPreviewCanvas"));
+
 function formatDateTimeVi(isoStr) {
-  if (!isoStr) return "19/11/2026 14:32";
+  if (!isoStr) return "Chưa có thời điểm ghi nhận";
   const dt = new Date(isoStr);
   if (Number.isNaN(dt.getTime())) return isoStr;
   return new Intl.DateTimeFormat("vi-VN", {
@@ -73,6 +76,7 @@ function formatDateTimeVi(isoStr) {
     year: "numeric",
     hour: "2-digit",
     minute: "2-digit",
+    second: "2-digit",
   }).format(dt);
 }
 // SUB-305.6: Display reason returned by Backend
@@ -92,6 +96,16 @@ function getDocumentReason(doc, status) {
   return "Chưa có thông tin chi tiết về lỗi.";
 }
 
+function safeEvidenceName(id) {
+  // Match the identifier lengths used in PiiMaskingUtil. Keep short dossier codes intact.
+  return id.replace(/\d{9,}/g, (digits) => {
+    if (digits.length > 24) return "XXXX";
+    const left = digits.length === 9 ? 2 : digits.length <= 12 ? 3 : 4;
+    const right = digits.length === 9 ? 2 : digits.length === 10 ? 3 : 4;
+    return digits.slice(0, left) + "XXXX" + digits.slice(-right);
+  });
+}
+
 export default function ReviewWorkspacePage() {
   const { applicationId } = useParams();
   const navigate = useNavigate();
@@ -100,7 +114,6 @@ export default function ReviewWorkspacePage() {
   const {
     getDossier,
     fetchDossierDetail,
-    fileUrlsByFileId,
     confirmHandoff,
     requestSupplement,
     reviewDocument,
@@ -154,6 +167,14 @@ export default function ReviewWorkspacePage() {
     }
     return parsed;
   };
+
+  useEffect(() => {
+    setStaleAffectedChecked(false);
+    setManualFallbackEnabled(false);
+    setManualEffortMinutes(5);
+    setPendingElapsedSeconds(0);
+    setVersionConflict(null);
+  }, [applicationId, dossier?.version]);
 
   const loadExtractedFields = async () => {
     if (!applicationId) return;
@@ -330,7 +351,7 @@ export default function ReviewWorkspacePage() {
   };
 
   const handleDownloadZip = async () => {
-    if (!dossier || exporting) return;
+    if (!dossier || exporting || exportLocked) return;
     setExporting(true);
     try {
       const blob = await downloadEvidenceZip(
@@ -340,7 +361,7 @@ export default function ReviewWorkspacePage() {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `EvidenceBundle_${dossier.applicationId}_v${dossier.version}.zip`;
+      a.download = `EvidenceBundle_${safeEvidenceName(dossier.applicationId)}_v${dossier.version}.zip`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -362,7 +383,7 @@ export default function ReviewWorkspacePage() {
   };
 
   const handleSealSnapshot = async () => {
-    if (!dossier || sealingSnapshot) return;
+    if (!dossier || sealingSnapshot || incompleteBatch || isStale) return;
     setSealingSnapshot(true);
     try {
       const res = await sealDossierSnapshot(
@@ -428,6 +449,7 @@ export default function ReviewWorkspacePage() {
         "success"
       );
     } catch (err) {
+      if (captureConflict(err).isConflict) return;
       showToast(
         "Không thể tạo ngoại lệ",
         err?.response?.data?.detail || err?.message || "Vui lòng kiểm tra lại.",
@@ -456,6 +478,7 @@ export default function ReviewWorkspacePage() {
         decision === "APPROVED" ? "success" : "warning"
       );
     } catch (err) {
+      if (captureConflict(err).isConflict) return;
       showToast(
         "Không thể phê duyệt ngoại lệ",
         err?.response?.data?.detail || err?.message || "Không đủ quyền.",
@@ -701,50 +724,54 @@ export default function ReviewWorkspacePage() {
   };
 
 
-const handleConfirmHandoff = async (note) => {
-  setActionSuccessMsg("");
-  try {
-    const result = await confirmHandoff(dossier.applicationId, {
-      reviewerName: user?.fullName || "Alex Morgan",
-      note: aiDegradedState.isDegraded
-        ? `${note} [Degraded Mode · Manual Fallback · +${manualEffortMinutes} phút]`
-        : note,
-    });
+  const handleConfirmHandoff = async (note) => {
+    setActionSuccessMsg("");
+    try {
+      const result = await confirmHandoff(dossier.applicationId, {
+        reviewerName: user?.fullName || "Alex Morgan",
+        note: aiDegradedState.isDegraded
+          ? `${note} [Degraded Mode · Manual Fallback · +${manualEffortMinutes} phút]`
+          : note,
+      });
 
-    setVersionConflict(null);
-    if (result?.state === "COMPLETED") {
-      const msg = `Đã xác nhận bàn giao hồ sơ ${dossier.applicationId} thành công`;
-      setActionSuccessMsg(msg);
-      showToast("Bàn giao tín dụng thành công", msg, "success");
-      return;
+      setVersionConflict(null);
+      if (result?.state === "COMPLETED") {
+        const msg = `Đã xác nhận bàn giao hồ sơ ${dossier.applicationId} thành công`;
+        setActionSuccessMsg(msg);
+        showToast("Bàn giao tín dụng thành công", msg, "success");
+        return;
+      }
+
+      if (result?.httpStatus === 202) {
+        const msg =
+          `Camunda 8.5 đã tiếp nhận yêu cầu xác nhận hồ sơ ${dossier.applicationId}. ` +
+          `Trạng thái: ${result.state || "PENDING"}. Hệ thống đang hoàn tất tác vụ.`;
+        setActionSuccessMsg(msg);
+        showToast("Đã tiếp nhận xác nhận Camunda (202)", msg, "info");
+        return;
+      }
+
+      throw new Error("Phản hồi xác nhận từ Backend không hợp lệ.");
+    } catch (err) {
+      captureConflict(err);
+      throw err;
     }
-
-    if (result?.httpStatus === 202) {
-      const msg =
-        `Camunda 8.5 đã tiếp nhận yêu cầu xác nhận hồ sơ ${dossier.applicationId}. ` +
-        `Trạng thái: ${result.state || "PENDING"}. Hệ thống đang hoàn tất tác vụ.`;
-      setActionSuccessMsg(msg);
-      showToast("Đã tiếp nhận xác nhận Camunda (202)", msg, "info");
-      return;
-    }
-
-    throw new Error("Phản hồi xác nhận từ Backend không hợp lệ.");
-  } catch (err) {
-    captureConflict(err);
-    throw err;
-  }
-};
-
+  };
 
   const handleRequestSupplement = async (reason) => {
     const missingDocuments = checklistItems
       .filter((i) => i.status !== "VALID")
       .map((i) => i.docType);
-    await requestSupplement(dossier.applicationId, {
-      reviewerName: user?.fullName || "Alex Morgan",
-      reason,
-      missingDocuments,
-    });
+    try {
+      await requestSupplement(dossier.applicationId, {
+        reviewerName: user?.fullName || "Alex Morgan",
+        reason,
+        missingDocuments,
+      });
+    } catch (err) {
+      if (captureConflict(err).isConflict) setSupplementOpen(false);
+      throw err;
+    }
     const msg = `Đã gửi yêu cầu bổ sung cho hồ sơ ${dossier.applicationId} (INCOMPLETE).`;
     setActionSuccessMsg(msg);
     showToast("Đã gửi yêu cầu bổ sung", msg, "warning");
@@ -753,18 +780,22 @@ const handleConfirmHandoff = async (note) => {
   const isAlreadyReady =
     dossier.completenessStatus === "READY_FOR_CREDIT_REVIEW";
   const isIncomplete = dossier.completenessStatus === "INCOMPLETE";
-  const isStale = dossier.completenessStatus === "STALE";
+  const incompleteBatch = hasBlockedInput(dossier);
+  const isStale = dossier.completenessStatus === "STALE" || dossier.reopenRequiredConfirmation;
+  const staleHandoff = isStale || dossier.readinessStale;
+  const exportLocked = incompleteBatch || staleHandoff;
   const staleMeta = dossier.staleReasonCode
     ? STALE_REASON_META[dossier.staleReasonCode]
     : null;
 
   const handleReopenFromStale = async () => {
-    if (!staleAffectedChecked || reopeningReview) return;
+    if (incompleteBatch || !staleAffectedChecked || reopeningReview) return;
     setReopeningReview(true);
     setActionSuccessMsg("");
     try {
       await reopenReview(dossier.applicationId, {
         affectedSectionConfirmed: true,
+        expectedVersion: dossier.version,
         reviewerName: user?.fullName || "Alex Morgan",
         note: `Đã kiểm tra lại phần bị ảnh hưởng (${
           (dossier.affectedDocumentTypes || []).join(", ") || "toàn bộ hồ sơ"
@@ -776,6 +807,7 @@ const handleConfirmHandoff = async (note) => {
       setActionSuccessMsg(msg);
       showToast("Đã mở lại rà soát", msg, "info");
     } catch (err) {
+      if (captureConflict(err).isConflict) return;
       showToast(
         "Không thể mở lại rà soát",
         err?.response?.data?.detail || err?.message || "Vui lòng thử lại.",
@@ -792,7 +824,7 @@ const handleConfirmHandoff = async (note) => {
   };
 
   const handleExportJson = async () => {
-    if (!dossier || exporting) return;
+    if (!dossier || exporting || exportLocked) return;
     setExporting(true);
     try {
       const pkg = await exportEvidence(dossier.applicationId);
@@ -802,14 +834,14 @@ const handleConfirmHandoff = async (note) => {
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `Evidence_${dossier.applicationId}_v${dossier.version}.json`;
+      a.download = `Evidence_${safeEvidenceName(dossier.applicationId)}_v${dossier.version}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
       showToast(
         "Đã xuất gói bằng chứng JSON",
-        `Tệp Evidence_${dossier.applicationId}_v${dossier.version}.json đã được tải xuống.`,
+        `Tệp Evidence_${safeEvidenceName(dossier.applicationId)}_v${dossier.version}.json đã được tải xuống.`,
         "success"
       );
     } catch (err) {
@@ -824,7 +856,7 @@ const handleConfirmHandoff = async (note) => {
   };
 
   const handlePrintEvidenceReport = async () => {
-    if (!dossier || exporting) return;
+    if (!dossier || exporting || exportLocked) return;
     setExporting(true);
     try {
       const pkg = await exportEvidence(dossier.applicationId);
@@ -985,7 +1017,7 @@ const handleConfirmHandoff = async (note) => {
             </button>
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || exportLocked}
               onClick={handleDownloadZip}
               title="Tải gói bằng chứng kiểm toán .ZIP (JSON + CSV an toàn + PDF/DOCX)"
               className="h-10 px-3 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
@@ -995,7 +1027,7 @@ const handleConfirmHandoff = async (note) => {
             </button>
             <button
               type="button"
-              disabled={sealingSnapshot}
+              disabled={sealingSnapshot || incompleteBatch || isStale}
               onClick={handleSealSnapshot}
               title="Niêm phong & chứng thực bản chụp hồ sơ (Snapshot SHA-256)"
               className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
@@ -1005,7 +1037,7 @@ const handleConfirmHandoff = async (note) => {
             </button>
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || exportLocked}
               onClick={handleExportJson}
               title="Xuất gói bằng chứng JSON (DAT 01–06)"
               className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
@@ -1015,7 +1047,7 @@ const handleConfirmHandoff = async (note) => {
             </button>
             <button
               type="button"
-              disabled={exporting}
+              disabled={exporting || exportLocked}
               onClick={handlePrintEvidenceReport}
               title="In / Lưu báo cáo bằng chứng PDF"
               className="h-10 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[12px] font-semibold inline-flex items-center gap-1.5 transition-colors disabled:opacity-50"
@@ -1041,7 +1073,7 @@ const handleConfirmHandoff = async (note) => {
             </button>
             <button
               type="button"
-              disabled={isStale}
+              disabled={isStale || incompleteBatch}
               onClick={() => !isStale && setConfirmOpen(true)}
               title={
                 isStale
@@ -1073,7 +1105,7 @@ const handleConfirmHandoff = async (note) => {
           </div>
         </div>
 
-        {!isStale && dossier.readinessStale && (
+        {!isStale && staleHandoff && (
           <div className="rounded-[10px] border border-amber-300 bg-amber-50 px-4 py-3 flex items-center gap-2.5 text-[12px] text-amber-900">
             <AlertTriangle className="size-4 text-amber-600 shrink-0" />
             <span>
@@ -1122,7 +1154,7 @@ const handleConfirmHandoff = async (note) => {
                   <div className="flex flex-wrap items-center gap-3 text-[11px] text-[#7E22CE]">
                     <span>
                       <strong>Thời điểm gây STALE:</strong>{" "}
-                      {formatDateTimeVi(dossier.staleAt || dossier.versionCreatedAt)}
+                      {formatDateTimeVi(dossier.staleAt)}
                     </span>
                     {dossier.affectedDocumentTypes?.length > 0 && (
                       <span>
@@ -1141,7 +1173,8 @@ const handleConfirmHandoff = async (note) => {
               <label className="inline-flex items-center gap-2 text-[12px] font-medium text-[#581C87] cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={staleAffectedChecked}
+                  disabled={incompleteBatch}
+                  checked={!incompleteBatch && staleAffectedChecked}
                   onChange={(e) => setStaleAffectedChecked(e.target.checked)}
                   className="rounded border-purple-400 text-purple-700 focus:ring-purple-500"
                 />
@@ -1153,7 +1186,7 @@ const handleConfirmHandoff = async (note) => {
 
               <button
                 type="button"
-                disabled={!staleAffectedChecked || reopeningReview}
+                disabled={incompleteBatch || !staleAffectedChecked || reopeningReview}
                 onClick={handleReopenFromStale}
                 className="px-4 py-2 rounded-lg bg-[#7E22CE] hover:bg-[#6B21A8] text-white text-[12px] font-semibold transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -1297,6 +1330,7 @@ const handleConfirmHandoff = async (note) => {
                   </span>
                 </div>
 
+                <IntakeNotice dossier={dossier} />
                 {/* Evaluation Timestamp */}
                 <div className="flex items-center gap-1.5 text-[11px] text-[#64748B]">
                   <span className="size-1.5 rounded-full bg-[#0284C7] shrink-0" />
@@ -1462,7 +1496,7 @@ const handleConfirmHandoff = async (note) => {
                                 {item.document.reviewerDecision !== "ACCEPTED" && (
                                   <button
                                     type="button"
-                                    disabled={savingReview}
+                                    disabled={savingReview || incompleteBatch}
                                     onClick={() =>
                                       handleSaveInlineReview(item.document, {
                                         decision: "ACCEPTED",
@@ -1540,7 +1574,7 @@ const handleConfirmHandoff = async (note) => {
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={savingReview}
+                                  disabled={savingReview || incompleteBatch}
                                   onClick={() => handleSaveInlineReview(item.document)}
                                   className="px-3 py-1 rounded-md bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold disabled:opacity-50"
                                 >
@@ -1716,58 +1750,60 @@ const handleConfirmHandoff = async (note) => {
 
           {/* Right PDF Viewer */}
           <section className="min-w-0 min-h-[700px]">
-            <DocumentPreviewCanvas
-              key={JSON.stringify([
-                dossier.applicationId,
-                dossier.version,
-                activeDoc?.fileId,
-                activeDoc?.fileHashSha256,
-                useMockApi,
-                activeDoc ? fileUrlsByFileId[activeDoc.fileId] : null,
-              ])}
-              applicationId={dossier.applicationId}
-              applicantName={dossier.applicantName}
-              document={activeDoc}
-              documents={dossier.documents || []}
-              onSelectDocument={handleSelectTabDocument}
-              currentPage={currentPage}
-              onPageChange={setCurrentPage}
-              localFileUrl={
-                activeDoc ? fileUrlsByFileId[activeDoc.fileId] : null
-              }
-              useMockApi={false}
-              highlightPulse={highlightPulse}
-              onPageCountKnown={(count) => {
-                if (!activeDoc) return;
-
-                const key = JSON.stringify([
+            <Suspense fallback={<p role="status" className="p-4">Đang tải trình xem tài liệu…</p>}>
+              <DocumentPreviewCanvas
+                key={JSON.stringify([
                   dossier.applicationId,
                   dossier.version,
-                  activeDoc.fileId,
-                  activeDoc.fileHashSha256,
-                ]);
-                setActualPageCounts((prev) =>
-                  prev[key] === count
-                  ? prev
-                  : { ...prev, [key]: count }
-                );
-              }}
-            />
+                  activeDoc?.fileId,
+                  activeDoc?.fileHashSha256,
+                ])}
+                applicationId={dossier.applicationId}
+                applicantName={dossier.applicantName}
+                document={activeDoc}
+                documents={dossier.documents || []}
+                onSelectDocument={handleSelectTabDocument}
+                currentPage={currentPage}
+                onPageChange={setCurrentPage}
+                useMockApi={false}
+                highlightPulse={highlightPulse}
+                onPageCountKnown={(count) => {
+                  if (!activeDoc) return;
+
+                  const key = JSON.stringify([
+                    dossier.applicationId,
+                    dossier.version,
+                    activeDoc.fileId,
+                    activeDoc.fileHashSha256,
+                  ]);
+                  setActualPageCounts((prev) =>
+                    prev[key] === count
+                    ? prev
+                    : { ...prev, [key]: count }
+                  );
+                }}
+              />
+            </Suspense>
           </section>
         </div>
 
-        {/* Immutable Read-Only Decision History */}
+        {/* Previous decisions remain visible for audit even when handoff is blocked. */}
         {dossier.decisionHistory?.length > 0 && (
-          <section className="bg-white border border-slate-200 rounded-2xl p-6 shadow-card">
-            <div className="flex items-center justify-between mb-4">
-              <div className="flex items-center gap-2 text-[14px] font-bold text-slate-900">
+          <section aria-labelledby="decision-history-heading" className="bg-white border border-slate-200 rounded-2xl p-4 sm:p-6 shadow-card">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 id="decision-history-heading" className="flex items-center gap-2 text-sm font-bold text-slate-900">
                 <Lock className="size-4 text-purple-600" aria-hidden="true" />
-                <span>Lịch sử Quyết định (Bất biến · Chỉ đọc)</span>
-              </div>
-              <span className="px-2 py-0.5 rounded bg-slate-100 text-[10px] font-mono text-slate-600">
-                READ-ONLY · {dossier.decisionHistory.length} bản ghi
+                Lịch sử quyết định
+              </h2>
+              <span className="rounded bg-slate-100 px-2 py-1 text-xs text-slate-700">
+                Chỉ đọc · {dossier.decisionHistory.length} bản ghi
               </span>
             </div>
+            {staleHandoff && (
+              <p className="mb-3 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-950">
+                Quyết định cũ đã mất hiệu lực. Không dùng lịch sử này để bàn giao hồ sơ hiện tại.
+              </p>
+            )}
             <div className="flex flex-col gap-3">
               {dossier.decisionHistory.map((item) => (
                 <div
@@ -1776,10 +1812,13 @@ const handleConfirmHandoff = async (note) => {
                 >
                   <div className="flex flex-col gap-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <CompletenessStatusBadge
-                        status={item.decisionStatus}
-                        role="OFFICER"
-                      />
+                      {item.decisionStatus === "READY_FOR_CREDIT_REVIEW" && staleHandoff ? (
+                        <span className="rounded-full bg-slate-200 px-2 py-1 text-xs font-medium text-slate-800">
+                          Đã từng sẵn sàng bàn giao
+                        </span>
+                      ) : (
+                        <CompletenessStatusBadge status={item.decisionStatus} role="OFFICER" />
+                      )}
                       <span className="text-[12px] font-semibold text-slate-800">
                         Phiên bản v{item.dossierVersion} ·{" "}
                         {item.reviewerName || item.decidedBy}
@@ -1791,7 +1830,7 @@ const handleConfirmHandoff = async (note) => {
                       )}
                     </div>
                     {item.note && (
-                      <p className="text-[12px] text-slate-600">{item.note}</p>
+                      <p className="text-[12px] text-slate-600 break-words">{item.note}</p>
                     )}
                     {item.affectedDocumentTypes?.length > 0 && (
                       <p className="text-[11px] text-slate-500">
@@ -1801,7 +1840,10 @@ const handleConfirmHandoff = async (note) => {
                     )}
                   </div>
                   <div className="text-right text-[11px] font-mono text-slate-500">
-                    <div>{formatDateTimeVi(item.decidedAt)}</div>
+                    <time dateTime={item.decidedAt}>
+                      {item.decisionType === "SNAPSHOT_VERIFIED" ? "Bản ghi lúc " : ""}
+                      {formatDateTimeVi(item.decidedAt)}
+                    </time>
                     <div className="text-[10px] text-slate-400">
                       Chỉ đọc · Không thể xóa/sửa
                     </div>

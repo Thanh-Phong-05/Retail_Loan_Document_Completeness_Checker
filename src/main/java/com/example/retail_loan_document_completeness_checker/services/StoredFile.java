@@ -9,6 +9,11 @@ public record StoredFile(
         Path storagePath,
         String contentType,
         long fileSize,
-        String sha256
+        String sha256,
+        int pageCount
 ) {
+    public StoredFile(String fileId, String originalFileName, String storedFileName, Path storagePath,
+                      String contentType, long fileSize, String sha256) {
+        this(fileId, originalFileName, storedFileName, storagePath, contentType, fileSize, sha256, 0);
+    }
 }

@@ -6,6 +6,7 @@ import java.util.List;
 record EvidenceExportSnapshot(
         Metadata exportMetadata,
         Scope scope,
+        Manifest manifest,
         List<Document> documents,
         List<Waiver> exceptions,
         List<Confirmation> confirmations,
@@ -15,6 +16,9 @@ record EvidenceExportSnapshot(
             + "Biên bản không xác thực giấy tờ, không phải quyết định phê duyệt tín dụng hay giải ngân.";
 
     record Metadata(String exportId, Instant exportedAt, String schemaVersion, String disclaimer) {}
+
+    record Manifest(String export_id, String application_id, int dossier_version,
+                    String retention_class, String deletion_or_hold_state) {}
 
     record Scope(String applicationId, int dossierVersion, Instant versionCreatedAt,
                  boolean currentVersion, String completenessStatus, Boolean readinessStale) {}

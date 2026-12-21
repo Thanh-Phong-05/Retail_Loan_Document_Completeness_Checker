@@ -8,6 +8,7 @@ import com.example.retail_loan_document_completeness_checker.dto.OcrFileResult;
 import com.example.retail_loan_document_completeness_checker.dto.OcrPageResult;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
+import com.example.retail_loan_document_completeness_checker.models.IntakeInventory;
 import com.example.retail_loan_document_completeness_checker.models.WorkflowCorrelation;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
@@ -315,6 +316,33 @@ class OcrCheckWorkerTest {
 
         verify(jobClient).newFailCommand(123L);
         verify(jobClient, never()).newCompleteCommand(anyLong());
+    }
+
+    @Test
+    void refusesRedeliveredJobForQuarantinedBatchBeforeCallingAi() {
+        var version = createDossierWithDocuments();
+        version.setIntakeInventory(new IntakeInventory("batch", 2, 1, java.util.List.of(
+                new IntakeInventory.Item("U01", "RECEIVED", null, "SERVER", "good"),
+                new IntakeInventory.Item("U02", "QUARANTINED", "SCAN_UNAVAILABLE", "SERVER", null))));
+        when(repository.findByApplicationApplicationIdAndVersionNumber("APP001", 1))
+                .thenReturn(Optional.of(version));
+        mockFailureRecording();
+        worker.handleOcrCheck(job);
+        verifyNoInteractions(aiClient, ocrCompletionService);
+        verify(jobClient).newFailCommand(123L);
+        verify(jobClient, never()).newCompleteCommand(anyLong());
+    }
+
+    @Test
+    void changedBytesDoNotReachOcr() throws IOException {
+        var version = createDossierWithDocuments();
+        Files.writeString(Path.of(version.getDocuments().get(0).getStoragePath()), "changed");
+        when(repository.findByApplicationApplicationIdAndVersionNumber("APP001", 1))
+                .thenReturn(Optional.of(version));
+        mockFailureRecording();
+        worker.handleOcrCheck(job);
+        verifyNoInteractions(aiClient, ocrCompletionService);
+        verify(jobClient).newFailCommand(123L);
     }
 
     @Test
@@ -854,6 +882,7 @@ class OcrCheckWorkerTest {
         document.setFileId(fileId);
         document.setFileName(fileName);
         document.setStoragePath(filePath.toString());
+        document.setFileHashSha256("9a5736fd6959125e54440ffd943f934a2daf0cdc3632d314dd2f374a06e21092");
 
         return document;
     }

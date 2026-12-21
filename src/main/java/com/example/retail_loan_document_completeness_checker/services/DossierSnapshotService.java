@@ -93,7 +93,7 @@ public class DossierSnapshotService {
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         requireSameLenderWithAudit(application, actor, "Seal snapshot blocked for applicationId=" + applicationId);
 
-        if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
+        if (application.requiresReopen()) {
             recordSecurityAudit(application, "SNAPSHOT_SEAL_BLOCKED_STALE", actor,
                     "DOSSIER_STALE_RECONFIRM_REQUIRED",
                     "Seal snapshot blocked on STALE dossier");
@@ -140,6 +140,10 @@ public class DossierSnapshotService {
             );
         }
 
+        if (version.hasBlockedInput()) {
+            throw new ConfirmException(HttpStatus.CONFLICT, "INCOMPLETE_INTAKE",
+                    "Incomplete intake", "Resolve blocked files before sealing a snapshot");
+        }
         if (version.getDocuments() == null || version.getDocuments().isEmpty()) {
             throw new ConfirmException(
                     HttpStatus.CONFLICT,

@@ -40,6 +40,7 @@ import com.example.retail_loan_document_completeness_checker.repositories.Dossie
 import com.example.retail_loan_document_completeness_checker.repositories.DossierSnapshotRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.ExtractedFieldVerificationRepository;
+import com.example.retail_loan_document_completeness_checker.security.Cat03ListFixture;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmCaseScope;
 import com.example.retail_loan_document_completeness_checker.security.DatabaseUserDetailsService;
@@ -236,24 +237,13 @@ class Cat03SecurityAndPiiMaskingTest {
 
     @Test
     void cat03_04_dossierListFiltersOutCrossLenderRecords() {
-        DossierService dossierService = mock(DossierService.class);
-        ApplicationRepository appRepo = mock(ApplicationRepository.class);
-        DossierController controller = new DossierController(
-                dossierService, mock(Validator.class), providerOf(null), providerOf(null),
-                mock(DossierFileAuthorizationService.class), providerOf(null),
-                providerOf(appRepo), providerOf(new LenderContextResolver()), providerOf(null)
-        );
-
-        DossierResponse vcbRes = mock(DossierResponse.class);
-        when(vcbRes.applicationId()).thenReturn("APP-VCB");
-        DossierResponse bidvRes = mock(DossierResponse.class);
-        when(bidvRes.applicationId()).thenReturn("APP-BIDV");
-
-        when(dossierService.getAllDossiers()).thenReturn(List.of(vcbRes, bidvRes));
-        when(appRepo.findById("APP-VCB")).thenReturn(Optional.of(app("APP-VCB", "LENDER_VCB", CompletenessStatus.REVIEW_NEEDED)));
-        when(appRepo.findById("APP-BIDV")).thenReturn(Optional.of(app("APP-BIDV", "LENDER_BIDV", CompletenessStatus.REVIEW_NEEDED)));
-
-        List<DossierResponse> filtered = controller.getAllDossiers(null, auth("reviewer_vcb", "ROLE_REVIEWER", "LENDER_VCB"));
+        var service = Cat03ListFixture.service("LENDER_VCB", null,
+                app("APP-VCB", "LENDER_VCB", CompletenessStatus.REVIEW_NEEDED),
+                app("APP-BIDV", "LENDER_BIDV", CompletenessStatus.REVIEW_NEEDED));
+        var controller = new DossierController(service, mock(Validator.class), providerOf(null),
+                providerOf(null), mock(DossierFileAuthorizationService.class));
+        List<DossierResponse> filtered = controller.getAllDossiers(
+                null, auth("reviewer_vcb", "ROLE_REVIEWER", "LENDER_VCB"), null, null);
         assertEquals(1, filtered.size());
         assertEquals("APP-VCB", filtered.get(0).applicationId());
     }

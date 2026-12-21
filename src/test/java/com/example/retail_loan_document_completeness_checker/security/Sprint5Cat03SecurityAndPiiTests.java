@@ -412,34 +412,13 @@ class Sprint5Cat03SecurityAndPiiTests {
 
     @Test
     void cat03_14_customerCannotListOtherCustomersDossiers() {
-        DossierService dossierService = mock(DossierService.class);
-        ApplicationRepository appRepo = mock(ApplicationRepository.class);
-
-        DossierResponse own = mock(DossierResponse.class);
-        when(own.applicationId()).thenReturn("APP-CUST-A");
-        DossierResponse other = mock(DossierResponse.class);
-        when(other.applicationId()).thenReturn("APP-CUST-B");
-
-        when(dossierService.getAllDossiers()).thenReturn(List.of(own, other));
-        when(appRepo.findById("APP-CUST-A"))
-                .thenReturn(Optional.of(app("APP-CUST-A", "LENDER_DEFAULT", CompletenessStatus.REVIEW_NEEDED, "079099001234")));
-        when(appRepo.findById("APP-CUST-B"))
-                .thenReturn(Optional.of(app("APP-CUST-B", "LENDER_DEFAULT", CompletenessStatus.REVIEW_NEEDED, "079099009999")));
-
-        DossierController controller = new DossierController(
-                dossierService,
-                mock(Validator.class),
-                providerOf(null),
-                providerOf(null),
-                mock(DossierFileAuthorizationService.class),
-                providerOf(null),
-                providerOf(appRepo),
-                providerOf(new LenderContextResolver())
-        );
-
+        var service = Cat03ListFixture.service("LENDER_DEFAULT", "079099001234",
+                app("APP-CUST-A", "LENDER_DEFAULT", CompletenessStatus.REVIEW_NEEDED, "079099001234"),
+                app("APP-CUST-B", "LENDER_DEFAULT", CompletenessStatus.REVIEW_NEEDED, "079099009999"));
+        var controller = new DossierController(service, mock(Validator.class), providerOf(null),
+                providerOf(null), mock(DossierFileAuthorizationService.class));
         List<DossierResponse> result = controller.getAllDossiers(
-                null, auth("079099001234", "ROLE_CUSTOMER", "LENDER_DEFAULT")
-        );
+                null, auth("079099001234", "ROLE_CUSTOMER", "LENDER_DEFAULT"), null, null);
         assertEquals(1, result.size());
         assertEquals("APP-CUST-A", result.get(0).applicationId());
     }
@@ -693,9 +672,9 @@ class Sprint5Cat03SecurityAndPiiTests {
 
     @Test
     void cat03_27_pii_maskIdentifierCoversCccdCmndAndBankAccounts() {
-        assertEquals("0790****1234", PiiMaskingUtil.maskIdentifier("079099001234"));
-        assertEquals("0790****1234", PiiMaskingUtil.maskIdentifier("079 099 001234"));
-        assertEquals("025****456", PiiMaskingUtil.maskIdentifier("025123456"));
+        assertEquals("079****1234", PiiMaskingUtil.maskIdentifier("079099001234"));
+        assertEquals("079****1234", PiiMaskingUtil.maskIdentifier("079 099 001234"));
+        assertEquals("02****56", PiiMaskingUtil.maskIdentifier("025123456"));
         assertEquals("1903****2345", PiiMaskingUtil.maskIdentifier("1903456789012345"));
         assertEquals("reviewer_vcb", PiiMaskingUtil.maskIdentifier("reviewer_vcb"));
     }
@@ -744,7 +723,7 @@ class Sprint5Cat03SecurityAndPiiTests {
         verify(auditRepo).save(captor.capture());
         String details = captor.getValue().getDetails();
         assertFalse(details.contains("079099001234"));
-        assertTrue(details.contains("0790****1234"));
+        assertTrue(details.contains("079****1234"));
     }
 
     @Test

@@ -32,7 +32,6 @@ export default function DocumentPreviewCanvas({
   onSelectDocument,
   currentPage,
   onPageChange,
-  localFileUrl,
   useMockApi,
   highlightPulse,
   onPageCountKnown,
@@ -112,8 +111,8 @@ export default function DocumentPreviewCanvas({
   const isPdf =
     mime === "application/pdf" || (unknownMime && ext === "PDF");
 
-  const resolvedFileUrl = useMockApi ? localFileUrl : fileUrl;
-  const mockOnly = useMockApi && !localFileUrl;
+  const resolvedFileUrl = useMockApi ? null : fileUrl;
+  const mockOnly = useMockApi;
 
   const totalPages = mockOnly
     ? Math.max(document?.pageCount || 1, document?.pageAnchor || 1, 1)

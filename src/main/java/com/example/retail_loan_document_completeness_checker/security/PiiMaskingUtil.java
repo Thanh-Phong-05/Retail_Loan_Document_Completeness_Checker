@@ -16,8 +16,9 @@ public final class PiiMaskingUtil {
                     Pattern.UNICODE_CASE
             );
 
-    private static final Pattern SHA256_HEX =
-            Pattern.compile("(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])");
+    private static final Pattern PROTECTED_REFERENCE =
+            Pattern.compile("(?<![0-9A-Fa-f])[0-9A-Fa-f]{64}(?![0-9A-Fa-f])"
+                    + "|(?<=^exportId=)[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?=;dossierVersion=)");
 
     private static final Pattern ACCOUNT_FIELD =
             Pattern.compile(
@@ -75,8 +76,8 @@ public final class PiiMaskingUtil {
         String masked = AUTHORIZATION_HEADER.matcher(text).replaceAll("$1[REDACTED]");
         masked = maskSecrets(masked);
 
-        List<String[]> protectedHashes = new ArrayList<>();
-        masked = protectSha256Hashes(masked, protectedHashes);
+        List<String[]> protectedReferences = new ArrayList<>();
+        masked = protectReferences(masked, protectedReferences);
 
         masked = ACCOUNT_FIELD.matcher(masked).replaceAll("$1[REDACTED]$3");
         masked = SALARY_FIELD.matcher(masked).replaceAll("$1[REDACTED]$3");
@@ -86,7 +87,7 @@ public final class PiiMaskingUtil {
         masked = SEPARATED_LONG_DIGITS.matcher(masked).replaceAll("$1****");
         masked = maskContiguousDigits(masked);
 
-        return restoreSha256Hashes(masked, protectedHashes);
+        return restoreReferences(masked, protectedReferences);
     }
 
     private static String maskSecrets(String input) {
@@ -108,8 +109,8 @@ public final class PiiMaskingUtil {
         return sb.toString();
     }
 
-    private static String protectSha256Hashes(String input, List<String[]> hashes) {
-        Matcher matcher = SHA256_HEX.matcher(input);
+    private static String protectReferences(String input, List<String[]> hashes) {
+        Matcher matcher = PROTECTED_REFERENCE.matcher(input);
         StringBuffer sb = new StringBuffer();
         while (matcher.find()) {
             String token = "__SHA256_HOLD_" + hashes.size() + "__";
@@ -123,7 +124,7 @@ public final class PiiMaskingUtil {
         return sb.toString();
     }
 
-    private static String restoreSha256Hashes(String input, List<String[]> hashes) {
+    private static String restoreReferences(String input, List<String[]> hashes) {
         String restored = input;
         for (String[] entry : hashes) {
             restored = restored.replace(entry[0], entry[1]);

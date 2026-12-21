@@ -1,5 +1,8 @@
 package com.example.retail_loan_document_completeness_checker.controllers;
 
+import com.example.retail_loan_document_completeness_checker.services.DocumentScanner;
+
+import com.example.retail_loan_document_completeness_checker.TestDocuments;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DocumentFileRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
@@ -37,13 +40,19 @@ import static org.assertj.core.api.Assertions.assertThat;
         "zeebe.client.enabled=false", "camunda.client.zeebe.enabled=false"})
 @ActiveProfiles("file-po-integration")
 class DossierFileOwnershipTests {
+    @org.springframework.test.context.bean.override.convention.TestBean(methodName = "cleanTestScanner")
+    DocumentScanner scanner;
+
+    static DocumentScanner cleanTestScanner() {
+        return path -> DocumentScanner.Verdict.CLEAN;
+    }
+
     static final String PASSWORD = UUID.randomUUID().toString();
     static final Path STORAGE = Path.of("target", "ownership-" + UUID.randomUUID()).toAbsolutePath();
     static final HttpClient HTTP = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER).build();
     static final String APP = "PO-" + UUID.randomUUID().toString().substring(0, 8);
     static final byte[][] BYTES = {
-            "%PDF-1.4\nsynthetic\n%%EOF".getBytes(StandardCharsets.US_ASCII),
-            {(byte)137,80,78,71,13,10,26,10,1}, {(byte)255,(byte)216,(byte)255,1}};
+            TestDocuments.pdf(1), TestDocuments.image("png"), TestDocuments.image("jpg")};
     static final String[] TYPES = {"application/pdf", "image/png", "image/jpeg"};
     static final String[] NAMES = {"sample.pdf", "sample.png", "sample.jpg"};
 
@@ -162,10 +171,13 @@ class DossierFileOwnershipTests {
         long beforeDisk=diskFiles(), beforeAudit=audits.count(), beforeFiles=files.count();
         for(String user:new String[]{"customer-B", "staff", "review-only"})
             assertThat(upload(APP,user).statusCode()).isEqualTo(403);
-        assertThat(upload(APP,null).statusCode()).isEqualTo(403);
+        assertThat(upload(APP,null).statusCode()).isEqualTo(401);
         assertThat(diskFiles()).isEqualTo(beforeDisk);
         assertThat(files.count()).isEqualTo(beforeFiles);
-        assertThat(audits.count()).isEqualTo(beforeAudit);
+        // Denials are now audited. No successful upload event or untrusted owner change.
+        assertThat(audits.count()).isEqualTo(beforeAudit + 1);
+        assertThat(audits.findByApplicationApplicationIdOrderByCreatedAtAsc(APP))
+                .filteredOn(row -> "DOSSIER_ACCESS_DENIED".equals(row.getAction())).hasSize(1);
         var second=upload(APP,"customer-A");
         assertThat(second.statusCode()).isEqualTo(201);
         assertThat(json.readTree(second.body()).get("version").asInt()).isEqualTo(2);
@@ -176,7 +188,7 @@ class DossierFileOwnershipTests {
     @Test
     void legacyUnassignedFilesStayDeniedToCustomersAndReadableToOfficers() throws Exception {
         String legacy=APP+"-legacy";
-        var created=upload(legacy,null);
+        var created=upload(legacy,"staff");
         assertThat(created.statusCode()).isEqualTo(201);
         String id=json.readTree(created.body()).get("documents").get(0).get("fileId").asString();
         assertThat(applications.findById(legacy).orElseThrow().getOwnerSubject()).isNull();

@@ -19,6 +19,12 @@ public class LenderContextResolver {
     public static final String LENDER_HEADER = "X-Lender-Id";
     private static final String LENDER_AUTHORITY_PREFIX = "LENDER_";
 
+    /** A default inferred from an absent claim is not proof of export scope. */
+    public boolean hasExplicitLender(Authentication authentication) {
+        String claim = extractLenderFromAuthorities(authentication);
+        return claim != null && claim.matches("LENDER_[A-Z0-9_-]+") && claim.length() <= 50;
+    }
+
     public String resolveCurrentLenderId() {
         return resolveLenderId(SecurityContextHolder.getContext().getAuthentication());
     }

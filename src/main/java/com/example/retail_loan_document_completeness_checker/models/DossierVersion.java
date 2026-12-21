@@ -39,8 +39,55 @@ public class DossierVersion {
     @JoinColumn(name = "application_id", nullable = false)
     private Application application;
 
+    @org.hibernate.annotations.BatchSize(size = 100)
     @OneToMany(mappedBy = "dossierVersion", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<DocumentFile> documents = new ArrayList<>();
+
+    @jakarta.persistence.Convert(converter = IntakeInventory.Converter.class)
+    @Column(name = "intake_inventory", length = 4000)
+    private IntakeInventory intakeInventory;
+
+    @Column(name = "upload_request_id", length = 32, updatable = false)
+    private String uploadRequestId;
+
+    public void setUploadRequestId(String id) { this.uploadRequestId = id; }
+
+    public IntakeInventory getIntakeInventory() { return intakeInventory; }
+    public void setIntakeInventory(IntakeInventory inventory) { this.intakeInventory = inventory; }
+
+    public boolean hasBlockedInput() {
+        return intakeInventory != null && intakeInventory.incomplete();
+    }
+
+    // Null on legacy versions means no approved retention classification is recorded.
+    @Column(name = "retention_class", length = 50)
+    private String retentionClass;
+
+    @Column(name = "deletion_or_hold_state", length = 24)
+    private String deletionOrHoldState;
+
+    public String getRetentionClass() { return retentionClass; }
+    public String getDeletionOrHoldState() { return deletionOrHoldState; }
+
+    public boolean blocksEvidenceExport() {
+        return deletionOrHoldState != null && !"ACTIVE".equals(deletionOrHoldState)
+                && !"HOLD".equals(deletionOrHoldState);
+    }
+
+    /** Deletes only the export entitlement. Never removes a document or a signed decision. */
+    public void updateExportRetention(String classification, String next) {
+        if (classification == null || !classification.matches("[A-Z][A-Z0-9_-]{0,49}")
+                || (retentionClass != null && !retentionClass.equals(classification))) {
+            throw new IllegalArgumentException("Invalid or conflicting retention classification");
+        }
+        if (blocksEvidenceExport() || !("ACTIVE".equals(next) || "HOLD".equals(next) || "SOFT_DELETED".equals(next))
+                || ("HOLD".equals(deletionOrHoldState) && !"HOLD".equals(next))
+                || ("SOFT_DELETED".equals(next) && !"ACTIVE".equals(deletionOrHoldState))) {
+            throw new IllegalStateException("Retention transition not permitted");
+        }
+        retentionClass = classification;
+        deletionOrHoldState = next;
+    }
 
     public DossierVersion() {}
 

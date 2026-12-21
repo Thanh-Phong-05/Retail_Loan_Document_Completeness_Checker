@@ -7,6 +7,7 @@ import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
+import com.example.retail_loan_document_completeness_checker.services.DocumentIntegrity;
 import com.example.retail_loan_document_completeness_checker.models.WorkflowCorrelation;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
@@ -448,6 +449,9 @@ public class OcrCheckWorker {
                         "Dossier version not found: " + applicationId + ", version " + dossierVersion
                 ));
 
+        if (version.hasBlockedInput()) {
+            throw new IllegalStateException("INCOMPLETE_INTAKE");
+        }
         List<DocumentFile> documents = version.getDocuments();
         if (documents == null || documents.isEmpty()) {
             throw new IllegalArgumentException("No documents found for dossier: " + applicationId);
@@ -590,6 +594,7 @@ public class OcrCheckWorker {
                     "Document file does not exist or is not readable: " + document.getFileId()
             );
         }
+        DocumentIntegrity.verify(filePath, document.getFileHashSha256());
         return filePath.toString();
     }
 

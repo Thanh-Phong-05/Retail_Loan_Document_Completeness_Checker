@@ -122,7 +122,7 @@ class ConfirmSecurityTests {
     }
 
     @Test
-    void dossierGetRemainsPublicInApiSecurityChain() throws Exception {
+    void dossierGetRequiresAuthentication() throws Exception {
         mockMvc.perform(get("/api/v1/dossiers"))
                 .andExpect(status().isUnauthorized())
                 .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
@@ -143,7 +143,7 @@ class ConfirmSecurityTests {
     }
 
     @Test
-    void dossierUploadRetainsItsExistingPublicCsrfBoundary() throws Exception {
+    void dossierUploadRequiresAnAuthenticatedUploader() throws Exception {
         given(dossierService.upload(any(), anyList())).willReturn(new DossierResponse(
                 "APP-001", "LOAN", "Sample Applicant", LocalDate.of(2026, 11, 20),
                 1, Instant.parse("2026-11-20T00:00:00Z"), CompletenessStatus.REVIEW_NEEDED, List.of()));
@@ -155,6 +155,9 @@ class ConfirmSecurityTests {
                 "%PDF-1.4\nexample".getBytes());
 
         mockMvc.perform(multipart("/api/v1/dossiers/upload").file(metadata).file(file))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(multipart("/api/v1/dossiers/upload").file(metadata).file(file)
+                        .with(user("officer").roles("OFFICER")))
                 .andExpect(status().isCreated());
     }
 }

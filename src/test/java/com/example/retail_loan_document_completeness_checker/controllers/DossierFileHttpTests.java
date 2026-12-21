@@ -37,7 +37,7 @@ class DossierFileHttpTests {
     void anonymousAndForgedHeadersCannotReadFile() throws Exception {
         mvc.perform(get(FILE).header("X-User", "officer").header("X-Role", "OFFICER"))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.code").value("FILE_AUTHENTICATION_REQUIRED"));
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
         verifyNoInteractions(dossierService);
     }
 

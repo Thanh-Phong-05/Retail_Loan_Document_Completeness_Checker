@@ -42,6 +42,7 @@ class EvidenceArchiveWriter {
     byte[] write(EvidenceExportSnapshot snapshot) throws IOException {
         ByteArrayOutputStream contents = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(contents)) {
+            entry(zip, "manifest.json", mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(snapshot.manifest()));
             entry(zip, "evidence.json", mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(snapshot));
             entry(zip, "evidence.csv", csv(snapshot));
             entry(zip, "report.docx", docx(snapshot));
@@ -131,6 +132,8 @@ class EvidenceArchiveWriter {
         paragraph(xml, "Hồ sơ " + scope.applicationId() + " · Phiên bản " + scope.dossierVersion(), true);
         paragraph(xml, "Mã bản xuất " + snapshot.exportMetadata().exportId(), false);
         paragraph(xml, "Thời điểm xuất (UTC) " + snapshot.exportMetadata().exportedAt(), false);
+        paragraph(xml, "Phân loại lưu giữ " + display(snapshot.manifest().retention_class())
+                + " · Trạng thái " + display(snapshot.manifest().deletion_or_hold_state()), false);
         paragraph(xml, "Ngày tạo phiên bản (UTC) " + display(scope.versionCreatedAt()), false);
         if (scope.currentVersion()) {
             paragraph(xml, "Trạng thái hồ sơ lúc xuất " + display(scope.completenessStatus()), false);
