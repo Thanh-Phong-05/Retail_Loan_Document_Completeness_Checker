@@ -2,6 +2,11 @@ from pathlib import Path
 import sys
 import tempfile
 from typing import Literal, Optional
+import os
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeout
+
+# Timeout tối đa cho 1 batch AI (giây); override bằng biến môi trường
+AI_BATCH_TIMEOUT_SECONDS = float(os.getenv("AI_BATCH_TIMEOUT_SECONDS", "30"))
 
 import cv2
 import numpy as np
@@ -62,6 +67,7 @@ FileStatus = Literal[
     "CORRUPT",
     "UNSUPPORTED",
     "UNKNOWN",
+    "TIMEOUT",
 ]
 
 
@@ -135,6 +141,7 @@ _STATUS_PRIORITY = {
     "UNSUPPORTED": 7,
     "CORRUPT": 8,
     "ENCRYPTED": 9,
+    "TIMEOUT": 10,
 }
 _STATUS_REASONS = {
     "PENDING": "Chưa hoàn tất kiểm tra tài liệu.",
@@ -147,6 +154,7 @@ _STATUS_REASONS = {
     "CORRUPT": "Tệp rỗng hoặc bị hỏng cấu trúc, không thể đọc được.",
     "UNSUPPORTED": "Định dạng tệp không được hỗ trợ.",
     "UNKNOWN": "Không nhận diện được tài liệu; cần rà soát thủ công.",
+    "TIMEOUT": "Dịch vụ AI xử lý vượt quá thời gian cho phép; cần cán bộ kiểm tra thủ công.",
 }
 _MAX_UPLOAD_FILE_BYTES = 10 * 1024 * 1024
 _MAX_UPLOAD_REQUEST_BYTES = 100 * 1024 * 1024
@@ -587,12 +595,29 @@ def _run_safe_batch(
 
     if valid_files:
         try:
-            analyses = process_documents(valid_files)
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(process_documents, valid_files)
+                analyses = future.result(timeout=AI_BATCH_TIMEOUT_SECONDS)
+
             analyzed_results = _analyze_files(
                 valid_files, analyses, statement_months=statement_months
             )
             for idx, res in zip(valid_indices, analyzed_results, strict=True):
                 results_map[idx] = res
+        except FuturesTimeout:
+            for idx in valid_indices:
+                f = request_files[idx]
+                results_map[idx] = OcrFileResult(
+                    fileId=f.fileId,
+                    fileName=f.fileName,
+                    sha256=None,
+                    fileStatus="TIMEOUT",
+                    missingPeriod=None,
+                    pageAnchor=None,
+                    reason=f"AI xử lý vượt quá {AI_BATCH_TIMEOUT_SECONDS:.0f}s — cần cán bộ kiểm tra thủ công.",
+                    pages=[],
+                    error="AI_TIMEOUT",
+                )
         except Exception as exc:
             for idx in valid_indices:
                 f = request_files[idx]
@@ -603,7 +628,7 @@ def _run_safe_batch(
                     fileStatus="CORRUPT",
                     missingPeriod=None,
                     pageAnchor=None,
-                    reason=f"Lỗi xử lý tệp an toàn: {type(exc).__name__}",
+                    reason=f"Lỗi xử lý toàn tệp: {type(exc).__name__}",
                     pages=[],
                     error=str(exc),
                 )

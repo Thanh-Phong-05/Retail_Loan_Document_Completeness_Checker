@@ -11,3 +11,4 @@ vietocr
 torch
 torchvision
 setuptools<81
+httpx>=0.24.0,<0.28

@@ -1,0 +1,51 @@
+[
+  {
+    "file": "1.pdf",
+    "pages": 2,
+    "seconds": 1.625,
+    "secPerPage": 0.813,
+    "meetsTarget": true
+  },
+  {
+    "file": "2.pdf",
+    "pages": 2,
+    "seconds": 0.016,
+    "secPerPage": 0.008,
+    "meetsTarget": true
+  },
+  {
+    "file": "3.pdf",
+    "pages": 3,
+    "seconds": 0.022,
+    "secPerPage": 0.007,
+    "meetsTarget": true
+  },
+  {
+    "file": "4.pdf",
+    "pages": 2,
+    "seconds": 0.011,
+    "secPerPage": 0.006,
+    "meetsTarget": true
+  },
+  {
+    "file": "bo_ho_so_day_du.pdf",
+    "pages": 4,
+    "seconds": 1.338,
+    "secPerPage": 0.335,
+    "meetsTarget": true
+  },
+  {
+    "file": "sao_ke_trung_trang.pdf",
+    "pages": 4,
+    "seconds": 0.024,
+    "secPerPage": 0.006,
+    "meetsTarget": true
+  },
+  {
+    "file": "trang_la.pdf",
+    "pages": 1,
+    "seconds": 0.312,
+    "secPerPage": 0.312,
+    "meetsTarget": true
+  }
+]
