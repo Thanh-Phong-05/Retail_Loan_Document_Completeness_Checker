@@ -8,6 +8,7 @@ import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRe
 import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
+import com.example.retail_loan_document_completeness_checker.exceptions.FileValidationException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
@@ -24,6 +25,8 @@ import com.example.retail_loan_document_completeness_checker.services.DurableCon
 import com.example.retail_loan_document_completeness_checker.services.FieldVerificationService;
 import jakarta.validation.Valid;
 import jakarta.validation.Validator;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import org.slf4j.Logger;
@@ -31,6 +34,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.Resource;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -120,6 +125,18 @@ public class DossierController {
                 null, null, null, null);
     }
 
+    @PostMapping(value = "/upload-inventory", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public ResponseEntity<DossierResponse> uploadWithInventory(
+            @Valid @RequestPart("metadata") UploadDossierRequest metadata,
+            @RequestPart("files") List<MultipartFile> files,
+            Authentication authentication
+    ) {
+        if (metadata.inventory() == null) {
+            throw new FileValidationException("Inventory declaration required");
+        }
+        return upload(metadata, files, authentication);
+    }
+
     @PostMapping(value = "/upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<DossierResponse> upload(
             @Valid @RequestPart("metadata") UploadDossierRequest metadata,
@@ -150,9 +167,8 @@ public class DossierController {
 
         ApplicationRepository appRepo = applicationRepositories != null ? applicationRepositories.getIfAvailable() : null;
         LenderContextResolver resolver = lenderContextResolvers != null ? lenderContextResolvers.getIfAvailable() : null;
-        String actorLender = null;
         if (resolver != null) {
-            actorLender = resolver.resolveLenderId(authentication);
+            resolver.resolveLenderId(authentication);
             if (appRepo != null && metadata.applicationId() != null && !metadata.applicationId().isBlank()) {
                 Application existing = appRepo.findById(metadata.applicationId()).orElse(null);
                 if (existing != null) {
@@ -181,27 +197,8 @@ public class DossierController {
                 }
             }
         }
-
+        // The upload transaction binds lender and owner while holding the dossier lock.
         DossierResponse dossier = dossierService.upload(metadata, files);
-        if (appRepo != null && actorLender != null) {
-            Application saved = appRepo.findById(dossier.applicationId()).orElse(null);
-            if (saved != null) {
-                boolean changed = false;
-                if (!LenderContextResolver.sameLender(saved.getLenderId(), actorLender)) {
-                    saved.setLenderId(actorLender);
-                    changed = true;
-                }
-                if (PersistedDossierFileScope.hasRole(authentication, "CUSTOMER")
-                        && (saved.getOwnerSubject() == null || saved.getOwnerSubject().isBlank())) {
-                    saved.setOwnerSubject(authentication.getName());
-                    changed = true;
-                }
-                if (changed) {
-                    appRepo.save(saved);
-                }
-            }
-        }
-
         return ResponseEntity
                 .created(URI.create("/api/v1/dossiers/" + dossier.applicationId()))
                 .body(dossier);
@@ -292,42 +289,17 @@ public class DossierController {
     @GetMapping
     public List<DossierResponse> getAllDossiers(
             @RequestParam(name = "applicantName", required = false) String applicantName,
-            Authentication authentication
+            Authentication authentication,
+            @RequestParam(name = "page", required = false) @Min(0) Integer page,
+            @RequestParam(name = "size", required = false) @Min(1) @Max(100) Integer size
     ) {
         if (!PersistedDossierFileScope.isIdentified(authentication)) {
-            throw new DossierFileAccessException(
-                    HttpStatus.UNAUTHORIZED,
-                    "AUTHENTICATION_REQUIRED",
-                    "Authentication is required to list dossiers"
-            );
+            throw new DossierFileAccessException(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED",
+                    "Authentication is required to list dossiers");
         }
-        List<DossierResponse> raw = (applicantName == null || applicantName.isBlank())
-                ? dossierService.getAllDossiers()
-                : dossierService.getAllDossiers(applicantName);
-
-        ApplicationRepository appRepo = applicationRepositories != null ? applicationRepositories.getIfAvailable() : null;
-        LenderContextResolver resolver = lenderContextResolvers != null ? lenderContextResolvers.getIfAvailable() : null;
-        if (appRepo == null || resolver == null) {
-            return raw;
-        }
-        String actorLender = resolver.resolveLenderId(authentication);
-        boolean isStaff = PersistedDossierFileScope.hasRole(authentication, "OFFICER")
-                || PersistedDossierFileScope.hasRole(authentication, "REVIEWER")
-                || PersistedDossierFileScope.hasRole(authentication, "CHECKER");
-
-        return raw.stream()
-                .filter(item -> {
-                    Application app = appRepo.findById(item.applicationId()).orElse(null);
-                    if (app == null || !LenderContextResolver.sameLender(actorLender, app.getLenderId())) {
-                        return false;
-                    }
-                    if (isStaff) {
-                        return true;
-                    }
-                    return app.getOwnerSubject() != null
-                            && app.getOwnerSubject().equals(authentication.getName());
-                })
-                .toList();
+        Pageable pageable = page == null && size == null ? Pageable.unpaged()
+                : PageRequest.of(page == null ? 0 : page, size == null ? 50 : size);
+        return dossierService.getAllDossiers(applicantName, authentication, pageable);
     }
 
     public List<DossierResponse> getAllDossiers(String applicantName) {
@@ -465,12 +437,15 @@ public class DossierController {
             Authentication authentication
     ) {
         requireReadWithAudit(authentication, applicationId, "Export evidence blocked");
-        String exportedBy = PersistedDossierFileScope.isIdentified(authentication)
-                ? PiiMaskingUtil.maskIdentifier(authentication.getName())
-                : "anonymous";
-        var evidencePackage = dossierService.exportEvidencePackage(applicationId, exportedBy);
+        if (!PersistedDossierFileScope.hasRole(authentication, "OFFICER")
+                && !PersistedDossierFileScope.hasRole(authentication, "REVIEWER")) {
+            throw new DossierFileAccessException(HttpStatus.FORBIDDEN, "EVIDENCE_EXPORT_ACCESS_DENIED",
+                    "This role cannot export dossier evidence");
+        }
+        var evidencePackage = dossierService.exportEvidencePackage(
+                applicationId, PiiMaskingUtil.maskIdentifier(authentication.getName()));
         ContentDisposition disposition = ContentDisposition.attachment()
-                .filename("Evidence_" + applicationId + ".json", StandardCharsets.UTF_8)
+                .filename("Evidence_" + PiiMaskingUtil.maskText(applicationId).replace('*', 'X') + ".json", StandardCharsets.UTF_8)
                 .build();
         return ResponseEntity.ok()
                 .header(HttpHeaders.CACHE_CONTROL, "no-store")

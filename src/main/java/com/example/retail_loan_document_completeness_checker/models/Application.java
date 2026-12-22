@@ -67,6 +67,10 @@ public class Application {
     public String getApplicationId() { return applicationId; }
     public void setApplicationId(String applicationId) { this.applicationId = applicationId; }
 
+    public boolean hasAssignedLender() {
+        return lenderId != null && !lenderId.isBlank();
+    }
+
     public String getLenderId() {
         return (lenderId == null || lenderId.isBlank()) ? "LENDER_DEFAULT" : lenderId;
     }
@@ -107,6 +111,10 @@ public class Application {
 
     public String getAffectedDocumentTypes() { return affectedDocumentTypes; }
     public void setAffectedDocumentTypes(String affectedDocumentTypes) { this.affectedDocumentTypes = affectedDocumentTypes; }
+
+    public boolean requiresReopen() {
+        return completenessStatus == CompletenessStatus.STALE || Boolean.TRUE.equals(reopenRequiredConfirmation);
+    }
 
     public Boolean getReopenRequiredConfirmation() { return reopenRequiredConfirmation; }
     public void setReopenRequiredConfirmation(Boolean reopenRequiredConfirmation) { this.reopenRequiredConfirmation = reopenRequiredConfirmation; }

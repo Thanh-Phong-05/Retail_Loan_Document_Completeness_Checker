@@ -27,6 +27,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
+import org.springframework.data.domain.Pageable;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -166,12 +169,11 @@ class DossierPersistenceServiceTest {
         latestVersion.setCreatedAt(Instant.parse("2026-12-03T08:00:00Z"));
         application.addDossierVersion(latestVersion);
 
-        when(applicationRepository.findByApplicantNameContainingIgnoreCase("Phuc"))
-                .thenReturn(List.of(application));
-        when(dossierVersionRepository.findFirstByApplicationApplicationIdOrderByVersionNumberDesc("APP-200"))
-                .thenReturn(Optional.of(latestVersion));
-
-        List<DossierResponse> results = service.getAllLatest("  Phuc  ");
+        when(dossierVersionRepository.findLatestVisible("LENDER_DEFAULT", null, "Phuc", Pageable.unpaged()))
+                .thenReturn(List.of(latestVersion));
+        var actor = new UsernamePasswordAuthenticationToken("staff", null,
+                List.of(new SimpleGrantedAuthority("ROLE_REVIEWER")));
+        List<DossierResponse> results = service.getAllLatest("  Phuc  ", actor, Pageable.unpaged());
 
         assertEquals(1, results.size());
         assertEquals("APP-200", results.get(0).applicationId());
@@ -193,9 +195,11 @@ class DossierPersistenceServiceTest {
                 documentFileRepository
         );
 
-        when(applicationRepository.findAll()).thenReturn(List.of());
-
-        List<DossierResponse> results = service.getAllLatest(null);
+        when(dossierVersionRepository.findLatestVisible("LENDER_DEFAULT", "owner", null, Pageable.unpaged()))
+                .thenReturn(List.of());
+        var actor = new UsernamePasswordAuthenticationToken("owner", null,
+                List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
+        List<DossierResponse> results = service.getAllLatest(null, actor, Pageable.unpaged());
 
         assertEquals(0, results.size());
     }

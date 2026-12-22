@@ -1,5 +1,8 @@
 package com.example.retail_loan_document_completeness_checker.controllers;
 
+import com.example.retail_loan_document_completeness_checker.services.DocumentScanner;
+
+import com.example.retail_loan_document_completeness_checker.TestDocuments;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.repositories.DocumentFileRepository;
 import com.example.retail_loan_document_completeness_checker.security.DossierFileScope;
@@ -50,6 +53,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @AutoConfigureMockMvc
 @ActiveProfiles("test")
 class DossierFileSqlServerIT {
+    @org.springframework.test.context.bean.override.convention.TestBean(methodName = "cleanTestScanner")
+    DocumentScanner scanner;
+
+    static DocumentScanner cleanTestScanner() {
+        return path -> DocumentScanner.Verdict.CLEAN;
+    }
+
     private static final String APPLICATION_ID = "APP-UNIT02-87-IT";
     private static final Path STORAGE = Path.of("target", "unit02-87-file-it-" + UUID.randomUUID())
             .toAbsolutePath().normalize();
@@ -76,9 +86,9 @@ class DossierFileSqlServerIT {
 
     @Test
     void uploadsThreeFormatsAndReadsOriginalBytesFromSqlMetadataAndDisk() throws Exception {
-        byte[] pdf = "%PDF-1.4\nsynthetic".getBytes(StandardCharsets.US_ASCII);
-        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 1};
-        byte[] jpeg = {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, 1};
+        byte[] pdf = TestDocuments.pdf(1);
+        byte[] png = TestDocuments.image("png");
+        byte[] jpeg = TestDocuments.image("jpg");
         Map<String, byte[]> expected = Map.of("sample.pdf", pdf, "sample.png", png, "sample.jpg", jpeg);
         Map<String, String> types = Map.of("sample.pdf", MediaType.APPLICATION_PDF_VALUE,
                 "sample.png", MediaType.IMAGE_PNG_VALUE, "sample.jpg", MediaType.IMAGE_JPEG_VALUE);
@@ -88,9 +98,15 @@ class DossierFileSqlServerIT {
                         .getBytes(StandardCharsets.UTF_8));
 
         mvc.perform(multipart("/api/v1/dossiers/upload").file(metadata)
+                        .file(new MockMultipartFile("files", "sample.pdf", types.get("sample.pdf"), pdf)))
+                .andExpect(status().isUnauthorized());
+        assertThat(files.count()).isZero();
+
+        mvc.perform(multipart("/api/v1/dossiers/upload").file(metadata)
                         .file(new MockMultipartFile("files", "sample.pdf", types.get("sample.pdf"), pdf))
                         .file(new MockMultipartFile("files", "sample.png", types.get("sample.png"), png))
-                        .file(new MockMultipartFile("files", "sample.jpg", types.get("sample.jpg"), jpeg)))
+                        .file(new MockMultipartFile("files", "sample.jpg", types.get("sample.jpg"), jpeg))
+                        .with(user("officer").roles("OFFICER")))
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.documents.length()").value(3));
 

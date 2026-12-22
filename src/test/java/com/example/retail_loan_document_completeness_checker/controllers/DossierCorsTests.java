@@ -133,7 +133,7 @@ class DossierCorsTests {
 
     @Test
     void doesNotGrantCorsOutsideDossierApi() throws Exception {
-        mockMvc.perform(get("/api/v1/other")
+        mockMvc.perform(get("/api/v1/other").with(user("reviewer").roles("REVIEWER"))
                         .header(HttpHeaders.ORIGIN, "http://localhost:5173"))
                 .andExpect(status().isOk())
                 .andExpect(content().string("other"))

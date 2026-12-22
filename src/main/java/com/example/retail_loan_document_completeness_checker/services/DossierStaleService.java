@@ -32,12 +32,9 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
-import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -77,9 +74,6 @@ public class DossierStaleService {
     @Value("${app.policy.version:v1.0}")
     private String activePolicyVersion = "v1.0";
 
-    @Value("${app.stale.expiry-scan-enabled:true}")
-    private boolean expiryScanEnabled = true;
-
     @Autowired
     public DossierStaleService(
             ApplicationRepository applicationRepository,
@@ -106,15 +100,6 @@ public class DossierStaleService {
     ) {
         this(applicationRepository, dossierVersionRepository, auditLogRepository,
                 decisionHistoryRepository, processStarter, null);
-    }
-
-    private TransactionTemplate transactionTemplate;
-
-    @Autowired(required = false)
-    public void setTransactionManager(PlatformTransactionManager transactionManager) {
-        this.transactionTemplate = transactionManager != null
-                ? new TransactionTemplate(transactionManager)
-                : null;
     }
 
     @Autowired(required = false)
@@ -217,6 +202,8 @@ public class DossierStaleService {
         enforceLender(authentication, application.getLenderId(), null);
 
         Instant now = Instant.now();
+        int currentVersion = dossierVersionRepository.findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
+                .map(DossierVersion::getVersionNumber).orElse(-1);
         List<String> expiredDocs = new ArrayList<>();
         boolean approvedExceptionExpired = false;
 
@@ -229,7 +216,8 @@ public class DossierStaleService {
                 boolean active = item.getStatus() == DossierException.Status.PENDING
                         || item.getStatus() == DossierException.Status.APPROVED;
                 if (active && item.getExpiresAt() != null && item.getExpiresAt().isBefore(now)) {
-                    if (item.getStatus() == DossierException.Status.APPROVED) {
+                    if (item.getStatus() == DossierException.Status.APPROVED
+                            && item.getDossierVersion() == currentVersion) {
                         approvedExceptionExpired = true;
                         if (item.getDocType() != null) {
                             expiredDocs.add(item.getDocType().name());
@@ -249,7 +237,7 @@ public class DossierStaleService {
             for (ExceptionRequest item : items) {
                 boolean active = "PENDING_APPROVAL".equals(item.getStatus()) || "APPROVED".equals(item.getStatus());
                 if (active && item.getExpiresAt() != null && item.getExpiresAt().isBefore(now)) {
-                    if ("APPROVED".equals(item.getStatus())) {
+                    if ("APPROVED".equals(item.getStatus()) && item.getDossierVersion() == currentVersion) {
                         approvedExceptionExpired = true;
                         if (item.getExceptionType() != null && !item.getExceptionType().isBlank()) {
                             expiredDocs.add(item.getExceptionType());
@@ -278,42 +266,24 @@ public class DossierStaleService {
         ));
     }
 
-    @Scheduled(fixedDelayString = "${app.stale.expiry-scan-interval-ms:300000}")
-    public void scanAllExpiredExceptions() {
-        if (!expiryScanEnabled) {
-            return;
-        }
-        List<Application> applications = applicationRepository.findAll();
-        for (Application application : applications) {
-            try {
-                if (transactionTemplate != null) {
-                    transactionTemplate.executeWithoutResult(
-                            status -> checkAndMarkExpiredExceptions(application.getApplicationId(), null)
-                    );
-                } else {
-                    checkAndMarkExpiredExceptions(application.getApplicationId(), null);
-                }
-            } catch (RuntimeException ex) {
-                log.warn("Expired exception scan failed for {}: {}", application.getApplicationId(), ex.getMessage());
-            }
-        }
-    }
-
     @Transactional
     public void triggerFileAddedOrReplacedOnLockedApplication(
             Application application,
             int nextVersion,
             List<String> affectedDocumentTypes,
             String staleDetail,
-            String lenderId,
+            CompletenessStatus previousStatus,
             Instant now
     ) {
         String resolvedLenderId = resolveLenderId(application.getLenderId());
         List<String> affectedDocs = sanitizeDocumentTypes(affectedDocumentTypes);
         String affectedCsv = joinDocumentTypes(affectedDocs);
 
-        String previousDecisionId = ensurePreviousReadyDecisionRecorded(
-                application, Math.max(1, nextVersion - 1), resolvedLenderId, now);
+        String previousDecisionId = previousStatus == CompletenessStatus.READY_FOR_CREDIT_REVIEW
+                ? ensurePreviousReadyDecisionRecorded(application, Math.max(1, nextVersion - 1), resolvedLenderId, now)
+                : decisionHistoryRepository.findFirstByApplicationApplicationIdAndDecisionStatusOrderByDecidedAtDesc(
+                        application.getApplicationId(), CompletenessStatus.STALE)
+                        .map(DecisionHistory::getDecisionId).orElse(null);
 
         DecisionHistory staleRecord = new DecisionHistory();
         staleRecord.setDecisionId(UUID.randomUUID().toString());
@@ -342,7 +312,7 @@ public class DossierStaleService {
         staleAudit.setApplication(application);
         staleAudit.setAction(ACTION_DOSSIER_MARKED_STALE);
         staleAudit.setDetails(buildStaleAuditDetails(
-                application.getApplicationId(), nextVersion, CompletenessStatus.READY_FOR_CREDIT_REVIEW,
+                application.getApplicationId(), nextVersion, previousStatus,
                 StaleReasonCode.FILE_ADDED_OR_REPLACED, affectedCsv, "system", staleDetail, now));
         staleAudit.setCreatedAt(now);
         auditLogRepository.save(staleAudit);
@@ -492,7 +462,15 @@ public class DossierStaleService {
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
 
         CompletenessStatus previousStatus = application.getCompletenessStatus();
-        if (previousStatus != CompletenessStatus.STALE) {
+        if (request.expectedVersion() != null && request.expectedVersion() != latestVersion.getVersionNumber()) {
+            throw new ConfirmException(HttpStatus.CONFLICT, "STALE_DOSSIER_VERSION", "Dossier changed",
+                    "Hồ sơ đã có phiên bản mới. Hãy tải lại và kiểm tra trước khi mở lại rà soát.");
+        }
+        if (latestVersion.hasBlockedInput()) {
+            throw new ConfirmException(HttpStatus.CONFLICT, "INCOMPLETE_INTAKE",
+                    "Incomplete intake", "Resolve blocked files before reopening review");
+        }
+        if (!application.requiresReopen()) {
             throw new ConfirmException(
                     HttpStatus.CONFLICT,
                     "DOSSIER_NOT_STALE",
@@ -551,7 +529,7 @@ public class DossierStaleService {
         audit.setAction(ACTION_REVIEW_REOPENED);
         String rawDetails = "applicationId=" + applicationId
                 + " | version=" + latestVersion.getVersionNumber()
-                + " | before=STALE | after=REVIEW_NEEDED"
+                + " | before=" + previousStatus + " | after=REVIEW_NEEDED"
                 + " | originalStaleReason=" + (originalReason != null ? originalReason.name() : "NONE")
                 + " | verifiedDocs=" + (affectedDocs.isEmpty() ? "ALL" : String.join(",", affectedDocs))
                 + " | reviewer=" + reviewerName

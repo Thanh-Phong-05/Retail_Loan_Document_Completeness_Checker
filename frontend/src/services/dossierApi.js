@@ -15,29 +15,6 @@ const apiClient = axios.create({
 
 apiClient.interceptors.request.use((config) => applyApiCredentials(config, API_BASE_URL));
 
-const aiApiClient = axios.create({
-  timeout: 120000,
-});
-
-export async function analyzeUploadedFiles({
-  applicationId,
-  dossierVersion,
-  files,
-}) {
-  const formData = new FormData();
-  formData.append("applicationId", applicationId);
-  formData.append("dossierVersion", String(dossierVersion));
-  files.forEach((file) => {
-    formData.append("files", file, file.name);
-  });
-
-  const response = await aiApiClient.post(
-    "/api/ai/analyze-upload",
-    formData
-  );
-  return response.data;
-}
-
 // Đăng ký tài khoản Khách hàng mới
 export async function registerCustomer({ identifier, fullName, phone, password }) {
   const response = await apiClient.post("/api/v1/auth/register", {
@@ -55,6 +32,7 @@ export async function uploadDossier({
   productType,
   applicantName,
   files,
+  inventory,
 }) {
   const formData = new FormData();
 
@@ -62,6 +40,7 @@ export async function uploadDossier({
     applicationId,
     productType,
     applicantName,
+    inventory,
   };
 
   const metadataBlob = new Blob(
@@ -76,8 +55,9 @@ export async function uploadDossier({
   });
 
   const response = await apiClient.post(
-    "/api/v1/dossiers/upload",
-    formData
+    inventory ? "/api/v1/dossiers/upload-inventory" : "/api/v1/dossiers/upload",
+    formData,
+    { timeout: 150_000 }
   );
 
   return response.data;
@@ -245,12 +225,13 @@ export async function decideDossierException(
 // Cán bộ xác nhận đã rà soát phần bị ảnh hưởng và mở lại lượt rà soát (STALE -> REVIEW_NEEDED)
 export async function reopenDossierReview(
   applicationId,
-  { affectedSectionConfirmed, reviewerName, note, verifiedDocumentTypes, lenderId }
+  { affectedSectionConfirmed, reviewerName, note, verifiedDocumentTypes, lenderId, expectedVersion }
 ) {
   const response = await apiClient.post(
     `/api/v1/dossiers/${encodeURIComponent(applicationId)}/reopen-review`,
     {
       affectedSectionConfirmed,
+      expectedVersion,
       reviewerName,
       note,
       verifiedDocumentTypes: verifiedDocumentTypes || [],

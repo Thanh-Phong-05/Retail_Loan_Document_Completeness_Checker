@@ -1,10 +1,11 @@
 package com.example.retail_loan_document_completeness_checker.services;
 
+import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
+import com.example.retail_loan_document_completeness_checker.models.IntakeInventory;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileValidationException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.core.io.Resource;
-import org.springframework.core.io.UrlResource;
 import org.springframework.stereotype.Service;
 import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
@@ -13,7 +14,6 @@ import org.springframework.web.multipart.MultipartFile;
 import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.MalformedURLException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -32,11 +32,23 @@ public class FileStorageService {
     static final int MAX_FILES = 20;
     private final Path storageRoot;
     private final long maxFileSize;
+    private final DocumentScanner scanner;
+    private static final long BATCH_BUDGET_NANOS = java.time.Duration.ofSeconds(105).toNanos();
+
+    // Stop between files, including after the last scan. Never commit a timed-out partial receipt.
+    private static void checkBudget(long started) {
+        if (System.nanoTime() - started >= BATCH_BUDGET_NANOS) {
+            throw new FileValidationException("BATCH_TIMEOUT", "Batch processing timed out. Batch not saved.");
+        }
+    }
 
     public FileStorageService(@Value("${app.storage.location:uploads}") String storageLocation,
-                              @Value("${spring.servlet.multipart.max-file-size:20MB}") DataSize maxFileSize) {
+                              @Value("${spring.servlet.multipart.max-file-size:20MB}") DataSize maxFileSize,
+                              DocumentScanner scanner) {
+        this.scanner = scanner;
         storageRoot = Path.of(storageLocation).toAbsolutePath().normalize();
-        this.maxFileSize = maxFileSize.toBytes();
+        long limit = DataSize.ofMegabytes(20).toBytes();
+        this.maxFileSize = maxFileSize.isNegative() ? limit : Math.min(limit, maxFileSize.toBytes());
     }
 
     public List<StoredFile> storeAll(List<MultipartFile> files) {
@@ -47,9 +59,24 @@ public class FileStorageService {
             throw new FileValidationException("A dossier may contain at most " + MAX_FILES + " files");
         }
 
+        long started = System.nanoTime();
         List<StoredFile> storedFiles = new ArrayList<>();
         try {
-            files.forEach(file -> storedFiles.add(store(file)));
+            int pages = 0;
+            for (MultipartFile file : files) {
+                int position = storedFiles.size() + 1;
+                try {
+                    StoredFile saved = store(file);
+                    storedFiles.add(saved);
+                    checkBudget(started);
+                    pages += saved.pageCount();
+                    if (pages > IntakeInspector.MAX_PAGES) throw IntakeInspector.tooManyPages();
+                } catch (FileValidationException invalid) {
+                    // Keep the existing atomic batch contract. Never echo filenames or raw parser errors.
+                    throw new FileValidationException(invalid.reasonCode(), "File " + position + " of " + files.size()
+                            + " rejected. Batch not saved. " + invalid.getMessage());
+                }
+            }
             return List.copyOf(storedFiles);
         } catch (RuntimeException exception) {
             deleteAll(storedFiles);
@@ -57,23 +84,79 @@ public class FileStorageService {
         }
     }
 
-    public Resource loadAsResource(String storedFileName) {
-        try {
-            Path filePath = storageRoot.resolve(storedFileName).normalize();
-            if (!filePath.startsWith(storageRoot)) {
-                throw new FileValidationException("Invalid document file path");
-            }
-            if (Files.isSymbolicLink(filePath)) {
-                throw new FileStorageException("Symbolic links are not valid stored documents", null);
-            }
-            Resource resource = new UrlResource(filePath.toUri());
-            if (!resource.exists() || !resource.isReadable()) {
-                throw new FileStorageException("Could not read document file: " + storedFileName, null);
-            }
-            return resource;
-        } catch (MalformedURLException exception) {
-            throw new FileStorageException("Invalid document file URL", exception);
+    record Batch(List<StoredFile> files, IntakeInventory inventory) {}
+
+    /** Opt-in only. The legacy upload and manifest import keep their atomic contract. */
+    Batch receive(List<MultipartFile> files, UploadDossierRequest.Declaration declaration) {
+        if (declaration == null) return new Batch(storeAll(files), null);
+        int total = declaration.declaredCount();
+        if (files == null || files.isEmpty() || total < 1 || total > MAX_FILES
+                || declaration.blocked() == null || files.size() + declaration.blocked().size() != total) {
+            throw new FileValidationException("Declared count does not match the submitted batch");
         }
+        String[] reasons = new String[total];
+        for (var blocked : declaration.blocked()) {
+            int i = blocked.position() - 1;
+            if (i < 0 || i >= total || reasons[i] != null || blocked.reasonCode() == null) {
+                throw new FileValidationException("Invalid or duplicate blocked position");
+            }
+            reasons[i] = blocked.reasonCode();
+        }
+
+        long started = System.nanoTime();
+        List<StoredFile> saved = new ArrayList<>();
+        List<IntakeInventory.Item> items = new ArrayList<>();
+        var uploads = files.iterator();
+        int pages = 0;
+        boolean unavailable = false;
+        try {
+            for (int i = 0; i < total; i++) {
+                checkBudget(started);
+                String clientId = String.format(Locale.ROOT, "U%02d", i + 1);
+                if (reasons[i] != null) {
+                    items.add(new IntakeInventory.Item(clientId, "BLOCKED", reasons[i], "CLIENT", null));
+                    continue;
+                }
+                StoredFile file;
+                try {
+                    MultipartFile upload = uploads.next();
+                    if (unavailable) throw scannerUnavailable();
+                    file = store(upload);
+                } catch (FileValidationException invalid) {
+                    if ("PAGE_LIMIT".equals(invalid.reasonCode())) throw invalid;
+                    String reason = invalid.reasonCode();
+                    unavailable = "SCAN_UNAVAILABLE".equals(reason);
+                    String state = unavailable || "SCAN_REJECTED".equals(reason) || "UNSAFE_PDF".equals(reason)
+                            ? "QUARANTINED" : "BLOCKED";
+                    items.add(new IntakeInventory.Item(clientId, state, reason, "SERVER", null));
+                    continue;
+                }
+                saved.add(file);
+                pages += file.pageCount();
+                if (pages > IntakeInspector.MAX_PAGES) throw IntakeInspector.tooManyPages();
+                items.add(new IntakeInventory.Item(clientId, "RECEIVED", null, "SERVER", file.fileId()));
+            }
+            checkBudget(started);
+            if (saved.isEmpty()) {
+                String reason = unavailable ? "SCAN_UNAVAILABLE" : items.stream()
+                        .filter(item -> "QUARANTINED".equals(item.state()))
+                        .map(IntakeInventory.Item::reasonCode).findFirst().orElse("INVALID_DOCUMENT");
+                throw new FileValidationException(reason, "No files accepted. Batch not saved.", items);
+            }
+            return new Batch(List.copyOf(saved),
+                    new IntakeInventory(UUID.randomUUID().toString(), total, saved.size(), items));
+        } catch (RuntimeException ex) {
+            deleteAll(saved);
+            throw ex;
+        }
+    }
+
+    Resource loadAsResource(String storedFileName, String expectedHash) {
+        Path filePath = storageRoot.resolve(storedFileName).normalize();
+        if (!storageRoot.equals(filePath.getParent()) || storedFileName.endsWith(".tmp")) {
+            throw new FileValidationException("Invalid document file path");
+        }
+        return DocumentIntegrity.preview(filePath, expectedHash);
     }
 
     StoredFile store(MultipartFile file) {
@@ -95,11 +178,34 @@ public class FileStorageService {
                 validateDeclaredContentType(file.getContentType(), detectedContentType);
 
                 try (DigestInputStream input = new DigestInputStream(raw, digest)) {
-                    Files.copy(input, temporaryFile, StandardCopyOption.REPLACE_EXISTING);
+                    try (var output = Files.newOutputStream(temporaryFile)) {
+                        byte[] buffer = new byte[8192];
+                        long count = 0;
+                        for (int n; (n = input.read(buffer)) != -1;) {
+                            count += n;
+                            if (count > maxFileSize) throw new MaxUploadSizeExceededException(maxFileSize);
+                            output.write(buffer, 0, n);
+                        }
+                        if (count != file.getSize()) throw new FileValidationException("Document size mismatch");
+                    }
                 }
             }
 
-            String storedFileName = fileId + extensionFor(detectedContentType);
+            String originalName = normalizedOriginalName(file.getOriginalFilename());
+            String lowerName = originalName.toLowerCase(Locale.ROOT);
+            String extension = extensionFor(detectedContentType);
+            if (!lowerName.endsWith(extension) && !(".jpg".equals(extension) && lowerName.endsWith(".jpeg"))) {
+                throw new FileValidationException("Document extension does not match its content");
+            }
+            DocumentScanner.Verdict verdict = scanner.scan(temporaryFile);
+            if (verdict == DocumentScanner.Verdict.REJECTED) {
+                throw new FileValidationException("SCAN_REJECTED", "Document blocked by security scan");
+            }
+            if (verdict != DocumentScanner.Verdict.CLEAN) throw scannerUnavailable();
+            String hash = HexFormat.of().formatHex(digest.digest());
+            DocumentIntegrity.verify(temporaryFile, hash);
+            int pageCount = IntakeInspector.inspect(temporaryFile, detectedContentType);
+            String storedFileName = fileId + extension;
             Path destination = storageRoot.resolve(storedFileName).normalize();
             if (!destination.startsWith(storageRoot)) {
                 throw new FileValidationException("Invalid destination path");
@@ -113,12 +219,12 @@ public class FileStorageService {
 
             return new StoredFile(
                     fileId,
-                    normalizedOriginalName(file.getOriginalFilename()),
+                    originalName,
                     storedFileName,
                     destination,
                     detectedContentType,
                     file.getSize(),
-                    HexFormat.of().formatHex(digest.digest())
+                    hash, pageCount
             );
         } catch (IOException | NoSuchAlgorithmException exception) {
             throw new FileStorageException("Could not store uploaded document", exception);
@@ -129,6 +235,10 @@ public class FileStorageService {
 
     public void deleteAll(List<StoredFile> files) {
         files.forEach(file -> deleteQuietly(file.storagePath()));
+    }
+
+    private static FileValidationException scannerUnavailable() {
+        return new FileValidationException("SCAN_UNAVAILABLE", "Scan incomplete. Retry later.");
     }
 
     private void validateBasicMetadata(MultipartFile file) {

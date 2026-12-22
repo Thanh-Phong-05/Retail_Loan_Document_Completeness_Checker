@@ -1,10 +1,9 @@
+import { receivedFiles } from "../services/intakeInventory";
 
 import { createContext, useContext, useEffect, useState } from "react";
 import { INITIAL_MOCK_DOSSIERS } from "../data/mockDossiers";
 import {
-  DOC_TYPE_META,
   PRODUCT_TYPES,
-  REQUIRED_DOC_ORDER,
   normalizeDocStatus,
   normalizeDocType,
 } from "../constants/statusCodes";
@@ -46,27 +45,6 @@ function loadStoredDraft() {
     // Fallback
   }
   return DEFAULT_DRAFT_LOAN;
-}
-
-function getAnalysisReason(analysis, status) {
-  if (analysis.error) {
-    return `Không xử lý được tệp: ${analysis.error}`;
-  }
-
-  switch (status) {
-    case "MISSING_BACK_SIDE":
-      return "Thiếu mặt sau CCCD/CMND.";
-    case "PERIOD_GAP":
-      return `Thiếu kỳ sao kê${analysis.missingPeriod ? `: ${analysis.missingPeriod}` : "."}`;
-    case "MISSING_SIGNATURE":
-      return "Không tìm thấy chữ ký hoặc dấu mộc ở trang cuối.";
-    case "BLURRY":
-      return "Ảnh giấy tờ bị mờ hoặc không đọc rõ.";
-    case "UNKNOWN":
-      return "AI chưa nhận diện chắc chắn loại giấy tờ; cần cán bộ rà soát.";
-    default:
-      return "AI đã nhận diện và kiểm tra theo nội dung tệp.";
-  }
 }
 
 function computeSummaryNote(docs = [], completenessStatus, staleReasonCode) {
@@ -136,7 +114,6 @@ export function DossierProvider({ children }) {
   );
   const [isLoading, setIsLoading] = useState(false);
   const [draftLoan, setDraftLoan] = useState(() => loadStoredDraft());
-  const [fileUrlsByFileId, setFileUrlsByFileId] = useState({});
   const [syncError, setSyncError] = useState(null);
 
   useEffect(() => {
@@ -276,193 +253,28 @@ export function DossierProvider({ children }) {
     loanAmount,
     branch,
     files,
+    inventory,
   }) => {
     const cleanId = applicationId.trim();
     const cleanName = applicantName.trim();
-    const existingMock = useMockApi ? getDossier(cleanId) : null;
-    const nextMockVersion = existingMock ? existingMock.version + 1 : 1;
-    const mockAnalysis = useMockApi
-      ? await dossierApi.analyzeUploadedFiles({
-          applicationId: cleanId,
-          dossierVersion: nextMockVersion,
-          files,
-        })
-      : null;
-
-    // Create local object URLs for preview
-    const localObjectUrls = files.map((file) => ({
-      name: file.name,
-      url: URL.createObjectURL(file),
-    }));
-
-    if (!useMockApi) {
-      const created = await dossierApi.uploadDossier({
-        applicationId: cleanId,
-        productType,
-        applicantName: cleanName,
-        files,
-      });
-
-      const normalized = normalizeBackendDossier(created);
-      const urlMap = {};
-
-      (normalized.documents || []).forEach((doc, idx) => {
-        if (localObjectUrls[idx]) {
-          urlMap[doc.fileId] = localObjectUrls[idx].url;
-        }
-      });
-
-      setFileUrlsByFileId((prev) => ({
-        ...prev,
-        ...urlMap,
-      }));
-
-      setDossiers((prev) => {
-        const exists = prev.some(
-          (d) => d.applicationId === cleanId
-        );
-
-        return exists
-          ? prev.map((d) =>
-              d.applicationId === cleanId
-                ? normalized
-                : d
-            )
-          : [normalized, ...prev];
-      });
-
-      return normalized;
+    if (useMockApi) {
+      throw new Error("Chế độ mô phỏng không có bộ quét. Hãy chuyển sang API thật để nộp tệp.");
     }
 
-    // Mock mode
-    const nowIso = new Date().toISOString();
-    const existing = existingMock;
-    const nextVersion = nextMockVersion;
-    const analysis = mockAnalysis;
-
-    if (!Array.isArray(analysis?.results) || analysis.results.length !== files.length) {
-      throw new Error("AI trả về số kết quả không khớp số tệp đã tải lên.");
-    }
-
-    const docs = await Promise.all(
-      files.map(async (file, index) => {
-        const analyzedFile = analysis.results[index];
-        const fileId =
-          `mock-${cleanId}-v${nextVersion}-${index + 1}-${Date.now()}`;
-
-        const pageClasses = [
-          ...new Set(
-            (analyzedFile.pages || [])
-              .map((page) => page.documentClass)
-              .filter((type) => type && type !== "UNKNOWN")
-          ),
-        ];
-        const docType = pageClasses.length === 1 ? pageClasses[0] : "UNKNOWN";
-        const status = normalizeDocStatus(
-          analyzedFile.fileStatus ?? analyzedFile.status
-        );
-        const pageAnchor =
-          analyzedFile.pageAnchor ||
-          analyzedFile.pages?.find((page) => page.needsReview)?.pageAnchor ||
-          analyzedFile.pages?.[0]?.pageAnchor ||
-          1;
-
-        return {
-          fileId,
-          docType,
-          fileName: file.name,
-          contentType: file.type || "application/pdf",
-          fileSize: file.size || 102400,
-          fileHashSha256:
-            analyzedFile.sha256 || (await dossierApi.computeSha256(file)),
-          status,
-          reason: analyzedFile.reason || getAnalysisReason(analyzedFile, status),
-          missingPeriod: analyzedFile.missingPeriod || null,
-          pageCount: analyzedFile.pages?.length || 0,
-          pageAnchor,
-        };
-      })
-    );
-
-    const urlMap = {};
-
-    docs.forEach((doc, idx) => {
-      if (localObjectUrls[idx]) {
-        urlMap[doc.fileId] = localObjectUrls[idx].url;
-      }
-    });
-
-    setFileUrlsByFileId((prev) => ({
-      ...prev,
-      ...urlMap,
-    }));
-
-    const presentTypes = new Set(
-      docs.map((d) => d.docType)
-    );
-
-    const missingTypes = REQUIRED_DOC_ORDER.filter(
-      (req) => !presentTypes.has(req)
-    );
-
-    const incompleteReasons = docs
-      .filter((doc) => ["MISSING_BACK_SIDE", "PERIOD_GAP"].includes(doc.status))
-      .map((doc) =>
-        doc.status === "MISSING_BACK_SIDE"
-          ? "mặt sau CCCD/CMND"
-          : `kỳ sao kê ${doc.missingPeriod || "còn thiếu"}`
-      );
-    const hasReviewIssues = docs.some((doc) =>
-      ["BLURRY", "MISSING_SIGNATURE", "UNKNOWN"].includes(doc.status)
-    );
-
-    let completenessStatus = "READY_FOR_CREDIT_REVIEW";
-    let summaryNote = "Đủ 4/4 chứng từ";
-
-    if (missingTypes.length > 0 || incompleteReasons.length > 0) {
-      completenessStatus = "INCOMPLETE";
-      const missingNames = missingTypes.map(
-        (type) => DOC_TYPE_META[type]?.shortTitle || type
-      );
-      summaryNote = `Thiếu: ${[...missingNames, ...incompleteReasons].join(", ")}`;
-    } else if (hasReviewIssues) {
-      completenessStatus = "REVIEW_NEEDED";
-      summaryNote = "Có tài liệu cần cán bộ rà soát";
-    }
-
-    const newDossier = {
+    const created = await dossierApi.uploadDossier({
       applicationId: cleanId,
       productType,
       applicantName: cleanName,
-      loanAmount:
-        loanAmount ||
-        draftLoan.loanAmount ||
-        "100.000.000 VNĐ",
-      branch:
-        branch ||
-        (draftLoan.termAndBranch?.includes("·")
-          ? draftLoan.termAndBranch.split("·")[1].trim()
-          : "TP. Hồ Chí Minh"),
-      submissionDate: nowIso.slice(0, 10),
-      version: nextVersion,
-      versionCreatedAt: nowIso,
-      evaluatedAt: nowIso,
-      completenessStatus,
-      summaryNote,
-      documents: docs,
-      auditLogs: [
-        ...(existing?.auditLogs || []),
-        {
-          auditLogId: `log-${Date.now()}`,
-          action: "DOSSIER_UPLOADED",
-          actor: cleanName,
-          details:
-            `Nộp phiên bản v${nextVersion} gồm ${docs.length} tệp ` +
-            "(SHA-256 đã xác thực).",
-          createdAt: nowIso,
-        },
-      ],
-    };
+      files,
+      inventory,
+    });
+
+    const normalized = normalizeBackendDossier(created);
+
+    const received = receivedFiles(created, inventory, files);
+    if (received === null) {
+      throw new Error("Máy chủ chưa trả đủ dữ liệu kiểm kê. Kiểm tra hồ sơ trước khi gửi lại.");
+    }
 
     setDossiers((prev) => {
       const exists = prev.some(
@@ -472,13 +284,13 @@ export function DossierProvider({ children }) {
       return exists
         ? prev.map((d) =>
             d.applicationId === cleanId
-              ? newDossier
+              ? normalized
               : d
           )
-        : [newDossier, ...prev];
+        : [normalized, ...prev];
     });
 
-    return newDossier;
+    return normalized;
   };
 
   // Connect real Confirm API
@@ -770,11 +582,12 @@ export function DossierProvider({ children }) {
 
   const reopenReview = async (
     applicationId,
-    { affectedSectionConfirmed, reviewerName, note, verifiedDocumentTypes }
+    { affectedSectionConfirmed, reviewerName, note, verifiedDocumentTypes, expectedVersion }
   ) => {
     if (!useMockApi) {
       const resp = await dossierApi.reopenDossierReview(applicationId, {
         affectedSectionConfirmed,
+        expectedVersion,
         reviewerName,
         note,
         verifiedDocumentTypes,
@@ -852,7 +665,6 @@ export function DossierProvider({ children }) {
         syncError,
         draftLoan,
         setDraftLoan,
-        fileUrlsByFileId,
         getDossier,
         fetchDossierDetail,
         refreshFromBackend,

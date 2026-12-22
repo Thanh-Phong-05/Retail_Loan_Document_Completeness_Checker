@@ -1,3 +1,4 @@
+import IntakeNotice, { intakeFailureMessage } from "../components/IntakeNotice";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import {
@@ -13,18 +14,13 @@ import {
 } from "lucide-react";
 import AppLayout from "../components/AppLayout";
 import ProgressStepper from "../components/ProgressStepper";
-import { pdfjs } from "react-pdf";
 import { PRODUCT_TYPES } from "../constants/statusCodes";
 import { useAuth } from "../context/AuthContext";
 import { useDossiers } from "../context/DossierContext";
 import { useToast } from "../context/ToastContext";
 
-pdfjs.GlobalWorkerOptions.workerSrc = new URL(
-  "pdfjs-dist/build/pdf.worker.min.mjs",
-  import.meta.url
-).toString();
+import { describeSelection, hasBlockedInput, MAX_FILES, uploadAttempt } from "../services/intakeInventory";
 
-const MAX_FILES = 20;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
 const ACCEPTED_EXTENSIONS = ["pdf", "jpg", "jpeg", "png"];
 
@@ -42,48 +38,6 @@ function formatBytes(bytes) {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
-
-async function inspectPdfEncryption(file) {
-  let loadingTask;
-
-  try {
-    const data = await file.arrayBuffer();
-
-    loadingTask = pdfjs.getDocument({ data });
-
-    const pdf = await loadingTask.promise;
-
-    await pdf.destroy();
-
-    return {
-      encrypted: false,
-      code: null,
-      reason: null,
-    };
-  } catch (err) {
-    if (err?.name === "PasswordException") {
-      return {
-        encrypted: true,
-        code: "ENCRYPTED",
-        reason: "PDF được bảo vệ bằng mật khẩu, không thể đọc nội dung.",
-      };
-    }
-
-    return {
-      encrypted: false,
-      code: "PDF_READ_ERROR",
-      reason: "Không thể đọc cấu trúc PDF. Vui lòng kiểm tra lại tệp.",
-    };
-  } finally {
-    if (loadingTask) {
-      try {
-        await loadingTask.destroy();
-      } catch {
-        // Loading task may already be closed.
-      }
-    }
-  }
-}
 
 function guessDocTypeFromName(name = "") {
   const normalized = String(name)
@@ -144,6 +98,7 @@ export default function UploadDossierPage() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const fileInputRef = useRef(null);
+  const attempt = useRef(null);
 
   const queryAppId = searchParams.get("applicationId");
   const isSupplementMode =
@@ -162,24 +117,24 @@ export default function UploadDossierPage() {
       draftLoan.applicantName ||
       (isOfficer ? "Nguyễn Văn A" : user?.fullName || "Nguyễn Văn A")
   );
-  const [files, setFiles] = useState([]);
-  const [fileErrors, setFileErrors] = useState([]);
+  const [entries, setEntries] = useState([]);
+  const { files, inventory } = useMemo(() => describeSelection(entries), [entries]);
+  const entryId = (entry) => "U" + String(entries.indexOf(entry) + 1).padStart(2, "0");
+  const fileErrors = entries.filter((item) => !item.file);
   const [dragActive, setDragActive] = useState(false);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [uploadedResult, setUploadedResult] = useState(null);
   const [previewTarget, setPreviewTarget] = useState(null);
 
-  const previewUrl = useMemo(() => {
-    if (!previewTarget) return null;
-    return URL.createObjectURL(previewTarget);
-  }, [previewTarget]);
-
+  const [previewUrl, setPreviewUrl] = useState(null);
   useEffect(() => {
+    const url = previewTarget ? URL.createObjectURL(previewTarget) : null;
+    setPreviewUrl(url);
     return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
+      if (url) URL.revokeObjectURL(url);
     };
-  }, [previewUrl]);
+  }, [previewTarget]);
 
   useEffect(() => {
     if (!previewTarget) return;
@@ -206,109 +161,28 @@ export default function UploadDossierPage() {
   ).length;
   const coveragePct = Math.round((coverageCount / 4) * 100);
 
-  const addValidatedFiles = async (incomingList) => {
+  const addValidatedFiles = (incomingList) => {
     setError("");
 
     const incoming = Array.from(incomingList || []);
-    if (incoming.length === 0) return;
-
-    const availableSlots = Math.max(
-      0,
-      MAX_FILES - files.length - fileErrors.length
-    );
-
-
-    const acceptedFiles = incoming.slice(0, availableSlots);
-    const rejectedByLimit = incoming.slice(availableSlots);
-
-    const validToAdd = [];
-    const rejectedFiles = rejectedByLimit.map((file) => ({
-      fileName: file.name,
-      size: file.size,
-      reason: `Vượt quá giới hạn ${MAX_FILES} tệp trong một hồ sơ.`,
-      code: "MAX_FILES_EXCEEDED",
-    }));
-
-    for (const file of acceptedFiles) {
-      const ext = file.name.split(".").pop()?.toLowerCase() || "";
-
+    if (!incoming.length || submitting) return;
+    setUploadedResult(null);
+    const selected = incoming.slice(0, MAX_FILES - entries.length);
+    const added = [];
+    for (const file of selected) {
+      const ext = file.name.split(".").pop()?.toLowerCase();
+      let failure;
       if (!ACCEPTED_EXTENSIONS.includes(ext)) {
-        rejectedFiles.push({
-          fileName: file.name,
-          reason: "Định dạng tệp không được hỗ trợ. Chỉ chấp nhận PDF, JPG, JPEG hoặc PNG.",
-          code: "INVALID_FORMAT",
-        });
-        continue;
+        failure = { code: "INVALID_FORMAT", reason: "Chỉ chấp nhận PDF, JPG, JPEG hoặc PNG." };
+      } else if (file.size > MAX_FILE_BYTES) {
+        failure = { code: "FILE_TOO_LARGE", reason: "Kích thước tệp vượt quá giới hạn 20 MiB." };
       }
-
-      if (file.size > MAX_FILE_BYTES) {
-        rejectedFiles.push({
-          fileName: file.name,
-          size: file.size,
-          code: "FILE_TOO_LARGE",
-          reason: "Kích thước tệp vượt quá giới hạn 20 MiB.",
-        });
-        continue;
-      }
-
-      if (ext === "pdf") {
-        const inspection = await inspectPdfEncryption(file);
-
-        if (inspection.encrypted) {
-          rejectedFiles.push({
-            fileName: file.name,
-            size: file.size,
-            code: "ENCRYPTED",
-            reason: inspection.reason,
-          });
-          continue;
-        }
-
-        if (inspection.code === "PDF_READ_ERROR") {
-          rejectedFiles.push({
-            fileName: file.name,
-            size: file.size,
-            code: "PDF_READ_ERROR",
-            reason: inspection.reason,
-          });
-          continue;
-        }
-      }
-
-      validToAdd.push(file);
+      added.push(failure ? { fileName: file.name, ...failure } : { file });
     }
-
-    setFiles((prev) => [...prev, ...validToAdd]);
-    setFileErrors((prev) => [...prev, ...rejectedFiles]);
-
-    const messages = [];
-
-    if (rejectedByLimit.length > 0) {
-      const names = rejectedByLimit
-        .map((file) => file.name)
-        .join(", ");
-
-      messages.push(
-        `${rejectedByLimit.length} tệp vượt quá giới hạn ${MAX_FILES}: ${names}. Các tệp này không được ghi nhận vào hồ sơ.`
-      );
-    } 
-
-    if (rejectedFiles.length > 0) {
-      messages.push(
-        `${rejectedFiles.length} tệp bị chặn do sai định dạng, dung lượng hoặc mã hóa. Vui lòng xem danh sách kiểm kê lỗi.`
-      );
-    }
-
-    if (messages.length > 0) {
-      setError(messages.join(" "));
-    }
-
-    if (validToAdd.length > 0) {
-      showToast(
-        `Đã tiếp nhận ${validToAdd.length} tệp hợp lệ`,
-        "Các tệp bị chặn vẫn được ghi nhận trong danh sách kiểm kê.",
-        "info"
-      );
+    setEntries((prev) => [...prev, ...added]);
+    const overflow = incoming.length - selected.length;
+    if (overflow) {
+      setError(`${overflow} tệp vượt giới hạn ${MAX_FILES} nên chưa được thêm vào lô. Hãy bỏ bớt tệp rồi chọn lại.`);
     }
   };
 
@@ -318,8 +192,11 @@ export default function UploadDossierPage() {
     addValidatedFiles(e.dataTransfer.files);
   };
 
-  const handleRemoveFile = (index) => {
-    setFiles((prev) => prev.filter((_, idx) => idx !== index));
+  const handleRemoveFile = (entry) => {
+    if (submitting) return;
+    setEntries((prev) => prev.filter((item) => item !== entry));
+    setUploadedResult(null);
+    setError("");
   };
 
   const handleSaveDraft = () => {
@@ -336,6 +213,7 @@ export default function UploadDossierPage() {
     e.preventDefault();
     setError("");
 
+    if (submitting) return;
     const cleanId = applicationId.trim();
     if (!cleanId || !/^[A-Za-z0-9_-]{1,50}$/.test(cleanId)) {
       setError("Mã hồ sơ không hợp lệ.");
@@ -350,8 +228,11 @@ export default function UploadDossierPage() {
       return;
     }
 
+    setUploadedResult(null);
+    setPreviewTarget(null);
     setSubmitting(true);
     try {
+      attempt.current = uploadAttempt(attempt.current, entries, cleanId, applicantName.trim());
       const created = await submitUpload({
         applicationId: cleanId,
         productType: PRODUCT_TYPES.UNSECURED_SALARIED_LOAN,
@@ -359,8 +240,14 @@ export default function UploadDossierPage() {
         loanAmount: existingDossier?.loanAmount || draftLoan.loanAmount,
         branch: existingDossier?.branch,
         files,
+        inventory: { ...inventory, requestId: attempt.current.requestId },
       });
       setUploadedResult(created);
+      if (hasBlockedInput(created)) {
+        attempt.current = null;
+        showToast("Lô còn tệp bị chặn", "Hãy kiểm tra từng mục trước khi nộp lại.", "info");
+        return;
+      }
       if (!isSupplementMode) {
         setDraftLoan((prev) => ({ ...prev, applicationId: "" }));
       }
@@ -372,11 +259,16 @@ export default function UploadDossierPage() {
     } catch (err) {
       const status = err?.response?.status;
       const rawMsg =
+        intakeFailureMessage(err?.response?.data) ||
         err?.response?.data?.detail ||
         err?.response?.data?.message ||
         err?.message ||
         "";
-      if (status === 403 || rawMsg.toLowerCase().includes("no verified access")) {
+      if (err?.response?.data?.code === "UPLOAD_ALREADY_RECEIVED") {
+        setError("Lô này đã được lưu. Mở lại hồ sơ để xem kết quả trước khi nộp bổ sung.");
+      } else if (err?.code === "ECONNABORTED" || err?.code === "ERR_NETWORK") {
+        setError("Chưa nhận được phản hồi. Kiểm tra hồ sơ hoặc thử lại với cùng danh sách tệp.");
+      } else if (status === 403 || rawMsg.toLowerCase().includes("no verified access")) {
         const freshId = `APP-2026-${Math.floor(100 + Math.random() * 900)}`;
         if (!isSupplementMode) {
           setApplicationId(freshId);
@@ -424,10 +316,11 @@ export default function UploadDossierPage() {
           </div>
         </div>
 
-        <ProgressStepper currentStep={uploadedResult ? 3 : 2} />
+        <ProgressStepper currentStep={uploadedResult && !hasBlockedInput(uploadedResult) ? 3 : 2} />
 
         {/* Success Result Banner */}
-        {uploadedResult && (
+        <IntakeNotice dossier={uploadedResult} />
+        {uploadedResult && !hasBlockedInput(uploadedResult) && (
           <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-5 flex flex-wrap items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <CheckCircle2
@@ -495,8 +388,8 @@ export default function UploadDossierPage() {
                   <input
                     id="up-app-id"
                     value={applicationId}
-                    onChange={(e) => setApplicationId(e.target.value)}
-                    disabled={isSupplementMode}
+                    onChange={(e) => { setApplicationId(e.target.value); setUploadedResult(null); }}
+                    disabled={submitting || isSupplementMode}
                     className="mt-1.5 w-full h-10 rounded-xl border border-slate-300 disabled:bg-slate-50 px-3 text-[13px] font-mono text-slate-900 focus:border-sky-700 focus:outline-none"
                   />
                 </div>
@@ -510,7 +403,8 @@ export default function UploadDossierPage() {
                   <input
                     id="up-name"
                     value={applicantName}
-                    onChange={(e) => setApplicantName(e.target.value)}
+                    onChange={(e) => { setApplicantName(e.target.value); setUploadedResult(null); }}
+                    disabled={submitting}
                     className="mt-1.5 w-full h-10 rounded-xl border border-slate-300 px-3 text-[13px] font-medium text-slate-900 focus:border-sky-700 focus:outline-none"
                   />
                 </div>
@@ -555,6 +449,8 @@ export default function UploadDossierPage() {
                 type="file"
                 multiple
                 accept=".pdf,.jpg,.jpeg,.png"
+                tabIndex={-1}
+                aria-label="Chọn tệp chứng từ"
                 className="sr-only"
                 onChange={(e) => {
                   addValidatedFiles(e.target.files);
@@ -576,11 +472,11 @@ export default function UploadDossierPage() {
             {/* Attached Files List */}
             <div className="flex items-center justify-between text-[13px]">
               <span className="font-semibold text-slate-900 tabular-nums">
-                Tệp đã ghi nhận ({files.length + fileErrors.length} / {MAX_FILES})
+                Tệp đã chọn ({entries.length} / {MAX_FILES})
               </span>
               {files.length > 0 && (
                 <span className="text-[12px] text-slate-500">
-                  Bấm Xem thử để kiểm tra độ rõ nét trước khi gửi
+                  Chỉ xem được tệp đã qua kiểm tra an toàn.
                 </span>
               )}
             </div>
@@ -593,8 +489,11 @@ export default function UploadDossierPage() {
               </div>
             ) : (
               <div className="flex flex-col gap-2.5">
-                {files.map((file, idx) => {
+                {entries.filter((entry) => entry.file).map((entry, idx) => {
+                  const { file } = entry;
                   const guessed = guessDocTypeFromName(file.name);
+                  const item = uploadedResult?.inventory?.items?.[entries.indexOf(entry)];
+                  const canPreview = item?.state === "RECEIVED" && Boolean(item.fileId);
                   return (
                     <div
                       key={`${file.name}-${idx}`}
@@ -607,7 +506,7 @@ export default function UploadDossierPage() {
                         <div className="min-w-0">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-[13px] font-semibold text-slate-900 truncate max-w-[260px]">
-                              {file.name}
+                              {entryId(entry)} · {file.name}
                             </span>
                             <span className="px-2 py-0.5 rounded-md bg-sky-50 border border-sky-200 text-[11px] font-medium text-sky-800">
                               {guessed.label}
@@ -621,15 +520,16 @@ export default function UploadDossierPage() {
                       <div className="flex items-center gap-3">
                         <button
                           type="button"
-                          onClick={() => setPreviewTarget(file)}
-                          className="text-[12px] font-semibold text-sky-700 hover:underline inline-flex items-center gap-1"
+                          disabled={!canPreview}
+                          onClick={() => canPreview && setPreviewTarget(file)}
+                          className="text-[12px] font-semibold text-sky-700 disabled:text-slate-500 disabled:cursor-not-allowed enabled:hover:underline inline-flex items-center gap-1"
                         >
                           <Eye className="size-3.5" aria-hidden="true" />
                           Xem thử
                         </button>
                         <button
                           type="button"
-                          onClick={() => handleRemoveFile(idx)}
+                          onClick={() => handleRemoveFile(entry)}
                           aria-label={`Xóa tệp ${file.name}`}
                           className="text-slate-500 hover:text-rose-600 p-1 rounded transition-colors"
                         >
@@ -668,8 +568,7 @@ export default function UploadDossierPage() {
                 </div>
 
                 <p className="text-[12px] text-rose-800 mb-3">
-                  Các tệp dưới đây vẫn được tính trong tổng số tệp đầu vào
-                  và cần được giải trình.
+                  Trình duyệt chỉ gửi vị trí và mã lỗi của các tệp này để đối chiếu số lượng. Bạn có thể bỏ tệp lỗi rồi chọn bản thay thế.
                 </p>
 
                 <div className="flex flex-col gap-2">
@@ -686,7 +585,7 @@ export default function UploadDossierPage() {
 
                         <div className="min-w-0">
                           <p className="text-[13px] font-semibold text-slate-900 break-all">
-                            {file.fileName}
+                            {entryId(file)} · {file.fileName}
                           </p>
 
                           <p className="text-[12px] text-rose-700 mt-1">
@@ -699,9 +598,11 @@ export default function UploadDossierPage() {
                         </div>
                       </div>
 
-                      <span className="shrink-0 text-[11px] font-semibold text-rose-700">
-                        Bị chặn
-                      </span>
+                      <button type="button" onClick={() => handleRemoveFile(file)}
+                        aria-label={`Bỏ tệp lỗi ${file.fileName}`}
+                        className="shrink-0 text-xs font-semibold text-rose-800 underline">
+                        Bỏ tệp lỗi
+                      </button>
                     </div>
                   ))}
                 </div>
@@ -719,7 +620,7 @@ export default function UploadDossierPage() {
               </button>
               <button
                 type="submit"
-                disabled={submitting}
+                disabled={submitting || Boolean(uploadedResult && !hasBlockedInput(uploadedResult))}
                 className="px-5 py-2.5 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white text-[13px] font-semibold shadow-sm inline-flex items-center gap-2 transition-colors"
               >
                 <span>
@@ -800,7 +701,7 @@ export default function UploadDossierPage() {
       </div>
 
       {/* Quick File Preview Modal */}
-      {previewTarget && (
+      {previewTarget && previewUrl && (
         <div
           role="dialog"
           aria-modal="true"
@@ -841,6 +742,7 @@ export default function UploadDossierPage() {
                 />
               ) : (
                 <iframe
+                  sandbox=""
                   title={previewTarget.name}
                   src={previewUrl}
                   className="w-full h-full bg-white"

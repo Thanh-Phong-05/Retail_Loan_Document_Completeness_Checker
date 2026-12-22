@@ -14,8 +14,14 @@ public record ReopenReviewRequest(
         String note,
         List<String> verifiedDocumentTypes,
         @Size(max = 100, message = "lenderId must not exceed 100 characters")
-        String lenderId
+        String lenderId,
+        @jakarta.validation.constraints.Positive Integer expectedVersion
 ) {
+    public ReopenReviewRequest(Boolean affectedSectionConfirmed, String reviewerName, String note,
+                               List<String> verifiedDocumentTypes, String lenderId) {
+        this(affectedSectionConfirmed, reviewerName, note, verifiedDocumentTypes, lenderId, null);
+    }
+
     public ReopenReviewRequest(
             Boolean affectedSectionConfirmed,
             String reviewerName,

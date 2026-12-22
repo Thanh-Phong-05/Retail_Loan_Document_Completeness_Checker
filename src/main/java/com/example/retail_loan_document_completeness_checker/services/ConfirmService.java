@@ -102,11 +102,14 @@ public class ConfirmService {
             throw failure(HttpStatus.CONFLICT, "STALE_DOSSIER_VERSION", "Stale dossier version",
                     "The expected dossier version is no longer current");
         }
+        if (current.hasBlockedInput()) {
+            throw failure(HttpStatus.CONFLICT, "INCOMPLETE_INTAKE", "Incomplete intake", "Resolve blocked files before confirmation");
+        }
         if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_ALREADY_CONFIRMED", "Dossier already confirmed",
                     "This dossier version has already been confirmed");
         }
-        if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
+        if (application.requiresReopen()) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_STALE_RECONFIRM_REQUIRED", "Dossier is STALE",
                     "Hồ sơ đang ở trạng thái STALE; nút bàn giao cũ đã bị khóa. Cán bộ phải mở lại rà soát và xác nhận phần bị ảnh hưởng trước khi chốt lại.");
         }

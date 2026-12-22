@@ -8,6 +8,7 @@ import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRe
 import com.example.retail_loan_document_completeness_checker.exceptions.ConfirmException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierNotFoundException;
+import com.example.retail_loan_document_completeness_checker.exceptions.EvidenceExportException;
 import com.example.retail_loan_document_completeness_checker.models.Application;
 import com.example.retail_loan_document_completeness_checker.models.AuditLog;
 import com.example.retail_loan_document_completeness_checker.models.CompletenessResult;
@@ -19,6 +20,7 @@ import com.example.retail_loan_document_completeness_checker.models.DocStatus;
 import com.example.retail_loan_document_completeness_checker.models.DocType;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
+import com.example.retail_loan_document_completeness_checker.models.IntakeInventory;
 import com.example.retail_loan_document_completeness_checker.models.StaleReasonCode;
 import com.example.retail_loan_document_completeness_checker.models.WorkflowCorrelation;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
@@ -34,10 +36,12 @@ import com.example.retail_loan_document_completeness_checker.security.PiiMasking
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.Pageable;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
@@ -50,6 +54,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 @Service
 public class DossierPersistenceService {
@@ -67,6 +72,8 @@ public class DossierPersistenceService {
     private final ObjectProvider<DossierStaleService> dossierStaleServiceProvider;
     @Value("${app.camunda.enabled:false}")
     private boolean camundaEnabled;
+    @Value("${app.evidence-export.single-bank-enabled:false}")
+    private boolean singleBankExportEnabled;
     @Value("${app.camunda.process-id:retail-loan-document-completeness}")
     private String camundaProcessId;
     @Value("${app.camunda.confirm-element-id:Activity_0462f5z}")
@@ -147,6 +154,12 @@ public class DossierPersistenceService {
 
     @Transactional
     public DossierResponse saveUpload(UploadDossierRequest request, List<StoredFile> storedFiles) {
+        return saveUpload(request, storedFiles, null);
+    }
+
+    @Transactional
+    public DossierResponse saveUpload(UploadDossierRequest request, List<StoredFile> storedFiles,
+                                      IntakeInventory inventory) {
         String currentLenderId = lenderContextResolver.resolveCurrentLenderId();
         Optional<Application> existing = applicationRepository.findByIdForUpdate(request.applicationId());
         Application application = existing.orElseGet(() -> newApplication(request, currentLenderId));
@@ -154,6 +167,12 @@ public class DossierPersistenceService {
             lenderContextResolver.requireSameLender(application.getLenderId());
         }
         bindUploadOwner(application, existing.isEmpty());
+        String requestId = request.inventory() == null ? null : request.inventory().requestId();
+        if (requestId != null && dossierVersionRepository
+                .existsByApplicationApplicationIdAndUploadRequestId(request.applicationId(), requestId)) {
+            throw new ConfirmException(HttpStatus.CONFLICT, "UPLOAD_ALREADY_RECEIVED", "Duplicate upload",
+                    "Lô này đã được lưu. Hãy mở lại hồ sơ để kiểm tra kết quả.");
+        }
         if (confirmOperations != null && confirmOperations.existsByApplicationIdAndStateIn(
                 request.applicationId(), List.of(ConfirmOperation.State.PENDING,
                         ConfirmOperation.State.COMPLETING, ConfirmOperation.State.RECONCILING,
@@ -161,8 +180,10 @@ public class DossierPersistenceService {
             throw new ConfirmException(HttpStatus.CONFLICT, "CONFIRM_IN_PROGRESS",
                     "Confirmation in progress", "Upload is blocked while workflow confirmation is unresolved");
         }
-        boolean wasReady = existing.isPresent()
-                && application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW;
+        CompletenessStatus previousStatus = application.getCompletenessStatus();
+        boolean pendingReopen = application.requiresReopen();
+        boolean markStale = existing.isPresent()
+                && (previousStatus == CompletenessStatus.READY_FOR_CREDIT_REVIEW || pendingReopen);
         Instant now = Instant.now();
 
         application.setProductType(request.productType());
@@ -177,8 +198,14 @@ public class DossierPersistenceService {
 
         List<String> inferredAffectedDocs = List.of();
         String staleDetail = null;
-        if (wasReady) {
+        if (markStale) {
             inferredAffectedDocs = inferAffectedDocumentTypes(storedFiles);
+            if (pendingReopen) {
+                // An empty set means every document needs review. Never narrow it on resubmission.
+                var prior = DossierStaleService.parseDocumentTypes(application.getAffectedDocumentTypes());
+                inferredAffectedDocs = prior.isEmpty() || inferredAffectedDocs.isEmpty() ? List.of()
+                        : java.util.stream.Stream.concat(prior.stream(), inferredAffectedDocs.stream()).distinct().toList();
+            }
             staleDetail = "Hồ sơ có chứng từ thay thế/bổ sung mới ở phiên bản v" + nextVersion
                     + " sau khi đã chốt READY_FOR_CREDIT_REVIEW.";
             application.setCompletenessStatus(CompletenessStatus.STALE);
@@ -195,15 +222,17 @@ public class DossierPersistenceService {
         dossierVersion.setDossierVersionId(UUID.randomUUID().toString());
         dossierVersion.setVersionNumber(nextVersion);
         dossierVersion.setCreatedAt(now);
+        dossierVersion.setIntakeInventory(inventory);
+        dossierVersion.setUploadRequestId(requestId);
         storedFiles.stream().map(this::toDocument).forEach(dossierVersion::addDocument);
         application.addDossierVersion(dossierVersion);
 
         applicationRepository.save(application);
         auditLogRepository.save(uploadAuditLog(application, dossierVersion));
-        if (wasReady) {
-            recordAutoStaleOnUpload(application, nextVersion, inferredAffectedDocs, staleDetail, now);
+        if (markStale) {
+            recordAutoStaleOnUpload(application, nextVersion, inferredAffectedDocs, staleDetail, previousStatus, now);
         }
-        if (camundaEnabled) {
+        if (camundaEnabled && !dossierVersion.hasBlockedInput()) {
             WorkflowCorrelation intent = new WorkflowCorrelation();
             intent.setId(UUID.randomUUID().toString());
             intent.setApplicationId(request.applicationId());
@@ -236,20 +265,52 @@ public class DossierPersistenceService {
 
     @Transactional(readOnly = true)
     public List<DossierResponse> getAllLatest(String applicantName) {
-        String currentLenderId = lenderContextResolver.resolveCurrentLenderId();
-        List<Application> applications = (applicantName == null || applicantName.isBlank())
-                ? applicationRepository.findAll()
-                : applicationRepository.findByApplicantNameContainingIgnoreCase(applicantName.trim());
+        return getAllLatest(applicantName, SecurityContextHolder.getContext().getAuthentication(), Pageable.unpaged());
+    }
 
-        return applications.stream()
-                .filter(application -> currentLenderId.equalsIgnoreCase(
-                        LenderContextResolver.normalizeLenderId(application.getLenderId())))
-                .map(application -> dossierVersionRepository
-                        .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(application.getApplicationId())
-                        .map(version -> toResponse(application, version)))
-                .flatMap(Optional::stream)
-                .sorted(Comparator.comparing(DossierResponse::versionCreatedAt).reversed())
+    private static boolean isStaff(Authentication actor) {
+        return PersistedDossierFileScope.isIdentified(actor)
+                && (PersistedDossierFileScope.hasRole(actor, "OFFICER")
+                || PersistedDossierFileScope.hasRole(actor, "REVIEWER")
+                || PersistedDossierFileScope.hasRole(actor, "CHECKER"));
+    }
+
+    @Transactional(readOnly = true)
+    public List<DossierResponse> getAllLatest(String applicantName, Authentication actor, Pageable pageable) {
+        if (!PersistedDossierFileScope.isIdentified(actor)) {
+            throw new DossierFileAccessException(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_REQUIRED");
+        }
+        String lender = lenderContextResolver.resolveLenderId(actor);
+        boolean staff = isStaff(actor);
+        String owner = staff ? null : actor.getName();
+        String name = applicantName == null || applicantName.isBlank() ? null : applicantName.trim();
+        var versions = dossierVersionRepository.findLatestVisible(lender, owner, name, pageable).stream()
+                // SQL Server collations can ignore case and trailing spaces. Recheck the exact subject.
+                .filter(v -> staff || owner.equals(v.getApplication().getOwnerSubject()))
+                .filter(v -> lender.equalsIgnoreCase(LenderContextResolver.normalizeLenderId(v.getApplication().getLenderId())))
                 .toList();
+
+        var result = new ArrayList<DossierResponse>(versions.size());
+        // Bound IN clauses even for callers using the unpaged API.
+        for (int start = 0; start < versions.size(); start += 100) {
+            var batch = versions.subList(start, Math.min(start + 100, versions.size()));
+            var ids = batch.stream().map(v -> v.getApplication().getApplicationId()).toList();
+            Set<String> confirmed = confirmOperations == null ? Set.of()
+                    : Set.copyOf(confirmOperations.findIdsWithState(ids, ConfirmOperation.State.COMPLETED));
+            Map<String, List<DecisionHistoryItem>> history = !staff || decisionHistoryRepository == null ? Map.of()
+                    : decisionHistoryRepository.findByApplicationApplicationIdInOrderByDecidedAtDesc(ids).stream()
+                        .filter(row -> LenderContextResolver.sameLender(lender, row.getLenderId()))
+                        .map(DossierStaleService::toHistoryItem)
+                        .collect(Collectors.groupingBy(DecisionHistoryItem::applicationId));
+            for (var version : batch) {
+                var app = version.getApplication();
+                String id = app.getApplicationId();
+                boolean stale = app.getCompletenessStatus() == CompletenessStatus.STALE
+                        || (app.getCompletenessStatus() != CompletenessStatus.READY_FOR_CREDIT_REVIEW && confirmed.contains(id));
+                result.add(toResponse(app, version, history.getOrDefault(id, List.of()), stale));
+            }
+        }
+        return result;
     }
 
     @Transactional(readOnly = true)
@@ -279,6 +340,10 @@ public class DossierPersistenceService {
         DossierVersion latestVersion = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
+        if (latestVersion.hasBlockedInput()) {
+            throw new ConfirmException(HttpStatus.CONFLICT, "INCOMPLETE_INTAKE",
+                    "Incomplete intake", "Resolve blocked files before document review");
+        }
         DocumentFile document = latestVersion.getDocuments().stream()
                 .filter(candidate -> fileId.equals(candidate.getFileId()))
                 .findFirst()
@@ -331,42 +396,67 @@ public class DossierPersistenceService {
         return toResponse(application, latestVersion);
     }
 
-    @Transactional(readOnly = true)
+    void requireExportable(Application application, DossierVersion version, boolean current) {
+        if (version.hasBlockedInput()) {
+            throw new EvidenceExportException(HttpStatus.CONFLICT, "INCOMPLETE_INTAKE",
+                    "Resolve blocked files before exporting this version");
+        }
+        if (version.blocksEvidenceExport()) {
+            throw new EvidenceExportException(HttpStatus.CONFLICT, "EVIDENCE_EXPORT_RESTRICTED",
+                    "This version is not available for export");
+        }
+        if (current && (application.requiresReopen() || isReadinessStale(application))) {
+            throw new EvidenceExportException(HttpStatus.CONFLICT, "EVIDENCE_EXPORT_STALE",
+                    "Review the changed dossier before exporting");
+        }
+    }
+
+    @Transactional(isolation = Isolation.SERIALIZABLE)
     public Map<String, Object> exportEvidencePackage(String applicationId, String exportedBy) {
-        Application application = applicationRepository.findById(applicationId)
+        Application application = applicationRepository.findByIdForUpdate(applicationId)
+                .filter(row -> applicationId.equals(row.getApplicationId()))
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         lenderContextResolver.requireSameLender(application.getLenderId());
         DossierVersion version = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
 
-        boolean stale = isReadinessStale(application);
+        if (!singleBankExportEnabled && (!application.hasAssignedLender()
+                || !lenderContextResolver.hasExplicitLender(SecurityContextHolder.getContext().getAuthentication()))) {
+            throw new EvidenceExportException(HttpStatus.SERVICE_UNAVAILABLE, "EVIDENCE_EXPORT_SCOPE_UNAVAILABLE",
+                    "Evidence export requires a verified bank scope");
+        }
+        requireExportable(application, version, true);
         Map<String, Object> exportMeta = new LinkedHashMap<>();
-        exportMeta.put("exportId", UUID.randomUUID().toString());
-        exportMeta.put("exportedAt", Instant.now().toString());
-        exportMeta.put("exportedBy", PiiMaskingUtil.maskIdentifier(exportedBy));
+        String exportId = UUID.randomUUID().toString();
+        Instant now = Instant.now();
+        exportMeta.put("exportId", exportId);
+        exportMeta.put("exportedAt", now.toString());
+        exportMeta.put("exportedBy", PiiMaskingUtil.maskText(exportedBy));
         exportMeta.put("mode", "FROZEN_SNAPSHOT");
+        exportMeta.put("retention_class", version.getRetentionClass());
+        exportMeta.put("deletion_or_hold_state", version.getDeletionOrHoldState());
         exportMeta.put("policyVersion", "1.0");
         exportMeta.put("disclaimer", "Bản xuất xác nhận tính đầy đủ hồ sơ tại thời điểm chụp dữ liệu; không xác thực giấy tờ thật/giả, không phải quyết định phê duyệt tín dụng hay giải ngân.");
 
         Map<String, Object> scope = new LinkedHashMap<>();
-        scope.put("applicationId", application.getApplicationId());
+        scope.put("applicationId", PiiMaskingUtil.maskText(application.getApplicationId()));
         scope.put("lenderId", application.getLenderId());
-        scope.put("productType", application.getProductType());
-        scope.put("applicantName", application.getApplicantName());
+        scope.put("productType", PiiMaskingUtil.maskText(application.getProductType()));
+        scope.put("applicantName", PiiMaskingUtil.maskText(application.getApplicantName()));
         scope.put("dossierVersion", version.getVersionNumber());
         scope.put("manifestHash", "db-manifest-" + version.getDossierVersionId());
         scope.put("submissionDate", application.getSubmissionDate() != null ? application.getSubmissionDate().toString() : null);
         scope.put("versionCreatedAt", version.getCreatedAt() != null ? version.getCreatedAt().toString() : null);
         scope.put("completenessStatus", application.getCompletenessStatus() != null ? application.getCompletenessStatus().name() : null);
-        scope.put("readinessStale", stale);
+        scope.put("readinessStale", false); // requireExportable checked the locked current version.
 
         var docs = version.getDocuments().stream()
                 .sorted(Comparator.comparing(DocumentFile::getFileId, Comparator.nullsLast(String::compareTo)))
                 .map(doc -> {
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("fileId", doc.getFileId());
-                    item.put("fileName", doc.getFileName());
+                    item.put("fileName", PiiMaskingUtil.maskText(doc.getFileName()));
                     item.put("contentType", doc.getContentType());
                     item.put("fileSize", doc.getFileSize());
                     item.put("fileHashSha256", doc.getFileHashSha256());
@@ -375,37 +465,35 @@ public class DossierPersistenceService {
                     item.put("machineStatus", doc.getStatus() != null ? doc.getStatus().name() : null);
                     item.put("effectiveDocType", (doc.getReviewerOverrideDocType() != null ? doc.getReviewerOverrideDocType() : doc.getDocType()).name());
                     item.put("pageAnchor", doc.getPageAnchor());
-                    item.put("reason", resolveReason(doc));
-                    item.put("missingPeriod", doc.getMissingPeriod());
+                    item.put("reason", PiiMaskingUtil.maskText(resolveReason(doc)));
+                    item.put("missingPeriod", PiiMaskingUtil.maskText(doc.getMissingPeriod()));
                     item.put("reviewerDecision", doc.getReviewerDecision());
                     item.put("reviewerOverrideDocType", doc.getReviewerOverrideDocType() != null ? doc.getReviewerOverrideDocType().name() : null);
-                    item.put("reviewerNote", doc.getReviewerNote());
-                    item.put("reviewedBy", doc.getReviewedBy());
+                    item.put("reviewerNote", PiiMaskingUtil.maskText(doc.getReviewerNote()));
+                    item.put("reviewedBy", PiiMaskingUtil.maskText(doc.getReviewedBy()));
                     item.put("reviewedAt", doc.getReviewedAt() != null ? doc.getReviewedAt().toString() : null);
                     return item;
                 })
                 .toList();
 
-        var confirmations = new ArrayList<>();
-        if (confirmOperations != null) {
-            for (var op : confirmOperations.findByApplicationIdOrderByCreatedAtDesc(applicationId)) {
+        var history = EvidenceHistory.load(version, confirmOperations, auditLogRepository);
+        var confirmations = history.confirmation().stream()
+            .map(op -> {
                 Map<String, Object> item = new LinkedHashMap<>();
                 item.put("operationId", op.getId());
                 item.put("dossierVersion", op.getDossierVersion());
                 item.put("state", op.getState().name());
-                item.put("reviewerName", op.getReviewerName());
-                item.put("actorId", op.getActorId());
+                item.put("reviewerName", PiiMaskingUtil.maskText(op.getReviewerName()));
+                item.put("actorId", PiiMaskingUtil.maskText(op.getActorId()));
                 item.put("actorRole", op.getActorRole());
-                item.put("note", op.getNote());
+                item.put("note", PiiMaskingUtil.maskText(op.getNote()));
                 item.put("evidenceValidUntil", op.getEvidenceValidUntil() != null ? op.getEvidenceValidUntil().toString() : null);
                 item.put("auditLogId", op.getAuditLogId());
                 item.put("confirmedAt", op.getUpdatedAt() != null ? op.getUpdatedAt().toString() : null);
-                confirmations.add(item);
-            }
-        }
+                return item;
+            }).toList();
 
-        var auditTrail = auditLogRepository
-                .findByApplicationApplicationIdOrderByCreatedAtAsc(applicationId).stream()
+        var auditTrail = history.audit().stream()
                 .map(log -> {
                     Map<String, Object> item = new LinkedHashMap<>();
                     item.put("auditLogId", log.getAuditLogId());
@@ -422,6 +510,7 @@ public class DossierPersistenceService {
         pkg.put("documents", docs);
         pkg.put("confirmations", confirmations);
         pkg.put("auditTrail", auditTrail);
+        auditLogRepository.save(EvidenceHistory.exported(version, exportId, now, exportedBy, "JSON"));
         return pkg;
     }
 
@@ -503,6 +592,7 @@ public class DossierPersistenceService {
         document.setStoragePath(storedFile.storagePath().toString());
         document.setContentType(storedFile.contentType());
         document.setFileSize(storedFile.fileSize());
+        document.setPageCount(storedFile.pageCount());
         document.setFileHashSha256(storedFile.sha256());
         document.setStatus(DocStatus.PENDING);
         return document;
@@ -513,7 +603,11 @@ public class DossierPersistenceService {
         auditLog.setAuditLogId(UUID.randomUUID().toString());
         auditLog.setAction("DOSSIER_UPLOADED");
         auditLog.setDetails(truncate("Created dossier version " + version.getVersionNumber()
-                        + " with " + version.getDocuments().size() + " document(s) [lender=" + application.getLenderId() + "]",
+                        + " with " + version.getDocuments().size() + " document(s) [lender=" + application.getLenderId() + "]"
+                        + (version.getIntakeInventory() == null ? "" : " batch=" + version.getIntakeInventory().batchId()
+                        + " declared=" + version.getIntakeInventory().declaredCount()
+                        + " quarantined=" + version.getIntakeInventory().items().stream()
+                                .filter(item -> "QUARANTINED".equals(item.state())).count()),
                 AUDIT_DETAILS_MAX_LENGTH));
         auditLog.setCreatedAt(Instant.now());
         auditLog.setApplication(application);
@@ -521,6 +615,21 @@ public class DossierPersistenceService {
     }
 
     private DossierResponse toResponse(Application application, DossierVersion version) {
+        boolean staff = isStaff(SecurityContextHolder.getContext().getAuthentication());
+        List<DecisionHistoryItem> history = !staff || decisionHistoryRepository == null
+                ? List.of()
+                : decisionHistoryRepository.findByApplicationApplicationIdOrderByDecidedAtDesc(application.getApplicationId())
+                .stream()
+                .filter(row -> LenderContextResolver.sameLender(application.getLenderId(), row.getLenderId()))
+                .map(DossierStaleService::toHistoryItem)
+                .toList();
+
+        return toResponse(application, version, history,
+                application.getCompletenessStatus() == CompletenessStatus.STALE || isReadinessStale(application));
+    }
+
+    private DossierResponse toResponse(Application application, DossierVersion version,
+                                       List<DecisionHistoryItem> history, boolean stale) {
         List<DocumentResponse> documents = version.getDocuments().stream()
                 .map(document -> new DocumentResponse(
                         document.getFileId(),
@@ -542,13 +651,6 @@ public class DossierPersistenceService {
                 ))
                 .toList();
 
-        List<DecisionHistoryItem> history = decisionHistoryRepository == null
-                ? List.of()
-                : decisionHistoryRepository.findByApplicationApplicationIdOrderByDecidedAtDesc(application.getApplicationId())
-                .stream()
-                .map(DossierStaleService::toHistoryItem)
-                .toList();
-
         return new DossierResponse(
                 application.getApplicationId(),
                 application.getProductType(),
@@ -559,13 +661,14 @@ public class DossierPersistenceService {
                 application.getCompletenessStatus(),
                 documents,
                 application.getLenderId(),
-                application.getCompletenessStatus() == CompletenessStatus.STALE || isReadinessStale(application),
+                stale,
                 application.getStaleReasonCode(),
                 application.getStaleReasonDetail(),
                 application.getStaleAt(),
                 DossierStaleService.parseDocumentTypes(application.getAffectedDocumentTypes()),
                 Boolean.TRUE.equals(application.getReopenRequiredConfirmation()),
-                history
+                history,
+                version.getIntakeInventory()
         );
     }
 
@@ -574,6 +677,7 @@ public class DossierPersistenceService {
             int nextVersion,
             List<String> affectedDocs,
             String staleDetail,
+            CompletenessStatus previousStatus,
             Instant now
     ) {
         String lenderId = application.getLenderId();
@@ -586,7 +690,7 @@ public class DossierPersistenceService {
                     nextVersion,
                     affectedDocs,
                     staleDetail,
-                    lenderId,
+                    previousStatus,
                     now
             );
             return;
@@ -594,13 +698,12 @@ public class DossierPersistenceService {
 
         String affectedCsv = DossierStaleService.joinDocumentTypes(affectedDocs);
         if (decisionHistoryRepository != null) {
-            Optional<DecisionHistory> previousReady = decisionHistoryRepository
+            boolean wasReady = previousStatus == CompletenessStatus.READY_FOR_CREDIT_REVIEW;
+            String previousDecisionId = decisionHistoryRepository
                     .findFirstByApplicationApplicationIdAndDecisionStatusOrderByDecidedAtDesc(
-                            application.getApplicationId(),
-                            CompletenessStatus.READY_FOR_CREDIT_REVIEW
-                    );
-            String previousDecisionId = previousReady.map(DecisionHistory::getDecisionId).orElse(null);
-            if (previousDecisionId == null) {
+                            application.getApplicationId(), wasReady ? previousStatus : CompletenessStatus.STALE)
+                    .map(DecisionHistory::getDecisionId).orElse(null);
+            if (wasReady && previousDecisionId == null) {
                 DecisionHistory preservedReady = new DecisionHistory();
                 preservedReady.setDecisionId(UUID.randomUUID().toString());
                 preservedReady.setApplication(application);
@@ -639,7 +742,7 @@ public class DossierPersistenceService {
         staleAudit.setAction(DossierStaleService.ACTION_DOSSIER_MARKED_STALE);
         staleAudit.setDetails(truncate("applicationId=" + application.getApplicationId()
                 + " | version=" + nextVersion
-                + " | before=READY_FOR_CREDIT_REVIEW | after=STALE"
+                + " | before=" + previousStatus + " | after=STALE"
                 + " | staleReasonCode=" + StaleReasonCode.FILE_ADDED_OR_REPLACED.name()
                 + " | affectedDocumentTypes=" + (affectedCsv == null ? "ALL" : affectedCsv)
                 + " | staleAt=" + now

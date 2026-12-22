@@ -1,5 +1,6 @@
 package com.example.retail_loan_document_completeness_checker.services;
 
+import com.example.retail_loan_document_completeness_checker.TestDocuments;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileValidationException;
 import com.example.retail_loan_document_completeness_checker.exceptions.FileStorageException;
 import org.junit.jupiter.api.Test;
@@ -24,7 +25,19 @@ class FileStorageServiceTests {
     Path temporaryDirectory;
 
     private FileStorageService storage() {
-        return new FileStorageService(temporaryDirectory.toString(), DataSize.ofMegabytes(20));
+        return new FileStorageService(temporaryDirectory.toString(), DataSize.ofMegabytes(20), path -> DocumentScanner.Verdict.CLEAN);
+    }
+
+    @Test
+    void previewOnlyReturnsTheVerifiedSnapshotAndRejectsReplacedContent() throws Exception {
+        var storage = storage();
+        byte[] bytes = TestDocuments.pdf(1);
+        var stored = storage.store(new MockMultipartFile("files", "sample.pdf", "application/pdf", bytes));
+        var preview = storage.loadAsResource(stored.storedFileName(), stored.sha256());
+        Files.writeString(stored.storagePath(), "different content");
+        assertThat(preview.getContentAsByteArray()).isEqualTo(bytes);
+        assertThatThrownBy(() -> storage.loadAsResource(stored.storedFileName(), stored.sha256()))
+                .isInstanceOf(FileStorageException.class);
     }
 
     @Test
@@ -50,29 +63,26 @@ class FileStorageServiceTests {
     }
 
     private static byte[] pdfBytes(int length) {
-        byte[] bytes = new byte[length];
-        byte[] header = "%PDF-1.4\n".getBytes(StandardCharsets.US_ASCII);
-        System.arraycopy(header, 0, bytes, 0, header.length);
-        return bytes;
+        return TestDocuments.pdf(1, length, 1);
     }
 
     @Test
     void rejectsStoredPathOutsideStorageRoot() {
         var storage = storage();
-        assertThatThrownBy(() -> storage.loadAsResource("../other.pdf"))
+        assertThatThrownBy(() -> storage.loadAsResource("../other.pdf", "hash"))
                 .isInstanceOf(FileValidationException.class);
     }
 
     @Test
     void missingStoredFileDoesNotExposeAResource() {
         var storage = storage();
-        assertThatThrownBy(() -> storage.loadAsResource("missing.pdf"))
+        assertThatThrownBy(() -> storage.loadAsResource("missing.pdf", "hash"))
                 .isInstanceOf(FileStorageException.class);
     }
 
     @Test
     void storesDocumentWithGeneratedNameAndSha256() throws Exception {
-        byte[] content = "%PDF-1.4\nexample".getBytes(StandardCharsets.US_ASCII);
+        byte[] content = TestDocuments.pdf(1);
         var file = new MockMultipartFile("files", "statement.pdf", "application/pdf", content);
         var storage = storage();
 
@@ -106,7 +116,7 @@ class FileStorageServiceTests {
                 "files",
                 "valid.pdf",
                 "application/pdf",
-                "%PDF-1.4\nexample".getBytes(StandardCharsets.US_ASCII)
+                TestDocuments.pdf(1)
         );
         var invalid = new MockMultipartFile(
                 "files",

@@ -79,6 +79,9 @@ public class OcrResultPersistenceService {
                                 + response.dossierVersion()
                 ));
 
+        if (version.hasBlockedInput()) {
+            throw new IllegalStateException("INCOMPLETE_INTAKE");
+        }
         if (version.getDocuments() == null
                 || version.getDocuments().isEmpty()) {
             throw new IllegalArgumentException(
@@ -134,6 +137,10 @@ public class OcrResultPersistenceService {
                 );
             }
 
+            if (document.getFileHashSha256() != null
+                    && !document.getFileHashSha256().equalsIgnoreCase(fileResult.sha256())) {
+                throw new IllegalArgumentException("OCR response does not match the stored document");
+            }
             if (preparedResults.containsKey(fileId)) {
                 throw new IllegalArgumentException(
                         "Duplicate OCR result for file: " + fileId
@@ -144,7 +151,7 @@ public class OcrResultPersistenceService {
                     && !fileResult.error().isBlank()) {
                 throw new IllegalStateException(
                         "OCR processing failed for file "
-                                + fileId + ": " + fileResult.error()
+                                + fileId
                 );
             }
 
@@ -244,7 +251,7 @@ public class OcrResultPersistenceService {
                 allFilesPassedAi = false;
             }
 
-            if (fileResult.sha256() != null
+            if (document.getFileHashSha256() == null && fileResult.sha256() != null
                     && !fileResult.sha256().isBlank()) {
                 document.setFileHashSha256(fileResult.sha256());
             }

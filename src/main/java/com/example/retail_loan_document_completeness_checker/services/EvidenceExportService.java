@@ -1,8 +1,6 @@
 package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.exceptions.EvidenceExportException;
-import com.example.retail_loan_document_completeness_checker.models.AuditLog;
-import com.example.retail_loan_document_completeness_checker.models.ConfirmOperation;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
@@ -12,6 +10,7 @@ import com.example.retail_loan_document_completeness_checker.repositories.Dossie
 import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
 import com.example.retail_loan_document_completeness_checker.security.PiiMaskingUtil;
+import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -41,12 +40,13 @@ public class EvidenceExportService {
     private final AuditLogRepository audits;
     private final DossierPersistenceService dossiers;
     private final EvidenceArchiveWriter writer;
+    private final LenderContextResolver lenders;
     private final boolean singleBankEnabled;
 
     EvidenceExportService(DossierFileAuthorizationService fileAuthorization, ApplicationRepository applications,
                           DossierVersionRepository versions, ConfirmOperationRepository confirmations,
                           DossierExceptionRepository exceptions, AuditLogRepository audits,
-                          DossierPersistenceService dossiers, EvidenceArchiveWriter writer,
+                          DossierPersistenceService dossiers, EvidenceArchiveWriter writer, LenderContextResolver lenders,
                           @Value("${app.evidence-export.single-bank-enabled:false}") boolean singleBankEnabled) {
         this.fileAuthorization = fileAuthorization;
         this.applications = applications;
@@ -56,6 +56,7 @@ public class EvidenceExportService {
         this.audits = audits;
         this.dossiers = dossiers;
         this.writer = writer;
+        this.lenders = lenders;
         this.singleBankEnabled = singleBankEnabled;
     }
 
@@ -88,8 +89,7 @@ public class EvidenceExportService {
         if (!applicationId.matches("[A-Za-z0-9_-]{1,50}")) {
             throw invalidRequest();
         }
-        // The current staff scope is bank-wide. Shared deployments require bank-aware scope.
-        if (!singleBankEnabled) {
+        if (!singleBankEnabled && !lenders.hasExplicitLender(actor)) {
             throw new EvidenceExportException(HttpStatus.SERVICE_UNAVAILABLE, "EVIDENCE_EXPORT_SCOPE_UNAVAILABLE",
                     "Evidence export requires an enabled bank scope");
         }
@@ -100,6 +100,11 @@ public class EvidenceExportService {
             throws IOException {
         var application = applications.findByIdForUpdate(applicationId)
                 .filter(row -> applicationId.equals(row.getApplicationId())).orElseThrow(EvidenceExportService::notFound);
+        if (!singleBankEnabled && !application.hasAssignedLender()) {
+            throw new EvidenceExportException(HttpStatus.SERVICE_UNAVAILABLE, "EVIDENCE_EXPORT_SCOPE_UNAVAILABLE",
+                    "The dossier has no verified lender scope");
+        }
+        lenders.requireSameLender(actor, application.getLenderId());
         var latest = versions.findFirstByApplicationApplicationIdOrderByVersionNumberDesc(applicationId)
                 .orElseThrow(EvidenceExportService::notFound);
         var version = requestedVersion == null || requestedVersion == latest.getVersionNumber() ? latest
@@ -107,11 +112,14 @@ public class EvidenceExportService {
                         .orElseThrow(EvidenceExportService::notFound);
         int versionNumber = version.getVersionNumber();
         boolean current = versionNumber == latest.getVersionNumber();
+        dossiers.requireExportable(application, version, current);
         Instant now = Instant.now();
         String exportId = UUID.randomUUID().toString();
         String displayId = PiiMaskingUtil.maskText(applicationId);
 
-        var metadata = new EvidenceExportSnapshot.Metadata(exportId, now, "1.0", EvidenceExportSnapshot.DISCLAIMER);
+        var metadata = new EvidenceExportSnapshot.Metadata(exportId, now, "1.1", EvidenceExportSnapshot.DISCLAIMER);
+        var manifest = new EvidenceExportSnapshot.Manifest(exportId, displayId, versionNumber,
+                version.getRetentionClass(), version.getDeletionOrHoldState());
         var scope = new EvidenceExportSnapshot.Scope(displayId, versionNumber, version.getCreatedAt(), current,
                 current ? enumName(application.getCompletenessStatus()) : null,
                 current ? dossiers.isReadinessStale(application) : null);
@@ -121,24 +129,16 @@ public class EvidenceExportService {
                 .filter(waiver -> applicationId.equals(waiver.getApplicationId()) && waiver.getDossierVersion() == versionNumber)
                 .map(waiver -> new EvidenceExportSnapshot.Waiver(waiver.getExceptionId(), enumName(waiver.getDocType()),
                         enumName(waiver.getStatus()), waiver.getExpiresAt(), waiver.getDecidedAt())).toList();
-        var operation = confirmations.findByApplicationIdAndDossierVersion(applicationId, versionNumber)
-                .filter(row -> applicationId.equals(row.getApplicationId()));
-        var confirmed = operation.map(row -> new EvidenceExportSnapshot.Confirmation(row.getId(), enumName(row.getState()),
-                row.getReviewFingerprint(), row.getEvidenceValidUntil(), row.getUpdatedAt())).stream().toList();
-        var audit = operation.map(ConfirmOperation::getAuditLogId).flatMap(audits::findById)
-                .filter(row -> applicationId.equals(row.getApplication().getApplicationId()))
+        var history = EvidenceHistory.load(version, confirmations, audits);
+        var confirmed = history.confirmation().map(row -> new EvidenceExportSnapshot.Confirmation(
+                row.getId(), enumName(row.getState()), row.getReviewFingerprint(), row.getEvidenceValidUntil(),
+                row.getUpdatedAt())).stream().toList();
+        var audit = history.audit()
                 .map(row -> new EvidenceExportSnapshot.AuditEvent(row.getAuditLogId(), row.getAction(), row.getCreatedAt()))
                 .stream().toList();
 
-        byte[] bytes = writer.write(new EvidenceExportSnapshot(metadata, scope, documents, waivers, confirmed, audit));
-        AuditLog exported = new AuditLog();
-        exported.setAuditLogId(UUID.randomUUID().toString());
-        exported.setAction("DOSSIER_EVIDENCE_EXPORTED");
-        exported.setDetails("exportId=" + exportId + ";dossierVersion=" + versionNumber
-                + ";actor=" + PiiMaskingUtil.maskText(actor.getName()));
-        exported.setCreatedAt(now);
-        exported.setApplication(application);
-        audits.save(exported);
+        byte[] bytes = writer.write(new EvidenceExportSnapshot(metadata, scope, manifest, documents, waivers, confirmed, audit));
+        audits.save(EvidenceHistory.exported(version, exportId, now, actor.getName(), "ZIP"));
         String filename = "Evidence_" + displayId.replace('*', 'X') + "_v" + versionNumber + ".zip";
         return new Download(filename, bytes);
     }

@@ -2,6 +2,7 @@ package com.example.retail_loan_document_completeness_checker.dto;
 
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
 import com.example.retail_loan_document_completeness_checker.models.StaleReasonCode;
+import com.example.retail_loan_document_completeness_checker.models.IntakeInventory;
 
 import java.time.Instant;
 import java.time.LocalDate;
@@ -23,7 +24,8 @@ public record DossierResponse(
         Instant staleAt,
         List<String> affectedDocumentTypes,
         boolean reopenRequiredConfirmation,
-        List<DecisionHistoryItem> decisionHistory
+        List<DecisionHistoryItem> decisionHistory,
+        IntakeInventory inventory
 ) {
     public DossierResponse(
             String applicationId,
@@ -51,7 +53,8 @@ public record DossierResponse(
                 null,
                 List.of(),
                 false,
-                List.of()
+                List.of(),
+                null
         );
     }
 
@@ -82,7 +85,8 @@ public record DossierResponse(
                 null,
                 List.of(),
                 false,
-                List.of()
+                List.of(),
+                null
         );
     }
 
@@ -113,7 +117,8 @@ public record DossierResponse(
                 null,
                 List.of(),
                 false,
-                List.of()
+                List.of(),
+                null
         );
     }
 
@@ -145,7 +150,8 @@ public record DossierResponse(
                 null,
                 List.of(),
                 false,
-                List.of()
+                List.of(),
+                null
         );
     }
 }

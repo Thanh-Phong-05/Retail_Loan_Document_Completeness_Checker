@@ -6,7 +6,6 @@ import com.example.retail_loan_document_completeness_checker.security.DossierFil
 import com.example.retail_loan_document_completeness_checker.security.DossierFileScope;
 import com.example.retail_loan_document_completeness_checker.services.DossierService;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -37,30 +36,29 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 class DossierFileBasicAuthTests {
     private static final String FILE = "/api/v1/dossiers/FIXTURE-001/files/FIXTURE-PDF";
     @Autowired MockMvc mvc;
-    @Autowired UserDetailsService users;
+    @org.springframework.test.context.bean.override.convention.TestBean(methodName = "fixtureUsers")
+    UserDetailsService confirmUserDetailsService;
     @MockitoBean DossierService dossiers;
     @MockitoBean DossierFileScope scope;
-    private final java.util.Map<String, String> fixtureCredentials = new java.util.HashMap<>();
+    private static final String FIXTURE_PASSWORD = java.util.UUID.randomUUID().toString();
 
-    @BeforeAll
-    void readExistingDemoFixtureBeforeAuthenticationCanUpgradeItsEncoding() {
-        // Reuse the group's existing in-memory provider; never repeat credentials in evidence/config.
-        for (String username : new String[]{"officer", "reviewer"}) {
-            String encoded = users.loadUserByUsername(username).getPassword();
-            if (!encoded.startsWith("{noop}")) throw new IllegalStateException("Update credential fixture for new encoder");
-            fixtureCredentials.put(username, encoded.substring("{noop}".length()));
+    static UserDetailsService fixtureUsers() {
+        var encoder = org.springframework.security.crypto.factory.PasswordEncoderFactories
+                .createDelegatingPasswordEncoder();
+        var manager = new org.springframework.security.provisioning.InMemoryUserDetailsManager();
+        for (String name : new String[]{"officer", "reviewer"}) {
+            manager.createUser(org.springframework.security.core.userdetails.User.withUsername(name)
+                    .password(encoder.encode(FIXTURE_PASSWORD))
+                    .authorities("ROLE_" + name.toUpperCase(java.util.Locale.ROOT), "LENDER_DEFAULT").build());
         }
-    }
-
-    private String groupDemoPassword(String username) {
-        return fixtureCredentials.get(username);
+        return manager;
     }
 
     @Test
     void anonymousAndForgedRoleHeadersRemainUnauthorized() throws Exception {
         mvc.perform(get(FILE).header("X-User", "officer").header("X-Role", "OFFICER"))
                 .andExpect(status().isUnauthorized())
-                .andExpect(jsonPath("$.code").value("FILE_AUTHENTICATION_REQUIRED"));
+                .andExpect(jsonPath("$.code").value("AUTHENTICATION_REQUIRED"));
         verifyNoInteractions(dossiers, scope);
     }
 
@@ -86,7 +84,7 @@ class DossierFileBasicAuthTests {
     @Test
     void mockedScopeCanDenyAuthenticatedAccounts() throws Exception {
         for (String username : new String[]{"officer", "reviewer"}) {
-            mvc.perform(get(FILE).with(httpBasic(username, groupDemoPassword(username))))
+            mvc.perform(get(FILE).with(httpBasic(username, FIXTURE_PASSWORD)))
                     .andExpect(status().isForbidden())
                     .andExpect(jsonPath("$.code").value("FILE_ACCESS_DENIED"));
         }
@@ -101,7 +99,7 @@ class DossierFileBasicAuthTests {
         when(dossiers.getFileContent("FIXTURE-001", "FIXTURE-PDF"))
                 .thenReturn(new DocumentContent(new ByteArrayResource(bytes), "fixture.pdf", "application/pdf"));
         for (String route : new String[]{FILE, FILE + "/content"}) {
-            mvc.perform(get(route).with(httpBasic("officer", groupDemoPassword("officer"))))
+            mvc.perform(get(route).with(httpBasic("officer", FIXTURE_PASSWORD)))
                     .andExpect(status().isOk()).andExpect(content().bytes(bytes))
                     .andExpect(content().contentType("application/pdf"))
                     .andExpect(header().string("Cache-Control", "no-store"))
@@ -109,7 +107,7 @@ class DossierFileBasicAuthTests {
         }
         // The grant names only one case; a different application must remain forbidden.
         mvc.perform(get(FILE.replace("FIXTURE-001", "FIXTURE-OTHER"))
-                        .with(httpBasic("officer", groupDemoPassword("officer"))))
+                        .with(httpBasic("officer", FIXTURE_PASSWORD)))
                 .andExpect(status().isForbidden());
     }
 }

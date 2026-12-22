@@ -9,6 +9,8 @@ import java.util.Optional;
 
 public interface DecisionHistoryRepository extends JpaRepository<DecisionHistory, String> {
 
+    List<DecisionHistory> findByApplicationApplicationIdInOrderByDecidedAtDesc(List<String> applicationIds);
+
     List<DecisionHistory> findByApplicationApplicationIdOrderByDecidedAtDesc(String applicationId);
 
     List<DecisionHistory> findByApplicationApplicationIdAndLenderIdOrderByDecidedAtDesc(

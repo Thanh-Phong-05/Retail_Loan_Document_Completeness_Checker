@@ -133,7 +133,15 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(FileValidationException.class)
     ProblemDetail invalidUpload(FileValidationException exception) {
-        return problem(HttpStatus.BAD_REQUEST, "Invalid dossier upload", exception.getMessage(), "INVALID_DOSSIER_UPLOAD");
+        boolean unavailable = "SCAN_UNAVAILABLE".equals(exception.reasonCode());
+        boolean timedOut = "BATCH_TIMEOUT".equals(exception.reasonCode());
+        boolean rejected = "SCAN_REJECTED".equals(exception.reasonCode());
+        var result = problem(unavailable || timedOut ? HttpStatus.SERVICE_UNAVAILABLE : HttpStatus.BAD_REQUEST,
+                "Invalid dossier upload", exception.getMessage(),
+                unavailable || rejected || timedOut ? exception.reasonCode() : "INVALID_DOSSIER_UPLOAD");
+        result.setProperty("reasonCode", exception.reasonCode());
+        if (!exception.items().isEmpty()) result.setProperty("items", exception.items());
+        return result;
     }
 
     @ExceptionHandler(MethodArgumentNotValidException.class)

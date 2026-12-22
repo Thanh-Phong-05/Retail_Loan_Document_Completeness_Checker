@@ -76,6 +76,7 @@ public class DocumentFile {
     @JoinColumn(name = "dossier_version_id", nullable = false)
     private DossierVersion dossierVersion;
 
+    @org.hibernate.annotations.BatchSize(size = 100)
     @OneToMany(mappedBy = "documentFile", cascade = CascadeType.ALL, orphanRemoval = true)
     private List<CompletenessResult> completenessResults = new ArrayList<>();
 

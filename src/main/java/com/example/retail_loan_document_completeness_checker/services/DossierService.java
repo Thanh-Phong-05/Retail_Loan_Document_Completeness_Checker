@@ -6,6 +6,8 @@ import com.example.retail_loan_document_completeness_checker.dto.ReviewDocumentR
 import com.example.retail_loan_document_completeness_checker.dto.UploadDossierRequest;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
 import org.springframework.core.io.Resource;
+import org.springframework.data.domain.Pageable;
+import org.springframework.security.core.Authentication;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -30,16 +32,19 @@ public class DossierService {
     }
 
     public DossierResponse upload(UploadDossierRequest request, List<MultipartFile> files) {
-        List<StoredFile> storedFiles = fileStorageService.storeAll(files);
+        var batch = fileStorageService.receive(files, request.inventory());
+        List<StoredFile> storedFiles = batch.files();
         DossierResponse response;
         try {
-            response = persistenceService.saveUpload(request, storedFiles);
+            response = persistenceService.saveUpload(request, storedFiles, batch.inventory());
         } catch (RuntimeException exception) {
             fileStorageService.deleteAll(storedFiles);
             throw exception;
         }
 
-        processStarter.start(response.applicationId(), response.version());
+        if (batch.inventory() == null || !batch.inventory().incomplete()) {
+            processStarter.start(response.applicationId(), response.version());
+        }
         return response;
     }
 
@@ -55,9 +60,14 @@ public class DossierService {
         return persistenceService.getAllLatest(applicantName);
     }
 
+    public List<DossierResponse> getAllDossiers(String name, Authentication actor,
+                                                 Pageable pageable) {
+        return persistenceService.getAllLatest(name, actor, pageable);
+    }
+
     public DocumentContent getFileContent(String applicationId, String fileId) {
         DocumentFile documentFile = persistenceService.getDocumentFile(applicationId, fileId);
-        Resource resource = fileStorageService.loadAsResource(documentFile.getStoredFileName());
+        Resource resource = fileStorageService.loadAsResource(documentFile.getStoredFileName(), documentFile.getFileHashSha256());
         return new DocumentContent(
                 resource,
                 documentFile.getFileName(),
