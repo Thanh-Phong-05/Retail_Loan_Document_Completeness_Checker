@@ -1,6 +1,6 @@
 # Independent AI / OCR Evaluation Report
 
-- **Generated At:** `2026-12-23T07:13:37.414964+00:00`
+- **Generated At:** `2026-12-23T07:24:22.743058+00:00`
 - **Dataset Folder:** `sample`
 - **Labels File:** `sample\labels.csv`
 - **Files Evaluated:** 4
