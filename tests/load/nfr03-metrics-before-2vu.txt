@@ -1,0 +1,67 @@
+# HELP zeebe_health Shows current health of the partition (1 = healthy, 0 = unhealthy, -1 = dead, 2 = recovering)
+# TYPE zeebe_health gauge
+zeebe_health{broker_id="0",partition="1",physicalTenant="default"} 1.0
+# HELP zeebe_job_events_total Number of job events
+# TYPE zeebe_job_events_total counter
+zeebe_job_events_total{action="activated",broker_id="0",job_kind="BPMN_ELEMENT",partition="1",physicalTenant="default",type="ocr-check"} 1.0
+zeebe_job_events_total{action="completed",broker_id="0",job_kind="BPMN_ELEMENT",partition="1",physicalTenant="default",type="ocr-check"} 2.0
+zeebe_job_events_total{action="created",broker_id="0",job_kind="BPMN_ELEMENT",partition="1",physicalTenant="default",type="ocr-check"} 4.0
+zeebe_job_events_total{action="failed",broker_id="0",job_kind="BPMN_ELEMENT",partition="1",physicalTenant="default",type="ocr-check"} 7.0
+zeebe_job_events_total{action="pushed",broker_id="0",job_kind="BPMN_ELEMENT",partition="1",physicalTenant="default",type="ocr-check"} 8.0
+zeebe_job_events_total{action="workers notified",broker_id="0",job_kind="BPMN_ELEMENT",partition="1",physicalTenant="default",type="ocr-check"} 1.0
+# HELP zeebe_long_polling_queued_current Number of requests currently queued due to long polling
+# TYPE zeebe_long_polling_queued_current gauge
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda.agenticai:a2aclient:0"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda.agenticai:adhoctoolsschema:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda.agenticai:aiagent-job-worker:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda.agenticai:aiagent:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda.agenticai:aiagent:subprocess:2"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda.agenticai:aiagent:task:2"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda.agenticai:mcpremoteclient:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:app-integrations"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-bedrock-agentcore-lt-memory:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-bedrock-agentcore-runtime:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-bedrock-codeinterpreter:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-bedrock-knowledgebase:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-bedrock:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-comprehend:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-dynamodb:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-eventbridge:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-lambda:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-s3:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-sagemaker:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-sns:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-sqs:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws-textract:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:aws:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:azure-blobstorage:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:box:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:connector-automationanywhere:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:connector-graphql:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:connector-jdbc:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:connector-kafka:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:connector-microsoft-teams:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:connector-rabbitmq:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:csv-connector"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:email:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:embeddings-vector-database:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:google-drive:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:google-gcs:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:google-gemini:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:google-sheets:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:http-json:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:idp-classification-connector-template:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:idp-extraction-connector-template:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:idp-structured-connector-template:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:idp-unstructured-connector-template:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:sendMessage:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:sendgrid:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:slack:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="io.camunda:soap:1"} 0.0
+zeebe_long_polling_queued_current{broker_id="0",physicalTenant="default",protocol="grpc",type="ocr-check"} 0.0
+# HELP zeebe_pending_incidents Number of pending incidents
+# TYPE zeebe_pending_incidents gauge
+zeebe_pending_incidents{broker_id="0",partition="1",physicalTenant="default"} 12.0
+# HELP zeebe_process_instance_creations_total Number of created (root) process instances
+# TYPE zeebe_process_instance_creations_total counter
+zeebe_process_instance_creations_total{broker_id="0",creation_mode="creation_at_default_start_event",organizationId="null",partition="1",physicalTenant="default"} 4.0

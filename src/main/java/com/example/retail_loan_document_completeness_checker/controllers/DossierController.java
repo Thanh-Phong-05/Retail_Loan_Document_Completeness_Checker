@@ -301,7 +301,6 @@ public class DossierController {
                 : PageRequest.of(page == null ? 0 : page, size == null ? 50 : size);
         return dossierService.getAllDossiers(applicantName, authentication, pageable);
     }
-
     public List<DossierResponse> getAllDossiers(String applicantName) {
         if (applicantName == null || applicantName.isBlank()) {
             return dossierService.getAllDossiers();

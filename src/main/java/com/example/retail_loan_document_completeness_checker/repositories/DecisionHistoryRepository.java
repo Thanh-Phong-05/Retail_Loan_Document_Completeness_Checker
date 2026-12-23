@@ -1,3 +1,4 @@
+
 package com.example.retail_loan_document_completeness_checker.repositories;
 
 import com.example.retail_loan_document_completeness_checker.models.CompletenessStatus;
@@ -9,9 +10,13 @@ import java.util.Optional;
 
 public interface DecisionHistoryRepository extends JpaRepository<DecisionHistory, String> {
 
-    List<DecisionHistory> findByApplicationApplicationIdInOrderByDecidedAtDesc(List<String> applicationIds);
+    List<DecisionHistory> findByApplicationApplicationIdInOrderByDecidedAtDesc(
+            List<String> applicationIds
+    );
 
-    List<DecisionHistory> findByApplicationApplicationIdOrderByDecidedAtDesc(String applicationId);
+    List<DecisionHistory> findByApplicationApplicationIdOrderByDecidedAtDesc(
+            String applicationId
+    );
 
     List<DecisionHistory> findByApplicationApplicationIdAndLenderIdOrderByDecidedAtDesc(
             String applicationId,

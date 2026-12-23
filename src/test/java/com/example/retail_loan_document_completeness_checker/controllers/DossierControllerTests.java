@@ -1,3 +1,4 @@
+
 package com.example.retail_loan_document_completeness_checker.controllers;
 
 import com.example.retail_loan_document_completeness_checker.dto.DocumentResponse;
@@ -54,6 +55,7 @@ class DossierControllerTests {
     @Test
     void uploadsDossierAndReturnsCreatedResponse() throws Exception {
         given(dossierService.upload(any(), anyList())).willReturn(dossierResponse());
+
         var metadata = new MockMultipartFile(
                 "metadata",
                 "",
@@ -66,6 +68,7 @@ class DossierControllerTests {
                         }
                         """.getBytes()
         );
+
         var document = new MockMultipartFile(
                 "files",
                 "statement.pdf",
@@ -73,7 +76,10 @@ class DossierControllerTests {
                 "%PDF-1.4\nexample".getBytes()
         );
 
-        mockMvc.perform(multipart("/api/v1/dossiers/upload").file(metadata).file(document).with(reviewer()))
+        mockMvc.perform(multipart("/api/v1/dossiers/upload")
+                        .file(metadata)
+                        .file(document)
+                        .with(reviewer()))
                 .andExpect(status().isCreated())
                 .andExpect(header().string("Location", "/api/v1/dossiers/APP-001"))
                 .andExpect(jsonPath("$.applicationId").value("APP-001"))
@@ -96,7 +102,8 @@ class DossierControllerTests {
 
     @Test
     void returnsProblemDetailWhenDossierDoesNotExist() throws Exception {
-        given(dossierService.getLatest("APP-404")).willThrow(new DossierNotFoundException("APP-404"));
+        given(dossierService.getLatest("APP-404"))
+                .willThrow(new DossierNotFoundException("APP-404"));
 
         mockMvc.perform(get("/api/v1/dossiers/APP-404").with(reviewer()))
                 .andExpect(status().isNotFound())
@@ -105,7 +112,11 @@ class DossierControllerTests {
 
     @Test
     void returnsAllDossiersWhenApplicantNameIsNotProvided() throws Exception {
-        given(dossierService.getAllDossiers(isNull(), any(), eq(org.springframework.data.domain.Pageable.unpaged()))).willReturn(List.of(dossierResponse()));
+        given(dossierService.getAllDossiers(
+                isNull(),
+                any(),
+                eq(org.springframework.data.domain.Pageable.unpaged())
+        )).willReturn(List.of(dossierResponse()));
 
         mockMvc.perform(get("/api/v1/dossiers").with(reviewer()))
                 .andExpect(status().isOk())
@@ -117,9 +128,15 @@ class DossierControllerTests {
 
     @Test
     void filtersDossiersByApplicantName() throws Exception {
-        given(dossierService.getAllDossiers(eq("Thanh"), any(), eq(org.springframework.data.domain.Pageable.unpaged()))).willReturn(List.of(dossierResponse()));
+        given(dossierService.getAllDossiers(
+                eq("Thanh"),
+                any(),
+                eq(org.springframework.data.domain.Pageable.unpaged())
+        )).willReturn(List.of(dossierResponse()));
 
-        mockMvc.perform(get("/api/v1/dossiers").with(reviewer()).param("applicantName", "Thanh"))
+        mockMvc.perform(get("/api/v1/dossiers")
+                        .with(reviewer())
+                        .param("applicantName", "Thanh"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(1))
                 .andExpect(jsonPath("$[0].applicantName").value("Dao Quoc Thanh"));
@@ -127,9 +144,15 @@ class DossierControllerTests {
 
     @Test
     void returnsEmptyListWhenNoDossiersMatch() throws Exception {
-        given(dossierService.getAllDossiers(eq("Unknown"), any(), eq(org.springframework.data.domain.Pageable.unpaged()))).willReturn(List.of());
+        given(dossierService.getAllDossiers(
+                eq("Unknown"),
+                any(),
+                eq(org.springframework.data.domain.Pageable.unpaged())
+        )).willReturn(List.of());
 
-        mockMvc.perform(get("/api/v1/dossiers").with(reviewer()).param("applicantName", "Unknown"))
+        mockMvc.perform(get("/api/v1/dossiers")
+                        .with(reviewer())
+                        .param("applicantName", "Unknown"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
     }
@@ -155,6 +178,7 @@ class DossierControllerTests {
                 0,
                 0
         );
+
         return new DossierResponse(
                 "APP-001",
                 "UNSECURED_SALARIED_LOAN",
