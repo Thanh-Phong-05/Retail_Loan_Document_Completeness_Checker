@@ -1,0 +1,313 @@
+{
+  "manifest_version": "1.0.0",
+  "project": "BANK-AI-07 - Retail Loan Document Completeness Checker",
+  "sprint": "Sprint 5",
+  "locked_at": "2026-12-23",
+  "branch": "develop",
+  "owner": "Nguyễn Thanh Phong (PO)",
+  "checksum_algorithm": "SHA-256",
+  "notes": "Khóa cấu trúc 11 kịch bản trình diễn (DEMO-01 -> DEMO-11) theo Phần 13 RFP. Các trường sha256 đang để trạng thái PENDING_LOCAL_HASH để nhóm chạy lệnh Get-FileHash trên máy local và điền mã băm thật trước khi đóng gói release/v1.0.",
+  "verification_command_powershell": "Get-ChildItem -Path 'docs/test-dataset' -Recurse -File | Get-FileHash -Algorithm SHA256 | Select-Object Path, Hash",
+  "scenarios": [
+    {
+      "demo_id": "DEMO-01",
+      "title": "Hồ sơ chuẩn đủ 4 giấy tờ (READY)",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo1_Chuan/",
+      "expected_status": "READY",
+      "owners": [
+        "Nguyễn Thanh Phong",
+        "Lê Minh Tân"
+      ],
+      "lock_status": "READY_TO_HASH",
+      "files": [
+        {
+          "path": "docs/test-dataset/Dataset_Bo1_Chuan/1_CCCD_NguyenVanA.pdf",
+          "size_bytes": 399284,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo1_Chuan/2_HopDongLaoDong_NguyenVanA.pdf",
+          "size_bytes": 55372,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo1_Chuan/3_SaoKeLuong_3Thang_NguyenVanA.pdf",
+          "size_bytes": 52717,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo1_Chuan/4_DonDangKyVay_NguyenVanA.pdf",
+          "size_bytes": 52849,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-02",
+      "title": "Thiếu mặt sau CCCD",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo2_Thieu_CCCD_Mat_Sau/",
+      "expected_status": "INCOMPLETE",
+      "owners": [
+        "Nguyễn Thanh Phong",
+        "Lê Minh Tân"
+      ],
+      "lock_status": "READY_TO_HASH",
+      "files": [
+        {
+          "path": "docs/test-dataset/Dataset_Bo2_Thieu_CCCD_Mat_Sau/1_CCCD_ThieuMatSau_NguyenVanA.pdf",
+          "size_bytes": 228631,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo2_Thieu_CCCD_Mat_Sau/2_HopDongLaoDong_NguyenVanA.pdf",
+          "size_bytes": 55372,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo2_Thieu_CCCD_Mat_Sau/3_SaoKeLuong_3Thang_NguyenVanA.pdf",
+          "size_bytes": 52717,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo2_Thieu_CCCD_Mat_Sau/4_DonDangKyVay_NguyenVanA.pdf",
+          "size_bytes": 52849,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-03",
+      "title": "Thiếu sao kê lương tháng 8",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo3_Thieu_Sao_Ke/",
+      "expected_status": "INCOMPLETE",
+      "owners": [
+        "Nguyễn Thanh Phong",
+        "Lê Minh Tân"
+      ],
+      "lock_status": "READY_TO_HASH",
+      "files": [
+        {
+          "path": "docs/test-dataset/Dataset_Bo3_Thieu_Sao_Ke/1_CCCD_NguyenVanA.pdf",
+          "size_bytes": 399284,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo3_Thieu_Sao_Ke/2_HopDongLaoDong_NguyenVanA.pdf",
+          "size_bytes": 55372,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo3_Thieu_Sao_Ke/3_SaoKeLuong_ThieuThang8_NguyenVanA.pdf",
+          "size_bytes": 50506,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo3_Thieu_Sao_Ke/4_DonDangKyVay_NguyenVanA.pdf",
+          "size_bytes": 52849,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-04",
+      "title": "Ảnh CCCD mờ / chất lượng thấp",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo4_File_Mo/",
+      "expected_status": "NEEDS_REVIEW",
+      "owners": [
+        "Nguyễn Thanh Phong",
+        "Lê Minh Tân"
+      ],
+      "lock_status": "READY_TO_HASH",
+      "files": [
+        {
+          "path": "docs/test-dataset/Dataset_Bo4_File_Mo/1_CCCD_MatTruoc_Mo.jpg",
+          "size_bytes": 22173,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo4_File_Mo/1_CCCD_Mo_NguyenVanA.pdf",
+          "size_bytes": 86737,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo4_File_Mo/2_HopDongLaoDong_NguyenVanA.pdf",
+          "size_bytes": 55372,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo4_File_Mo/3_SaoKeLuong_3Thang_NguyenVanA.pdf",
+          "size_bytes": 52717,
+          "sha256": "PENDING_LOCAL_HASH"
+        },
+        {
+          "path": "docs/test-dataset/Dataset_Bo4_File_Mo/4_DonDangKyVay_NguyenVanA.pdf",
+          "size_bytes": 52849,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-05",
+      "title": "Trang lạ trong PDF gộp",
+      "dataset_dir": "docs/test-dataset/DEMO-05_Trang_La/",
+      "expected_status": "NEEDS_REVIEW",
+      "owners": [
+        "Lê Minh Tân"
+      ],
+      "lock_status": "NEEDS_COPY_TO_TEST_DATASET",
+      "files": [
+        {
+          "path": "ai/classifier/sample/trang_la.pdf",
+          "size_bytes": 788564,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-06",
+      "title": "Tệp nghi ngờ / cách ly an toàn",
+      "dataset_dir": "docs/test-dataset/DEMO-06_Quarantine/",
+      "expected_status": "QUARANTINED",
+      "owners": [
+        "Đào Quốc Thanh"
+      ],
+      "lock_status": "NEEDS_FIXTURE",
+      "files": [
+        {
+          "path": "docs/testing/Sprint5-safe-intake.md",
+          "size_bytes": 7581,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-07",
+      "title": "Xung đột phiên bản đồng thời (409 Conflict)",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo1_Chuan/",
+      "expected_status": "IN_REVIEW",
+      "owners": [
+        "Lê Minh Đức"
+      ],
+      "lock_status": "REUSES_DEMO_01",
+      "files": [
+        {
+          "path": "docs/test-dataset/Dataset_Bo1_Chuan/1_CCCD_NguyenVanA.pdf",
+          "size_bytes": 399284,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-08",
+      "title": "Chặn tự duyệt ngoại lệ (403 Maker-Checker)",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo1_Chuan/",
+      "expected_status": "EXCEPTION_HOLD",
+      "owners": [
+        "Lê Trọng Phúc"
+      ],
+      "lock_status": "REUSES_DEMO_01_WITH_SEED",
+      "files": [
+        {
+          "path": "database/scripts/reset_demo_data.sql",
+          "size_bytes": null,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-09",
+      "title": "Chuyển STALE khi đổi chính sách",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo1_Chuan/",
+      "expected_status": "STALE",
+      "owners": [
+        "Lê Trọng Phúc"
+      ],
+      "lock_status": "REUSES_DEMO_01_WITH_SEED",
+      "files": [
+        {
+          "path": "docs/db/stale-v2-sqlserver-additive.sql",
+          "size_bytes": 3227,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-10",
+      "title": "AI gián đoạn (Manual Fallback / Degraded Mode)",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo4_File_Mo/",
+      "expected_status": "DEGRADED_FLOW",
+      "owners": [
+        "Lê Minh Đức"
+      ],
+      "lock_status": "REUSES_DEMO_04",
+      "files": [
+        {
+          "path": "docs/test-dataset/Dataset_Bo4_File_Mo/1_CCCD_Mo_NguyenVanA.pdf",
+          "size_bytes": 86737,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    },
+    {
+      "demo_id": "DEMO-11",
+      "title": "Xuất gói bằng chứng .zip ngoại tuyến",
+      "dataset_dir": "docs/test-dataset/Dataset_Bo1_Chuan/",
+      "expected_status": "SEALED_EXPORT",
+      "owners": [
+        "Đào Quốc Thanh"
+      ],
+      "lock_status": "REUSES_DEMO_01",
+      "files": [
+        {
+          "path": "docs/test-dataset/Dataset_Bo1_Chuan/1_CCCD_NguyenVanA.pdf",
+          "size_bytes": 399284,
+          "sha256": "PENDING_LOCAL_HASH"
+        }
+      ],
+      "checksum_bundle": {
+        "algorithm": "SHA-256",
+        "bundle_hash": "PENDING_LOCAL_HASH"
+      }
+    }
+  ]
+}
