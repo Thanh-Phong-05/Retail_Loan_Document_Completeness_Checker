@@ -126,7 +126,7 @@ public class ApiExceptionHandler {
 
     @ExceptionHandler(DataAccessException.class)
     ProblemDetail databaseFailure(DataAccessException exception) {
-        log.error("Database access error occurred: {}", exception.getClass().getSimpleName());
+        log.error("Database access error occurred", exception);
         return problem(HttpStatus.INTERNAL_SERVER_ERROR, "Database error",
                 "A database error occurred; please contact support", "DATABASE_ERROR");
     }

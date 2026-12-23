@@ -1,3 +1,4 @@
+
 package com.example.retail_loan_document_completeness_checker;
 
 import com.example.retail_loan_document_completeness_checker.controllers.ApiExceptionHandler;
@@ -237,13 +238,28 @@ class Cat03SecurityAndPiiMaskingTest {
 
     @Test
     void cat03_04_dossierListFiltersOutCrossLenderRecords() {
-        var service = Cat03ListFixture.service("LENDER_VCB", null,
+        var service = Cat03ListFixture.service(
+                "LENDER_VCB",
+                null,
                 app("APP-VCB", "LENDER_VCB", CompletenessStatus.REVIEW_NEEDED),
-                app("APP-BIDV", "LENDER_BIDV", CompletenessStatus.REVIEW_NEEDED));
-        var controller = new DossierController(service, mock(Validator.class), providerOf(null),
-                providerOf(null), mock(DossierFileAuthorizationService.class));
+                app("APP-BIDV", "LENDER_BIDV", CompletenessStatus.REVIEW_NEEDED)
+        );
+
+        var controller = new DossierController(
+                service,
+                mock(Validator.class),
+                providerOf(null),
+                providerOf(null),
+                mock(DossierFileAuthorizationService.class)
+        );
+
         List<DossierResponse> filtered = controller.getAllDossiers(
-                null, auth("reviewer_vcb", "ROLE_REVIEWER", "LENDER_VCB"), null, null);
+                null,
+                auth("reviewer_vcb", "ROLE_REVIEWER", "LENDER_VCB"),
+                null,
+                null
+        );
+
         assertEquals(1, filtered.size());
         assertEquals("APP-VCB", filtered.get(0).applicationId());
     }
@@ -327,8 +343,6 @@ class Cat03SecurityAndPiiMaskingTest {
         assertTrue(captor.getValue().getDetails().contains(SAMPLE_MASKED_CCCD));
         assertFalse(captor.getValue().getDetails().contains(SAMPLE_CCCD));
     }
-
-    // ==================== NHÓM B: MAKER-CHECKER & TỰ DUYỆT NGOẠI LỆ (07–11) ====================
 
     @Test
     void cat03_07_exceptionCreateBlocksStatutoryNationalId() {

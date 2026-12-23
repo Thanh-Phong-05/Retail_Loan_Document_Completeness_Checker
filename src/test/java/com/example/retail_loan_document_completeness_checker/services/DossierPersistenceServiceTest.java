@@ -1,3 +1,4 @@
+
 package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.dto.DocumentResponse;
@@ -16,6 +17,9 @@ import com.example.retail_loan_document_completeness_checker.repositories.AuditL
 import com.example.retail_loan_document_completeness_checker.repositories.DocumentFileRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import org.junit.jupiter.api.Test;
+import org.springframework.data.domain.Pageable;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -27,9 +31,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.any;
-import org.springframework.data.domain.Pageable;
-import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
-import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -49,13 +50,20 @@ class DossierPersistenceServiceTest {
                 documentFileRepository
         );
 
-        when(applicationRepository.findByIdForUpdate("APP-100")).thenReturn(Optional.empty());
+        when(applicationRepository.findByIdForUpdate("APP-100"))
+                .thenReturn(Optional.empty());
+
         when(dossierVersionRepository.findFirstByApplicationApplicationIdOrderByVersionNumberDesc("APP-100"))
                 .thenReturn(Optional.empty());
-        when(applicationRepository.save(any(Application.class))).thenAnswer(invocation -> invocation.getArgument(0));
-        when(auditLogRepository.save(any(AuditLog.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        when(applicationRepository.save(any(Application.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
+
+        when(auditLogRepository.save(any(AuditLog.class)))
+                .thenAnswer(invocation -> invocation.getArgument(0));
 
         StoredFile storedFile = mock(StoredFile.class);
+
         when(storedFile.fileId()).thenReturn("FILE-100");
         when(storedFile.originalFileName()).thenReturn("cccd.pdf");
         when(storedFile.storedFileName()).thenReturn("stored-cccd.pdf");
@@ -77,6 +85,7 @@ class DossierPersistenceServiceTest {
         assertEquals(1, response.documents().size());
 
         DocumentResponse doc = response.documents().get(0);
+
         assertEquals(DocStatus.PENDING, doc.status());
         assertNull(doc.reason());
     }
@@ -126,12 +135,15 @@ class DossierPersistenceServiceTest {
         result.setReason("Missing back side of National ID");
         result.setCreatedAt(Instant.now());
         result.setDocumentFile(document);
+
         document.getCompletenessResults().add(result);
 
         version.addDocument(document);
         application.addDossierVersion(version);
 
-        when(applicationRepository.findById("APP-101")).thenReturn(Optional.of(application));
+        when(applicationRepository.findById("APP-101"))
+                .thenReturn(Optional.of(application));
+
         when(dossierVersionRepository.findFirstByApplicationApplicationIdOrderByVersionNumberDesc("APP-101"))
                 .thenReturn(Optional.of(version));
 
@@ -139,7 +151,10 @@ class DossierPersistenceServiceTest {
 
         assertEquals(1, response.documents().size());
         assertEquals(DocStatus.MISSING_BACK_SIDE, response.documents().get(0).status());
-        assertEquals("Missing back side of National ID", response.documents().get(0).reason());
+        assertEquals(
+                "Missing back side of National ID",
+                response.documents().get(0).reason()
+        );
     }
 
     @Test
@@ -167,13 +182,27 @@ class DossierPersistenceServiceTest {
         latestVersion.setDossierVersionId("VER-202");
         latestVersion.setVersionNumber(2);
         latestVersion.setCreatedAt(Instant.parse("2026-12-03T08:00:00Z"));
+
         application.addDossierVersion(latestVersion);
 
-        when(dossierVersionRepository.findLatestVisible("LENDER_DEFAULT", null, "Phuc", Pageable.unpaged()))
-                .thenReturn(List.of(latestVersion));
-        var actor = new UsernamePasswordAuthenticationToken("staff", null,
-                List.of(new SimpleGrantedAuthority("ROLE_REVIEWER")));
-        List<DossierResponse> results = service.getAllLatest("  Phuc  ", actor, Pageable.unpaged());
+        when(dossierVersionRepository.findLatestVisible(
+                "LENDER_DEFAULT",
+                null,
+                "Phuc",
+                Pageable.unpaged()
+        )).thenReturn(List.of(latestVersion));
+
+        var actor = new UsernamePasswordAuthenticationToken(
+                "staff",
+                null,
+                List.of(new SimpleGrantedAuthority("ROLE_REVIEWER"))
+        );
+
+        List<DossierResponse> results = service.getAllLatest(
+                "  Phuc  ",
+                actor,
+                Pageable.unpaged()
+        );
 
         assertEquals(1, results.size());
         assertEquals("APP-200", results.get(0).applicationId());
@@ -195,11 +224,24 @@ class DossierPersistenceServiceTest {
                 documentFileRepository
         );
 
-        when(dossierVersionRepository.findLatestVisible("LENDER_DEFAULT", "owner", null, Pageable.unpaged()))
-                .thenReturn(List.of());
-        var actor = new UsernamePasswordAuthenticationToken("owner", null,
-                List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER")));
-        List<DossierResponse> results = service.getAllLatest(null, actor, Pageable.unpaged());
+        when(dossierVersionRepository.findLatestVisible(
+                "LENDER_DEFAULT",
+                "owner",
+                null,
+                Pageable.unpaged()
+        )).thenReturn(List.of());
+
+        var actor = new UsernamePasswordAuthenticationToken(
+                "owner",
+                null,
+                List.of(new SimpleGrantedAuthority("ROLE_CUSTOMER"))
+        );
+
+        List<DossierResponse> results = service.getAllLatest(
+                null,
+                actor,
+                Pageable.unpaged()
+        );
 
         assertEquals(0, results.size());
     }

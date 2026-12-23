@@ -37,4 +37,19 @@ public interface DossierVersionRepository extends JpaRepository<DossierVersion, 
             String applicationId,
             int versionNumber
     );
+
+    @Query("""
+            select version
+            from DossierVersion version
+            join fetch version.application application
+            where application.applicationId in :applicationIds
+              and version.versionNumber = (
+                  select max(latest.versionNumber)
+                  from DossierVersion latest
+                  where latest.application.applicationId = application.applicationId
+              )
+            """)
+    List<DossierVersion> findLatestVersionsByApplicationIds(
+            @Param("applicationIds") List<String> applicationIds
+    );
 }
