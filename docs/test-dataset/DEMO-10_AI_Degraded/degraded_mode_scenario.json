@@ -1,0 +1,8 @@
+{
+  "demo_id": "DEMO-10",
+  "scenario": "AI service unavailable -> Manual Fallback",
+  "base_dataset": "docs/test-dataset/Dataset_Bo4_File_Mo/",
+  "fault_injection": "Stop AI container or set AI timeout to 100ms",
+  "expected_ui_banner": "AiDegradedModeBanner",
+  "expected_flow": "DEGRADED_FLOW (allow manual entry without blocking officer)"
+}

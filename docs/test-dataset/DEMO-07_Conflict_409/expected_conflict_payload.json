@@ -1,0 +1,16 @@
+{
+  "demo_id": "DEMO-07",
+  "scenario": "Concurrent edit conflict (409 Conflict)",
+  "base_dataset": "docs/test-dataset/Dataset_Bo1_Chuan/",
+  "session_a": {
+    "action": "PATCH /api/dossiers/DEMO-07/verify",
+    "expectedVersion": 1,
+    "expected_http": 200
+  },
+  "session_b": {
+    "action": "PATCH /api/dossiers/DEMO-07/verify",
+    "expectedVersion": 1,
+    "expected_http": 409,
+    "expected_error": "VERSION_CONFLICT"
+  }
+}

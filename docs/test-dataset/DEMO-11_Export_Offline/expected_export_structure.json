@@ -1,0 +1,12 @@
+{
+  "demo_id": "DEMO-11",
+  "scenario": "Offline sealed evidence export (.zip)",
+  "source_dossier": "DEMO-01",
+  "expected_archive_entries": [
+    "manifest.json",
+    "dossier_snapshot.json",
+    "verification_summary.csv",
+    "evidence_report.pdf"
+  ],
+  "integrity_check": "Verify SHA-256 checksums inside manifest.json match extracted files"
+}

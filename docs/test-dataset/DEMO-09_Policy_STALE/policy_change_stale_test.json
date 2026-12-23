@@ -1,0 +1,9 @@
+{
+  "demo_id": "DEMO-09",
+  "scenario": "Policy update marks dossier STALE",
+  "initial_policy_version": "POLICY-v1.0",
+  "updated_policy_version": "POLICY-v2.0",
+  "expected_status_before": "READY",
+  "expected_status_after": "STALE",
+  "expected_confirm_http_when_stale": 409
+}

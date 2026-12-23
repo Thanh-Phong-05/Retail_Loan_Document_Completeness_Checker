@@ -1,0 +1,16 @@
+{
+  "demo_id": "DEMO-08",
+  "scenario": "Maker-Checker self-approval block (403 Forbidden)",
+  "maker_account": "officer_maker_demo",
+  "checker_account": "manager_checker_demo",
+  "negative_test": {
+    "actor": "officer_maker_demo",
+    "action": "APPROVE_EXCEPTION",
+    "expected_http": 403
+  },
+  "positive_test": {
+    "actor": "manager_checker_demo",
+    "action": "APPROVE_EXCEPTION",
+    "expected_http": 200
+  }
+}
