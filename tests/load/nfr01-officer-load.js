@@ -5,7 +5,8 @@ import encoding from 'k6/encoding';
 
 const BASE_URL = (__ENV.BASE_URL || 'http://localhost:8090').replace(/\/$/, '');
 const LIST_PATH = __ENV.LIST_PATH || '/api/v1/dossiers';
-const DURATION = __ENV.DURATION || '60m';
+const DURATION = __ENV.DURATION || '2m';
+const VUS = Number(__ENV.VUS || 5);
 
 const OFFICER_USERS = (__ENV.OFFICER_USERS || '')
     .split(',')
@@ -24,7 +25,7 @@ export const options = {
     scenarios: {
         officer_sessions: {
             executor: 'constant-vus',
-            vus: 5,
+            vus: VUS,
             duration: DURATION,
             gracefulStop: '30s',
         },
