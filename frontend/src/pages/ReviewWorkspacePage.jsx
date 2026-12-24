@@ -33,6 +33,7 @@ import ThreeLayerVerificationTable from "../components/ThreeLayerVerificationTab
 import VersionConflictBanner from "../components/VersionConflictBanner";
 import {
   detectAiDegradedState,
+  getQuarantinedItems,
   parseConflictError,
 } from "../utils/conflictAndFallback";
 import {
@@ -506,9 +507,15 @@ export default function ReviewWorkspacePage() {
     [dossier]
   );
 
+  const quarantineInfo = useMemo(
+    () => getQuarantinedItems(dossier),
+    [dossier]
+  );
+
   // Track elapsed PENDING seconds to auto-detect AI outage (OPS-01 Manual Fallback)
+  // Pause timer when batch has QUARANTINED files because Backend intentionally skips OCR.
   useEffect(() => {
-    if (!hasPendingOcr) {
+    if (!hasPendingOcr || quarantineInfo.hasQuarantined) {
       setPendingElapsedSeconds(0);
       return undefined;
     }
@@ -516,7 +523,7 @@ export default function ReviewWorkspacePage() {
       setPendingElapsedSeconds((s) => s + 1);
     }, 1000);
     return () => window.clearInterval(secTimer);
-  }, [hasPendingOcr]);
+  }, [hasPendingOcr, quarantineInfo.hasQuarantined]);
 
   const aiDegradedState = useMemo(
     () =>
@@ -529,14 +536,16 @@ export default function ReviewWorkspacePage() {
     [dossier, fieldsError, pendingElapsedSeconds, manualFallbackEnabled]
   );
 
-  // Auto-refresh every 3s while AI/OCR is still processing uploaded files
+  // Auto-refresh every 3s while AI/OCR is still processing uploaded files (skip when quarantined)
   useEffect(() => {
-    if (!applicationId || !hasPendingOcr) return undefined;
+    if (!applicationId || !hasPendingOcr || quarantineInfo.hasQuarantined) {
+      return undefined;
+    }
     const timer = window.setInterval(() => {
       fetchDossierDetail(applicationId).catch(() => {});
     }, 3000);
     return () => window.clearInterval(timer);
-  }, [applicationId, hasPendingOcr]);
+  }, [applicationId, hasPendingOcr, quarantineInfo.hasQuarantined]);
 
   const checklistItems = useMemo(() => {
     if (!dossier) return [];
@@ -1111,6 +1120,38 @@ export default function ReviewWorkspacePage() {
             <span>
               <strong>STALE — Cần rà soát lại:</strong> Xác nhận sẵn sàng ở phiên bản trước đã hết hiệu lực do hồ sơ vừa cập nhật phiên bản mới (v{dossier.version}). Bản ghi xác nhận lịch sử vẫn được giữ nguyên để kiểm toán.
             </span>
+          </div>
+        )}
+
+        {quarantineInfo.hasQuarantined && (
+          <div
+            role="alert"
+            className="rounded-xl border-2 border-rose-300 bg-rose-50 px-4 py-3.5 flex flex-col gap-2 text-[12px] text-rose-950"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              <AlertTriangle className="size-4 text-rose-600 shrink-0" aria-hidden="true" />
+              <strong className="text-[13px] font-semibold text-rose-950">
+                Đã tạm dừng OCR vì lô có tệp bị cách ly — vui lòng nộp lại đủ bộ tệp sạch
+              </strong>
+              <span className="px-1.5 py-0.5 rounded bg-rose-100 border border-rose-200 font-mono text-[10px] font-semibold text-rose-800">
+                QUARANTINED ({quarantineInfo.count})
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-rose-800">
+              {dossier.inventory && (
+                <span>
+                  Tiếp nhận hợp lệ: <strong>{dossier.inventory.receivedCount}/{dossier.inventory.declaredCount}</strong> tệp.
+                </span>
+              )}
+              {quarantineInfo.items.map((item, idx) => (
+                <span
+                  key={item.clientFileId || item.fileId || idx}
+                  className="px-2 py-0.5 rounded bg-white border border-rose-200 font-mono text-[10px] text-rose-700"
+                >
+                  {item.reasonCode || "QUARANTINED"}
+                </span>
+              ))}
+            </div>
           </div>
         )}
 
