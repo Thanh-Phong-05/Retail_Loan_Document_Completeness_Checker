@@ -4,6 +4,7 @@
 **Giai đoạn:** Sprint 5 — Tích hợp Đầu-Cuối, Bảo mật & Kiểm thử Chịu tải (27/12/2026 – 03/01/2027)  
 **Người thực hiện:** Đặng Khánh Hợp (Điều phối Quy trình & Scrum Master)  
 **Người kiểm duyệt:** Nguyễn Thanh Phong (Product Owner)  
+**Người kiểm duyệt (Product Owner)** | Nguyễn Thanh Phong | Đồng ý | 25/12/2026 | Đã rà soát kết quả drill ngày 22/12/2026 (`RTO = 58s`, `MATCH = 100%`, `PII = 0`). Duyệt bàn giao bước đầu; yêu cầu hoàn tất merge các PR nhóm (gồm chốt `reset_demo_data.sql`) trước `01/01/2027` để cắt `release/v1.0`. |
 **Nhánh làm việc:** `feat/hop-sprint5-restore-reconcile` (tách từ `develop` @ `888d412`)  
 **Tham chiếu RFP:** `OPS-02`, `OPS-04`, `NFR-05`, `CAM-07`, `CAT-04`, `ARC-07`
 
