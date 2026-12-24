@@ -52,6 +52,114 @@ public final class ConfirmEligibilityService {
         return combine(combine(result, evaluateSnapshot(snapshot)), evaluateChecklist(checklist));
     }
 
+    String explainNotEligible(VersionFacts versions, SnapshotFacts snapshot, ChecklistFacts checklist) {
+        if (versions == null || snapshot == null || checklist == null) {
+            return "Verified review facts do not permit confirmation";
+        }
+        List<String> reasons = new ArrayList<>();
+
+        if (!invalid(versions.dossierVersion()) && !invalid(versions.latestVersion())
+                && !versions.dossierVersion().equals(versions.latestVersion())) {
+            reasons.add("Phiên bản hồ sơ không phải bản mới nhất");
+        }
+        if (!invalid(versions.dossierVersion()) && !invalid(versions.evaluationVersion())
+                && !versions.dossierVersion().equals(versions.evaluationVersion())) {
+            reasons.add("Phiên bản đánh giá không khớp phiên bản hồ sơ");
+        }
+
+        if (!blank(versions.applicationId()) && !blank(snapshot.applicationId()) && !blank(checklist.applicationId())
+                && (!versions.applicationId().equals(snapshot.applicationId())
+                || !versions.applicationId().equals(checklist.applicationId()))) {
+            reasons.add("Mã hồ sơ giữa bản chụp và checklist không khớp");
+        }
+        if (!invalid(versions.dossierVersion()) && !invalid(snapshot.dossierVersion()) && !invalid(checklist.dossierVersion())
+                && (!versions.dossierVersion().equals(snapshot.dossierVersion())
+                || !versions.dossierVersion().equals(checklist.dossierVersion()))) {
+            reasons.add("Phiên bản giữa bản chụp và checklist không khớp");
+        }
+        if (!blank(snapshot.manifestHash()) && !blank(checklist.evaluatedManifestHash())
+                && !snapshot.manifestHash().equals(checklist.evaluatedManifestHash())) {
+            reasons.add("Bản chụp (manifestHash) không khớp checklist đã đánh giá");
+        }
+        if (!blank(snapshot.contextVersion()) && !blank(checklist.evaluatedContextVersion())
+                && !snapshot.contextVersion().equals(checklist.evaluatedContextVersion())) {
+            reasons.add("Ngữ cảnh đánh giá (contextVersion) không khớp bản chụp");
+        }
+
+        if (snapshot.importTime() != null && snapshot.asOf() != null && snapshot.evidenceValidUntil() != null
+                && (snapshot.asOf().isBefore(snapshot.importTime()) || snapshot.asOf().isAfter(snapshot.evidenceValidUntil()))) {
+            reasons.add("Bằng chứng thẩm định đã hết hạn hoặc thời điểm đánh giá không hợp lệ");
+        }
+        if (Boolean.FALSE.equals(snapshot.manifestProcessingComplete())) {
+            reasons.add("Còn file đang PENDING chưa được phân loại và duyệt thủ công");
+        }
+        if (Boolean.FALSE.equals(snapshot.criticalFieldsVerified())) {
+            reasons.add("Chưa hoàn tất xác minh 3 lớp trường dữ liệu (hoặc chưa có trường trích xuất nào)");
+        }
+        if (Boolean.FALSE.equals(snapshot.snapshotAttested())) {
+            reasons.add("Chưa niêm phong bản chụp SHA-256 (bấm Niêm phong) hoặc dữ liệu đã thay đổi sau khi niêm phong");
+        }
+        if (Boolean.FALSE.equals(snapshot.noKnownSourceChange())) {
+            reasons.add("Hồ sơ có thay đổi nguồn (STALE) hoặc ngoại lệ đã duyệt bị hết hạn");
+        }
+
+        if (checklist.requirements() != null) {
+            List<String> reqReasons = new ArrayList<>();
+            for (RequirementFact fact : checklist.requirements()) {
+                if (fact == null || blank(fact.requirementId()) || fact.applicability() == null
+                        || fact.applicability() == Applicability.UNKNOWN || fact.exceptionState() == null
+                        || fact.exceptionState() == ExceptionState.UNKNOWN) {
+                    continue;
+                }
+                String id = fact.requirementId();
+                if (fact.exceptionState() == ExceptionState.UNRESOLVED) {
+                    if ("EXCEPTION_APPROVAL_GATE".equals(id)) {
+                        reqReasons.add("Còn yêu cầu ngoại lệ đang chờ duyệt");
+                    } else if (id.startsWith("EXPIRED_EXCEPTION_")) {
+                        reqReasons.add("Ngoại lệ đã hết hạn (" + id + ")");
+                    } else {
+                        reqReasons.add("Ngoại lệ chưa được xử lý (" + id + ")");
+                    }
+                    continue;
+                }
+                if (fact.exceptionState() == ExceptionState.EXPIRED) {
+                    reqReasons.add("Ngoại lệ đã hết hạn (" + id + ")");
+                    continue;
+                }
+                if (fact.exceptionState() == ExceptionState.UNAUTHORIZED) {
+                    reqReasons.add("Ngoại lệ chưa được ủy quyền (" + id + ")");
+                    continue;
+                }
+                if (fact.exceptionState() == ExceptionState.VALID_AUTHORIZED
+                        || fact.applicability() == Applicability.APPROVED_NOT_APPLICABLE) {
+                    continue;
+                }
+                if (fact.evidenceState() == null || fact.evidenceState() == EvidenceState.UNKNOWN
+                        || fact.evidenceState() == EvidenceState.ACCEPTED) {
+                    continue;
+                }
+                if (fact.evidenceState() == EvidenceState.MISSING) {
+                    reqReasons.add("Thiếu chứng từ (" + id + ")");
+                } else if (fact.evidenceState() == EvidenceState.PENDING) {
+                    reqReasons.add("File " + id + " đang PENDING chưa phân loại/duyệt");
+                } else if (fact.evidenceState() == EvidenceState.UNVERIFIED) {
+                    reqReasons.add("File " + id + " chưa được cán bộ chấp nhận hoặc còn UNKNOWN");
+                } else if (fact.evidenceState() == EvidenceState.FAILED) {
+                    reqReasons.add("File " + id + " không hợp lệ hoặc bị từ chối");
+                }
+            }
+            int limit = Math.min(reqReasons.size(), 5);
+            for (int i = 0; i < limit; i++) {
+                reasons.add(reqReasons.get(i));
+            }
+            if (reqReasons.size() > limit) {
+                reasons.add("còn " + (reqReasons.size() - limit) + " mục khác");
+            }
+        }
+
+        return reasons.isEmpty() ? "Verified review facts do not permit confirmation" : String.join("; ", reasons);
+    }
+
     private Decision evaluateBindings(VersionFacts versions, SnapshotFacts snapshot, ChecklistFacts checklist) {
         if (versions == null || snapshot == null || checklist == null
                 || blank(versions.applicationId()) || invalid(versions.dossierVersion())

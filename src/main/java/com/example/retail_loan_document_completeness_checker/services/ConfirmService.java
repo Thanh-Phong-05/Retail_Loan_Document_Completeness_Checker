@@ -144,7 +144,7 @@ public class ConfirmService {
         }
         if (decision == ConfirmEligibilityService.Decision.NOT_ELIGIBLE) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_NOT_ELIGIBLE", "Dossier not eligible",
-                    "Verified review facts do not permit confirmation");
+                    eligibility.explainNotEligible(versionFacts, reviewed.snapshot(), reviewed.checklist()));
         }
         if (Instant.now().isAfter(reviewed.snapshot().evidenceValidUntil())) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_REVIEW_EXPIRED", "Review snapshot expired",

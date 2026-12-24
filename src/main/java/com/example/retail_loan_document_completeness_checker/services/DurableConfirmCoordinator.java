@@ -198,15 +198,16 @@ public class DurableConfirmCoordinator {
             throw failure(HttpStatus.SERVICE_UNAVAILABLE, "CONFIRM_FACTS_UNAVAILABLE",
                     "Authoritative review facts are unavailable");
         }
-        var decision = eligibility.evaluate(new ConfirmEligibilityService.VersionFacts(
-                        applicationId, version, version, reviewed.evaluationVersion()),
-                reviewed.snapshot(), reviewed.checklist());
+        var versionFacts = new ConfirmEligibilityService.VersionFacts(
+                applicationId, version, version, reviewed.evaluationVersion());
+        var decision = eligibility.evaluate(versionFacts, reviewed.snapshot(), reviewed.checklist());
         if (decision != ConfirmEligibilityService.Decision.ELIGIBLE) {
-            throw failure(decision == ConfirmEligibilityService.Decision.NOT_ELIGIBLE
-                            ? HttpStatus.CONFLICT : HttpStatus.SERVICE_UNAVAILABLE,
-                    decision == ConfirmEligibilityService.Decision.NOT_ELIGIBLE
-                            ? "DOSSIER_NOT_ELIGIBLE" : "CONFIRM_FACTS_UNAVAILABLE",
-                    "Review evidence does not establish confirmation eligibility");
+            boolean notEligible = decision == ConfirmEligibilityService.Decision.NOT_ELIGIBLE;
+            throw failure(notEligible ? HttpStatus.CONFLICT : HttpStatus.SERVICE_UNAVAILABLE,
+                    notEligible ? "DOSSIER_NOT_ELIGIBLE" : "CONFIRM_FACTS_UNAVAILABLE",
+                    notEligible
+                            ? eligibility.explainNotEligible(versionFacts, reviewed.snapshot(), reviewed.checklist())
+                            : "Review evidence does not establish confirmation eligibility");
         }
         if (Instant.now().isAfter(reviewed.snapshot().evidenceValidUntil())) {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_REVIEW_EXPIRED", "Review evidence expired");
