@@ -85,6 +85,25 @@ const OUTAGE_KEYWORDS = [
   "không kết nối",
 ];
 
+export function getQuarantinedItems(dossier) {
+  const inventoryItems = Array.isArray(dossier?.inventory?.items)
+    ? dossier.inventory.items.filter(
+        (item) => String(item?.state || "").toUpperCase() === "QUARANTINED"
+      )
+    : [];
+  const docItems = Array.isArray(dossier?.documents)
+    ? dossier.documents.filter(
+        (doc) => String(doc?.status || "").toUpperCase() === "QUARANTINED"
+      )
+    : [];
+  const items = inventoryItems.length > 0 ? inventoryItems : docItems;
+  return {
+    hasQuarantined: items.length > 0,
+    count: items.length,
+    items,
+  };
+}
+
 export function detectAiDegradedState({
   dossier,
   fieldsError = null,
@@ -98,6 +117,16 @@ export function detectAiDegradedState({
       autoDetected: false,
       reason:
         "Cán bộ đã bật chế độ rà soát thủ công (Manual Fallback). Xem PDF và xác minh thủ công vẫn hoạt động đầy đủ.",
+    };
+  }
+
+  // When Backend intentionally skips OCR because the batch has QUARANTINED file(s),
+  // never falsely label AI/OCR as degraded/outage.
+  if (getQuarantinedItems(dossier).hasQuarantined) {
+    return {
+      isDegraded: false,
+      autoDetected: false,
+      reason: null,
     };
   }
 
