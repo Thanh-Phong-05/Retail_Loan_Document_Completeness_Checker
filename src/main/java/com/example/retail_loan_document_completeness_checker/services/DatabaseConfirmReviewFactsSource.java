@@ -100,7 +100,8 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
 
         boolean manifestProcessingComplete = documents != null
                 && !documents.isEmpty()
-                && documents.stream().noneMatch(d -> d.getStatus() == DocStatus.PENDING);
+                && documents.stream().allMatch(d ->
+                d != null && (d.getStatus() != DocStatus.PENDING || isManuallyAccepted(d)));
         boolean noKnownSourceChange = application.getCompletenessStatus() != CompletenessStatus.STALE;
 
         ExtractedFieldVerificationRepository fieldRepo = fieldRepositories != null ? fieldRepositories.getIfAvailable() : null;
@@ -248,14 +249,25 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
                 && LenderContextResolver.sameLender(appLender, f.getLenderId()));
     }
 
-    private ConfirmEligibilityService.RequirementFact toRequirementFact(DocumentFile document) {
+    private static boolean isManuallyAccepted(DocumentFile document) {
+        if (document == null) {
+            return false;
+        }
         DocType effectiveType = document.getReviewerOverrideDocType() != null
                 ? document.getReviewerOverrideDocType()
                 : document.getDocType();
         boolean classified = effectiveType != null && effectiveType != DocType.UNKNOWN;
         boolean reviewerAccepted = "ACCEPTED".equalsIgnoreCase(document.getReviewerDecision());
-        boolean reviewerRejected = "REJECTED".equalsIgnoreCase(document.getReviewerDecision());
         boolean hasFileId = document.getFileId() != null && !document.getFileId().isBlank();
+        return classified && reviewerAccepted && hasFileId;
+    }
+
+    private ConfirmEligibilityService.RequirementFact toRequirementFact(DocumentFile document) {
+        DocType effectiveType = document.getReviewerOverrideDocType() != null
+                ? document.getReviewerOverrideDocType()
+                : document.getDocType();
+        boolean classified = effectiveType != null && effectiveType != DocType.UNKNOWN;
+        boolean reviewerRejected = "REJECTED".equalsIgnoreCase(document.getReviewerDecision());
 
         if (reviewerRejected) {
             return new ConfirmEligibilityService.RequirementFact(
@@ -268,7 +280,7 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
             );
         }
 
-        if (classified && reviewerAccepted && hasFileId) {
+        if (isManuallyAccepted(document)) {
             return new ConfirmEligibilityService.RequirementFact(
                     document.getFileId(),
                     ConfirmEligibilityService.Applicability.APPLICABLE,
