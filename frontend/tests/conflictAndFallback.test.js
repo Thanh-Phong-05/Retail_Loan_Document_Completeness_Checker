@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   detectAiDegradedState,
+  getQuarantinedItems,
   parseConflictError,
 } from "../src/utils/conflictAndFallback.js";
 
@@ -65,6 +66,45 @@ test("detectAiDegradedState stays false when AI results are healthy", () => {
   const state = detectAiDegradedState({
     dossier: { documents: [{ fileId: "f1", status: "VALID", reason: "Đạt yêu cầu" }] },
     pendingElapsedSeconds: 0,
+  });
+  assert.equal(state.isDegraded, false);
+});
+
+test("getQuarantinedItems detects QUARANTINED items in dossier.inventory", () => {
+  const dossier = {
+    documents: [{ fileId: "f1", status: "PENDING" }],
+    inventory: {
+      batchId: "b1",
+      declaredCount: 2,
+      receivedCount: 1,
+      items: [
+        { clientFileId: "c1", state: "RECEIVED", reasonCode: null },
+        { clientFileId: "c2", state: "QUARANTINED", reasonCode: "ENCRYPTED_PDF" },
+      ],
+    },
+  };
+  const info = getQuarantinedItems(dossier);
+  assert.equal(info.hasQuarantined, true);
+  assert.equal(info.count, 1);
+  assert.equal(info.items[0].reasonCode, "ENCRYPTED_PDF");
+});
+
+test("detectAiDegradedState does NOT trigger Degraded Mode when batch has QUARANTINED files", () => {
+  const dossier = {
+    documents: [{ fileId: "f1", status: "PENDING" }],
+    inventory: {
+      batchId: "b1",
+      declaredCount: 2,
+      receivedCount: 1,
+      items: [
+        { clientFileId: "c1", state: "RECEIVED", reasonCode: null },
+        { clientFileId: "c2", state: "QUARANTINED", reasonCode: "ACTIVE_CONTENT_BLOCKED" },
+      ],
+    },
+  };
+  const state = detectAiDegradedState({
+    dossier,
+    pendingElapsedSeconds: 60,
   });
   assert.equal(state.isDegraded, false);
 });
