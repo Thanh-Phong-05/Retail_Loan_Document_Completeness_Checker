@@ -1,50 +1,149 @@
-# Cau truc JSON phan hoi AI/OCR (`POST /api/ai/analyze` va `/api/ai/analyze-upload`) - SPRINT 4, UNIT AI/OCR
+# Cấu trúc JSON phản hồi AI/OCR (`POST /api/ai/analyze` và `/api/ai/analyze-upload`)
 
-Chua thong nhat voi Backend (Le Trong Phuc): ten truong ben duoi la **hop dong giua AI va `ExtractedFields`**.
+**Phiên bản:** Sprint 5–6, nhánh `develop` / `release/v1.0`  
+**Đơn vị:** UNIT AI/OCR (Lê Minh Tân)  
+**Đồng bộ với:** `ai/classifier/app.py` và `ai/classifier/field_extractor.py`.
 
-Them vao `results[]` hien co (cac truong cu **giu nguyen**, truong moi la tuy chon nen client cu khong bi anh huong):
-- `results[].pages[]`: them `pageHash`, `isDuplicate`, `duplicateOf`, `duplicateReason`, `segmentIndex`.
-- `results[].segments[]`: moi.
-- Neu module trich xuat loi, `segments = null` va ket qua cu van tra binh thuong.
+## 1. Tổng quan phản hồi
+
+API trả về `AnalyzeResponse` gồm:
+- `applicationId`, `dossierVersion`
+- `results[]`: danh sách `OcrFileResult` cho từng tệp.
+
+### Các trường của `OcrFileResult`
+
+| Trường | Kiểu | Ghi chú |
+|---|---|---|
+| `fileId`, `fileName` | string | Định danh tệp |
+| `sha256` | string \| null | Mã băm tệp |
+| `fileStatus` | enum | `PENDING`, `VALID`, `MISSING_BACK_SIDE`, `BLURRY`, `PERIOD_GAP`, `MISSING_SIGNATURE`, `ENCRYPTED`, `CORRUPT`, `UNSUPPORTED`, `UNKNOWN`, `TIMEOUT` |
+| `missingPeriod` | string \| null | Kỳ sao kê còn thiếu |
+| `pageAnchor` | int \| null | Trang bắt đầu (1-based) |
+| `reason` | string | Diễn giải trạng thái |
+| `pages[]` | mảng `OcrPageResult` | Kết quả từng trang |
+| `error` | string \| null | Mã lỗi kỹ thuật |
+| `reviewHint` | string \| null | Gợi ý cần cán bộ kiểm tra tay |
+| `signatureHintOnly` | bool \| null | `true` nếu chỉ gợi ý chữ ký, không khẳng định |
+| `segments[]` | mảng \| null | Các đoạn tài liệu sau khi tách PDF hỗn hợp |
+
+### Cấu trúc `pages[]` (`OcrPageResult`)
+
+| Trường | Kiểu | Ghi chú |
+|---|---|---|
+| `pageAnchor` | int | Số trang (1-based) |
+| `documentClass` | enum | `NATIONAL_ID`, `LABOR_CONTRACT`, `BANK_STATEMENT`, `LOAN_APPLICATION`, `UNKNOWN` |
+| `confidence` | float | Độ tin cậy phân loại (0–1) |
+| `matchedKeywords` | string[] | Từ khóa khớp |
+| `ocrUsed` | bool | `true` nếu trang phải OCR |
+| `needsReview` | bool | `true` nếu cần cán bộ rà soát |
+| `pageHash` | string \| null | SHA-256 nội dung trang (chống trùng) |
+| `isDuplicate` | bool \| null | Trang trùng lặp |
+| `duplicateOf` | int \| null | Trang gốc bị trùng |
+| `duplicateReason` | string \| null | `EXACT`, `FUZZY`, `ROWS` |
+| `segmentIndex` | int \| null | Chỉ mục đoạn chứa trang |
+
+### Cấu trúc `segments[]`
+
+| Trường | Kiểu | Ghi chú |
+|---|---|---|
+| `documentClass` | enum | Loại tài liệu của đoạn |
+| `pageStart`, `pageEnd` | int | Trang bắt đầu/kết thúc (1-based) |
+| `pageCount` | int | Số trang |
+| `inheritedPages` | int[] | Trang `UNKNOWN` được kế thừa lớp |
+| `duplicatePages` | int[] | Trang trùng trong đoạn |
+| `statementMonths` | string[] | Các kỳ sao kê (`YYYY-MM`) |
+| `needsReview` | bool | Cần rà soát |
+| `splitFile` | string \| null | Tên PDF đã tách (nếu có) |
+| `fields[]` | mảng `FieldResult` | Tối đa 15 trường trọng yếu |
+
+## 2. 15 trường trọng yếu (`FieldResult`)
+
+Mỗi trường gồm:
+`field`, `pageAnchor`, `raw_value`, `normalized_value`, `verified_value`, `confidence`, `needsReview`, `issue`.
+
+| Loại giấy tờ | Các trường |
+|---|---|
+| `NATIONAL_ID` | `id_number`, `full_name`, `date_of_birth`, `date_of_expiry` |
+| `LABOR_CONTRACT` | `employer_name`, `full_name`, `contract_type`, `monthly_salary`, `contract_end_date`, `signature_hint` |
+| `BANK_STATEMENT` | `account_number`, `period_from`, `period_to` |
+| `LOAN_APPLICATION` | `full_name`, `loan_amount`, `loan_term_months`, `loan_purpose`, `signature_hint` |
+
+Quy tắc chuẩn hóa:
+- `id_number`, `account_number`: luôn lưu dạng **string** để giữ số `0` đầu; `account_number` chỉ giữ 4 số cuối (`******5678`), kể cả `raw_value`.
+- Ngày: `YYYY-MM-DD`. Tiền (`monthly_salary`, `loan_amount`): số nguyên VND.
+- `signature_hint`: chỉ là gợi ý từ khóa, luôn `needsReview=true`, cán bộ phải mở trang cuối kiểm tra.
+- Trường mờ/không chắc chắn: `normalized_value = null`, `needsReview = true`, giữ `raw_value` để cán bộ đối chiếu, **không tự đoán**.
+- `verified_value` **luôn `null`** từ AI (chỉ cán bộ thẩm định mới được điền).
+
+## 3. Ví dụ JSON thực tế
+
+### 3.1. File chuẩn (CCCD đọc rõ, tách PDF hỗn hợp)
 
 ```json
 {
-  "pages": [{
-    "pageAnchor": 3, "pageHash": "sha256-noi-dung-trang", "documentClass": "BANK_STATEMENT",
-    "ocrUsed": false, "confidence": 0.62, "needsReview": false,
-    "isDuplicate": true, "duplicateOf": 1, "duplicateReason": "EXACT|FUZZY|ROWS", "segmentIndex": 0
-  }],
-  "segments": [{
-    "documentClass": "BANK_STATEMENT", "pageStart": 1, "pageEnd": 3, "pageCount": 3,
-    "inheritedPages": [], "duplicatePages": [3], "statementMonths": ["2026-07", "2026-08"],
-    "needsReview": true, "splitFile": "ho_so_part01_BANK_STATEMENT_p1-3.pdf",
-    "fields": [{
-      "field": "id_number", "pageAnchor": 1,
-      "raw_value": "079O99OO1234", "normalized_value": null, "verified_value": null,
-      "confidence": 0.0, "needsReview": true, "issue": "id_number_ocr_ambiguous"
-    }]
-  }]
+  "applicationId": "APP-2026-007",
+  "dossierVersion": 1,
+  "results": [
+    {
+      "fileId": "upload-1",
+      "fileName": "bo_ho_so_day_du.pdf",
+      "sha256": "88d64fe313a6315f4620e3e609c8bb4d7ce0bbdf61dc6354892b22d0eb07f460",
+      "fileStatus": "VALID",
+      "missingPeriod": null,
+      "pageAnchor": 1,
+      "reason": "Tài liệu đạt các kiểm tra hiện có.",
+      "error": null,
+      "reviewHint": null,
+      "signatureHintOnly": null,
+      "pages": [
+        {
+          "pageAnchor": 1,
+          "documentClass": "NATIONAL_ID",
+          "confidence": 0.929,
+          "matchedKeywords": ["citizen identity card", "cccd"],
+          "ocrUsed": false,
+          "needsReview": false,
+          "pageHash": "7bd49342cee23eb17af32bc9bc4e9e99f09bfdd2ee2c3e5975680be7974ef543",
+          "isDuplicate": false,
+          "duplicateOf": null,
+          "duplicateReason": null,
+          "segmentIndex": 0
+        }
+      ],
+      "segments": [
+        {
+          "documentClass": "NATIONAL_ID",
+          "pageStart": 1,
+          "pageEnd": 2,
+          "pageCount": 2,
+          "inheritedPages": [],
+          "duplicatePages": [],
+          "statementMonths": [],
+          "needsReview": false,
+          "fields": [
+            {
+              "field": "id_number",
+              "pageAnchor": 1,
+              "raw_value": "079099001234",
+              "normalized_value": "079099001234",
+              "verified_value": null,
+              "confidence": 0.9,
+              "needsReview": false,
+              "issue": null
+            },
+            {
+              "field": "date_of_birth",
+              "pageAnchor": 1,
+              "raw_value": "15/05/1995",
+              "normalized_value": "1995-05-15",
+              "verified_value": null,
+              "confidence": 0.9,
+              "needsReview": false,
+              "issue": null
+            }
+          ]
+        }
+      ]
+    }
+  ]
 }
-```
-
-## 15 truong (field)
-| Loai giay to | Truong |
-|---|---|
-| NATIONAL_ID | `id_number`, `full_name`, `date_of_birth`, `date_of_expiry` |
-| LABOR_CONTRACT | `employer_name`, `full_name` (nguoi lao dong), `contract_type`, `monthly_salary`, `contract_end_date`, `signature_hint` |
-| BANK_STATEMENT | `account_number`, `period_from`, `period_to` |
-| LOAN_APPLICATION | `full_name`, `loan_amount`, `loan_term_months`, `loan_purpose`, `signature_hint` |
-
-## Kieu & quy tac `normalized_value`
-- `id_number`, `account_number`: **string** (giu so 0 dau). `account_number` chi giu 4 so cuoi (`******5678`), ca `raw_value` cung bi che (toi thieu hoa du lieu).
-- Ngay: `YYYY-MM-DD`. Tien (`monthly_salary`, `loan_amount`): so nguyen VND. `loan_term_months`: so nguyen.
-- `contract_type`: `FIXED_TERM | INDEFINITE | PROBATION`.
-- `signature_hint`: chi la **goi y tu khoa** (`SIGNATURE_KEYWORD_PRESENT`), luon `needsReview=true`, can bo phai doi chieu.
-- Mo / chuan hoa loi / `confidence < 0.7` -> `normalized_value = null`, `needsReview = true`, `raw_value` van giu de can bo xem. Khong tu doan.
-- `verified_value` luon `null` tu AI.
-- `issue`: `not_found | conflict | officer_must_verify | date_invalid | money_ambiguous | id_number_bad_length | id_number_ocr_ambiguous | account_number_invalid | name_invalid | ...`
-
-## Tach trang & trung trang
-- Trang lien tiep cung loai = 1 segment; sao ke doi so tai khoan = segment moi; 1 trang UNKNOWN kep giua 2 trang cung loai ke thua loai do (`inheritedClass`, `needsReview`).
-- Trang sao ke trung duoc danh dau `isDuplicate` + `duplicateOf`, **khong bi xoa**, khong tinh vao `statementMonths`.
-- File hong/ma hoa/khong ho tro: do `inspect_input_file` cua app.py xu ly nhu cu (ENCRYPTED / CORRUPT / UNSUPPORTED).
