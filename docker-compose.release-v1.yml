@@ -173,11 +173,34 @@ services:
       - retail-loan-v1-net
 
   # ----------------------------------------------------------------------------
+  # Tier 3b: ClamAV Malware Scanner (PR #51 — Loopback INSTREAM for Backend)
+  # Backend shares this network namespace (network_mode: "service:clamav") so
+  # ClamAvDocumentScanner connects over 127.0.0.1:3310 as required by Sprint 5.
+  # ----------------------------------------------------------------------------
+  clamav:
+    image: clamav/clamav:latest
+    container_name: rl-v1-clamav
+    volumes:
+      - clamav-data:/var/lib/clamav
+    ports:
+      - "127.0.0.1:${APP_INTAKE_CLAMD_PORT:-3310}:3310"
+      - "${BACKEND_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/clamdcheck.sh"]
+      interval: 20s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    networks:
+      - retail-loan-v1-net
+
+  # ----------------------------------------------------------------------------
   # Tier 4: Backend API & Camunda Workers (Spring Boot 4 / Java 17)
   # ----------------------------------------------------------------------------
   backend:
     image: eclipse-temurin:17-jdk
     container_name: rl-v1-backend
+    network_mode: "service:clamav"
     working_dir: /workspace
     volumes:
       - .:/workspace
@@ -191,6 +214,8 @@ services:
       CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS:-http://localhost:5173,http://localhost:3000}"
       APP_STORAGE_LOCATION: "/workspace/uploads"
       APP_AI_BASE_URL: "http://ai-service:8000"
+      APP_INTAKE_CLAMD_PORT: "${APP_INTAKE_CLAMD_PORT:-3310}"
+      APP_INTAKE_SCAN_TIMEOUT_MS: "${APP_INTAKE_SCAN_TIMEOUT_MS:-5000}"
       CAMUNDA_ENABLED: "${CAMUNDA_ENABLED:-true}"
       CAMUNDA_DEPLOY_WORKFLOW: "${CAMUNDA_DEPLOY_WORKFLOW:-true}"
       CAMUNDA_GRPC_ADDRESS: "http://zeebe:26500"
@@ -198,8 +223,6 @@ services:
       CAMUNDA_OPERATE_ADDRESS: "http://operate:8080"
       CAMUNDA_TASKLIST_ADDRESS: "http://tasklist:8080"
     command: ["sh", "-c", "chmod +x ./mvnw && ./mvnw spring-boot:run"]
-    ports:
-      - "${BACKEND_PORT:-8080}:8080"
     depends_on:
       sqlserver:
         condition: service_healthy
@@ -207,14 +230,14 @@ services:
         condition: service_healthy
       ai-service:
         condition: service_healthy
+      clamav:
+        condition: service_healthy
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/api/v1/dossiers >/dev/null || exit 1"]
       interval: 15s
       timeout: 5s
       retries: 20
       start_period: 60s
-    networks:
-      - retail-loan-v1-net
 
   # ----------------------------------------------------------------------------
   # Tier 5: Frontend Web Portal (React / Vite)
@@ -228,6 +251,7 @@ services:
       - frontend-node-modules:/app/node_modules
     environment:
       VITE_API_BASE_URL: "${VITE_API_BASE_URL:-http://localhost:8080}"
+      VITE_USE_MOCK_API: "${VITE_USE_MOCK_API:-false}"
     command: ["sh", "-c", "npm ci && npm run dev -- --host 0.0.0.0 --port 5173"]
     ports:
       - "${FRONTEND_PORT:-5173}:5173"
@@ -248,6 +272,7 @@ volumes:
   sqlserver-backup:
   elastic-data:
   zeebe-data:
+  clamav-data:
   uploads-data:
   maven-repo:
   frontend-node-modules:
