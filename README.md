@@ -143,3 +143,35 @@ PR delivery validation on November 26: a fresh source export containing only the
 2. Cài đặt thư viện: `pip install -r ai/requirements.txt`
 3. Khởi chạy Server: `python -m uvicorn ai.app:app --reload`
 4. Truy cập Swagger UI: `http://127.0.0.1:8000/docs`
+
+## Clean Deploy (`release/v1.0` — Full Docker Compose)
+
+> **Lưu ý:** Dùng `docker-compose.release-v1.yml` cho bản phát hành `release/v1.0` (đã tích hợp đủ SQL Server 2022, Camunda 8.5, AI/OCR, ClamAV loopback `3310`, Backend và Frontend). Không dùng `docker-compose.yml` gốc (stack Camunda 8.2 cũ). Xem chi tiết vận hành và dự phòng sự cố tại [docs/handover/RUNBOOK_FINAL.md](docs/handover/RUNBOOK_FINAL.md).
+
+### 1. Clone mã nguồn đúng nhánh hoặc tag phát hành
+- Theo nhánh phát hành `release/v1.0`:
+  ```powershell
+  git clone -b release/v1.0 https://github.com/Thanh-Phong-05/Retail_Loan_Document_Completeness_Checker.git
+  cd Retail_Loan_Document_Completeness_Checker
+  ```
+- Hoặc khóa cứng theo Tag nghiệm thu `<TAG_RELEASE_V1>` (ví dụ `v1.0.0`):
+  ```powershell
+  git clone https://github.com/Thanh-Phong-05/Retail_Loan_Document_Completeness_Checker.git
+  cd Retail_Loan_Document_Completeness_Checker
+  git checkout tags/<TAG_RELEASE_V1>
+  ```
+
+### 2. Tạo file biến môi trường local (không commit secret)
+- **PowerShell:** `Copy-Item .env.release-v1.example .env.release-v1`
+- **Bash:** `cp .env.release-v1.example .env.release-v1`
+- Mở `.env.release-v1` và đặt `DB_PASSWORD` mạnh cục bộ. Giữ `JPA_DDL_AUTO=update` khi khởi tạo volume sạch lần đầu, sau khi chạy migration và seed chuẩn thì khóa về `JPA_DDL_AUTO=validate`.
+
+### 3. Khởi tạo SQL Server, chạy migration `V1`–`V4` và bật toàn bộ dịch vụ
+Thực hiện khối lệnh PowerShell hoặc Bash tại Mục 2 của [docs/handover/RUNBOOK_FINAL.md](docs/handover/RUNBOOK_FINAL.md) (mọi lệnh `docker compose` luôn kèm `--env-file .env.release-v1 -f docker-compose.release-v1.yml`).
+
+### 4. Smoke Test sau khi toàn bộ container báo `healthy`
+- **Frontend Portal:** `http://localhost:5173` *(đăng nhập bằng tài khoản lab/demo nội bộ cho vai trò Officer / Reviewer theo tài liệu vận hành nội bộ; không dùng mật khẩu thật trong môi trường sản xuất)*.
+- **Backend API:** `http://localhost:8080/api/v1/dossiers`
+- **AI/OCR Swagger:** `http://localhost:8000/docs`
+- **Camunda 8.5:** Operate `http://localhost:8081` | Tasklist `http://localhost:8082`
+- **Kiểm thử hồi quy nhanh:** `.\mvnw.cmd test "-Dtest=DossierStaleFlowTests,DossierStaleControllerTests,WorkflowBranchesAndVersioningTests"`
