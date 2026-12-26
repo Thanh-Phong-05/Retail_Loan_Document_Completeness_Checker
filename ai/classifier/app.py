@@ -12,6 +12,7 @@ import cv2
 import numpy as np
 import uvicorn
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from starlette.concurrency import run_in_threadpool
 from pydantic import AliasChoices, BaseModel, Field
 
 try:
@@ -636,18 +637,24 @@ def _run_safe_batch(
     return [results_map[i] for i in range(len(request_files))]
 
 
+
 @app.post("/api/ai/analyze", response_model=AnalyzeResponse)
 async def analyze_dossier(request: AnalyzeRequest) -> AnalyzeResponse:
     if not request.files:
         raise HTTPException(status_code=400, detail="No files were provided")
 
+    results = await run_in_threadpool(
+        _run_safe_batch,
+        request.files,
+        request.statementMonths,
+    )
+
     return AnalyzeResponse(
         applicationId=request.applicationId,
         dossierVersion=request.dossierVersion,
-        results=_run_safe_batch(
-            request.files, statement_months=request.statementMonths
-        ),
+        results=results,
     )
+
 
 
 @app.post("/api/ai/analyze-upload", response_model=AnalyzeResponse)
@@ -724,7 +731,11 @@ async def analyze_uploaded_files(
             )
 
         batch_results = (
-            _run_safe_batch(request_files, statement_months=statement_months)
+            await run_in_threadpool(
+                _run_safe_batch,
+                request_files,
+                statement_months,
+            )
             if request_files
             else []
         )
