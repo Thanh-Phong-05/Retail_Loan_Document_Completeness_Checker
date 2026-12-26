@@ -37,6 +37,23 @@ test("parseConflictError distinguishes DOSSIER_NOT_ELIGIBLE from version conflic
   assert.equal(res.code, "DOSSIER_NOT_ELIGIBLE");
 });
 
+test("parseConflictError distinguishes UNVERIFIED_FIELDS_REMAINING from version conflict when sealing", () => {
+  const res = parseConflictError({
+    response: {
+      status: 409,
+      data: {
+        code: "UNVERIFIED_FIELDS_REMAINING",
+        detail: "2 extracted fields are still unverified",
+      },
+    },
+  });
+  assert.equal(res.isConflict, true);
+  assert.equal(res.isVersionConflict, false);
+  assert.equal(res.code, "UNVERIFIED_FIELDS_REMAINING");
+  assert.doesNotMatch(res.headline, /Xung đột phiên bản/i);
+  assert.match(res.message, /xác minh/i);
+});
+
 test("parseConflictError ignores non-409 errors", () => {
   const res = parseConflictError({
     response: { status: 403, data: { code: "FORBIDDEN", detail: "Access denied" } },
