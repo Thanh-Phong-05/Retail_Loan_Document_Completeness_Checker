@@ -21,7 +21,9 @@ public record DocumentResponse(
         DocType reviewerOverrideDocType,
         String reviewerNote,
         String reviewedBy,
-        Instant reviewedAt
+        Instant reviewedAt,
+        Integer reviewerPageAnchor,
+        java.util.List<SourcePage> pages
 ) {
     public DocumentResponse(
             String fileId,
@@ -38,6 +40,6 @@ public record DocumentResponse(
     ) {
         this(fileId, docType, fileName, contentType, fileSize, fileHashSha256,
                 status, reason, missingPeriod, pageCount, pageAnchor,
-                null, null, null, null, null);
+                null, null, null, null, null, null, java.util.List.of());
     }
 }

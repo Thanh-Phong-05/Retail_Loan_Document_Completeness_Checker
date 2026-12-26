@@ -2,10 +2,15 @@ package com.example.retail_loan_document_completeness_checker.services;
 
 import com.example.retail_loan_document_completeness_checker.exceptions.EvidenceExportException;
 import com.example.retail_loan_document_completeness_checker.models.DocumentFile;
+import com.example.retail_loan_document_completeness_checker.models.DocStatus;
+import com.example.retail_loan_document_completeness_checker.models.DocType;
+import com.example.retail_loan_document_completeness_checker.repositories.ExceptionRequestRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.AuditLogRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.ConfirmOperationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierExceptionRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DossierSnapshotRepository;
+import com.example.retail_loan_document_completeness_checker.dto.SourcePage;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
 import com.example.retail_loan_document_completeness_checker.security.DossierFileAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.PersistedDossierFileScope;
@@ -24,6 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.io.IOException;
 import java.time.Instant;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
@@ -37,6 +43,9 @@ public class EvidenceExportService {
     private final DossierVersionRepository versions;
     private final ConfirmOperationRepository confirmations;
     private final DossierExceptionRepository exceptions;
+    private final ExceptionRequestRepository requests;
+    private final DossierSnapshotRepository snapshots;
+    private final DossierSnapshotService snapshotService;
     private final AuditLogRepository audits;
     private final DossierPersistenceService dossiers;
     private final EvidenceArchiveWriter writer;
@@ -45,7 +54,8 @@ public class EvidenceExportService {
 
     EvidenceExportService(DossierFileAuthorizationService fileAuthorization, ApplicationRepository applications,
                           DossierVersionRepository versions, ConfirmOperationRepository confirmations,
-                          DossierExceptionRepository exceptions, AuditLogRepository audits,
+                          DossierExceptionRepository exceptions, ExceptionRequestRepository requests, AuditLogRepository audits,
+                          DossierSnapshotRepository snapshots, DossierSnapshotService snapshotService,
                           DossierPersistenceService dossiers, EvidenceArchiveWriter writer, LenderContextResolver lenders,
                           @Value("${app.evidence-export.single-bank-enabled:false}") boolean singleBankEnabled) {
         this.fileAuthorization = fileAuthorization;
@@ -53,6 +63,9 @@ public class EvidenceExportService {
         this.versions = versions;
         this.confirmations = confirmations;
         this.exceptions = exceptions;
+        this.requests = requests;
+        this.snapshots = snapshots;
+        this.snapshotService = snapshotService;
         this.audits = audits;
         this.dossiers = dossiers;
         this.writer = writer;
@@ -117,18 +130,29 @@ public class EvidenceExportService {
         String exportId = UUID.randomUUID().toString();
         String displayId = PiiMaskingUtil.maskText(applicationId);
 
-        var metadata = new EvidenceExportSnapshot.Metadata(exportId, now, "1.1", EvidenceExportSnapshot.DISCLAIMER);
+        var metadata = new EvidenceExportSnapshot.Metadata(exportId, now, "1.3", EvidenceExportSnapshot.DISCLAIMER);
+        var policy = EvidencePolicy.read(version.getEvidencePolicy(), application);
         var manifest = new EvidenceExportSnapshot.Manifest(exportId, displayId, versionNumber,
                 version.getRetentionClass(), version.getDeletionOrHoldState());
+        var seal = snapshots.findByApplicationIdAndDossierVersion(applicationId, versionNumber)
+                .filter(s -> applicationId.equals(s.getApplicationId()) && versionNumber == s.getDossierVersion())
+                .filter(s -> "SEALED".equalsIgnoreCase(s.getStatus()) && s.getSealedAt() != null)
+                .filter(s -> s.getLenderId() != null && !s.getLenderId().isBlank()
+                        && LenderContextResolver.sameLender(application.getLenderId(), s.getLenderId()))
+                .orElse(null);
+        if (seal != null && !snapshotService.verifySnapshot(applicationId, versionNumber, actor).valid()) {
+            throw new EvidenceExportException(HttpStatus.CONFLICT, "EVIDENCE_SNAPSHOT_MISMATCH",
+                    "The sealed snapshot does not match this dossier version.");
+        }
         var scope = new EvidenceExportSnapshot.Scope(displayId, versionNumber, version.getCreatedAt(), current,
                 current ? enumName(application.getCompletenessStatus()) : null,
-                current ? dossiers.isReadinessStale(application) : null);
+                current ? dossiers.isReadinessStale(application) : null,
+                seal == null ? null : seal.getSnapshotId(), seal == null ? null : seal.getSealedAt(),
+                seal == null ? null : seal.getSnapshotSha256(), policy.version());
         var documents = version.getDocuments().stream().sorted(Comparator.comparing(DocumentFile::getFileId))
-                .map(EvidenceExportService::document).toList();
-        var waivers = exceptions.findByApplicationIdOrderByCreatedAtDesc(applicationId).stream()
-                .filter(waiver -> applicationId.equals(waiver.getApplicationId()) && waiver.getDossierVersion() == versionNumber)
-                .map(waiver -> new EvidenceExportSnapshot.Waiver(waiver.getExceptionId(), enumName(waiver.getDocType()),
-                        enumName(waiver.getStatus()), waiver.getExpiresAt(), waiver.getDecidedAt())).toList();
+                .map(file -> document(file, displayId, policy)).toList();
+        var waivers = waiversForVersion(applicationId, versionNumber,
+                application.hasAssignedLender() ? application.getLenderId() : null);
         var history = EvidenceHistory.load(version, confirmations, audits);
         var confirmed = history.confirmation().map(row -> new EvidenceExportSnapshot.Confirmation(
                 row.getId(), enumName(row.getState()), row.getReviewFingerprint(), row.getEvidenceValidUntil(),
@@ -143,15 +167,72 @@ public class EvidenceExportService {
         return new Download(filename, bytes);
     }
 
-    private static EvidenceExportSnapshot.Document document(DocumentFile file) {
+    private List<EvidenceExportSnapshot.Waiver> waiversForVersion(String applicationId, int version, String lender) {
+        var byId = new LinkedHashMap<String, EvidenceExportSnapshot.Waiver>();
+        for (var legacy : exceptions.findByApplicationIdOrderByCreatedAtDesc(applicationId)) {
+            if (applicationId.equals(legacy.getApplicationId()) && legacy.getDossierVersion() == version) {
+                byId.put(legacy.getExceptionId(), new EvidenceExportSnapshot.Waiver(legacy.getExceptionId(),
+                        enumName(legacy.getDocType()), enumName(legacy.getStatus()), legacy.getExpiresAt(), legacy.getDecidedAt()));
+            }
+        }
+        // Governance uses a separate store. Exclude unscoped records, identities and free-text comments.
+        if (lender != null && !lender.isBlank()) {
+            for (var row : requests.findByApplicationIdAndDossierVersionOrderByMakerSubmittedAtDesc(applicationId, version)) {
+                if (!applicationId.equals(row.getApplicationId()) || row.getDossierVersion() != version
+                        || row.getLenderId() == null || row.getLenderId().isBlank()
+                        || !LenderContextResolver.sameLender(lender, row.getLenderId())) {
+                    continue;
+                }
+                String status = switch (Objects.toString(row.getStatus(), "")) {
+                    case "PENDING_APPROVAL", "APPROVED", "REJECTED", "EXPIRED" -> row.getStatus();
+                    default -> "UNKNOWN";
+                };
+                byId.put(row.getExceptionId(), new EvidenceExportSnapshot.Waiver(row.getExceptionId(),
+                        DocType.fromValue(row.getExceptionType()).name(), status,
+                        row.getExpiresAt(), row.getCheckerDecidedAt()));
+            }
+        }
+        return List.copyOf(byId.values());
+    }
+
+    private static EvidenceExportSnapshot.Document document(DocumentFile file, String displayId, EvidencePolicy policy) {
         String decision = switch (Objects.toString(file.getReviewerDecision(), "")) {
             case "ACCEPTED", "REJECTED" -> file.getReviewerDecision();
             default -> null;
         };
         return new EvidenceExportSnapshot.Document(file.getFileId(), file.getContentType(), file.getFileSize(),
-                file.getFileHashSha256(), positiveValue(file.getPageCount()), positiveValue(file.getPageAnchor()),
+                file.getFileHashSha256(), positiveValue(file.getPageCount()), positiveValue(sourcePage(file)),
                 enumName(file.getDocType()), enumName(file.getStatus()), enumName(file.getReviewerOverrideDocType()),
-                decision, file.getReviewedAt());
+                decision, file.getReviewedAt(), safeMissingPeriod(file),
+                policy.requirementId(file.getReviewerOverrideDocType() != null ? file.getReviewerOverrideDocType() : file.getDocType()), pageLink(displayId, file),
+                positiveValue(file.getPageAnchor()), file.getReviewerPageAnchor(),
+                file.getReviewAuditId(), SourcePage.from(file).stream()
+                        .map(page -> new EvidenceExportSnapshot.Page(page.number(), page.machineType().name(),
+                                page.finding(), page.needsReview(), policy.requirementId(page.machineType()),
+                                pageLink(displayId, file, page.number()))).toList());
+    }
+
+    private static int sourcePage(DocumentFile file) {
+        return file.getReviewerPageAnchor() == null ? file.getPageAnchor() : file.getReviewerPageAnchor();
+    }
+
+    static String pageLink(String app, DocumentFile file) {
+        return pageLink(app, file, sourcePage(file));
+    }
+
+    private static String pageLink(String app, DocumentFile file, int page) {
+        if (app == null || !app.matches("[A-Za-z0-9_-]{1,50}") || file.getFileId() == null
+                || !file.getFileId().matches("[A-Za-z0-9_-]{1,50}") || page < 1 || page > file.getPageCount()) {
+            return null;
+        }
+        return "/api/v1/dossiers/" + app + "/files/" + file.getFileId() + "/content#page=" + page;
+    }
+
+    private static String safeMissingPeriod(DocumentFile file) {
+        String value = file.getMissingPeriod();
+        if (file.getStatus() != DocStatus.PERIOD_GAP || value == null || value.length() > 240) return null;
+        return value.matches("(?:0[1-9]|1[0-2])/20[0-9]{2}(?:, (?:0[1-9]|1[0-2])/20[0-9]{2})*")
+                ? value : null;
     }
 
     private static Integer positiveValue(int value) {

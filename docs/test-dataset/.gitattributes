@@ -1,0 +1,7 @@
+# Keep the same fixture bytes on Windows and Linux, including intentionally invalid PDFs.
+*.pdf binary
+*.jpg binary
+*.json text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
+*.py text eol=lf

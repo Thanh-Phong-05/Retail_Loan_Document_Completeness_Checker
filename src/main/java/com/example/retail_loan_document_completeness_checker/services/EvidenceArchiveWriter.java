@@ -42,14 +42,30 @@ class EvidenceArchiveWriter {
     byte[] write(EvidenceExportSnapshot snapshot) throws IOException {
         ByteArrayOutputStream contents = new ByteArrayOutputStream();
         try (ZipOutputStream zip = new ZipOutputStream(contents)) {
-            entry(zip, "manifest.json", mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(snapshot.manifest()));
-            entry(zip, "evidence.json", mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(snapshot));
-            entry(zip, "evidence.csv", csv(snapshot));
-            entry(zip, "report.docx", docx(snapshot));
+            var payloads = new java.util.LinkedHashMap<String,byte[]>();
+            payloads.put("evidence.json", mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(snapshot));
+            payloads.put("evidence.csv", csv(snapshot));
+            payloads.put("report.docx", docx(snapshot));
+            var manifest = (tools.jackson.databind.node.ObjectNode) mapper.valueToTree(snapshot.manifest());
+            // Only the outer manifest carries checksums, avoiding a circular hash of evidence.json.
+            var hashes = manifest.putObject("sha256");
+            for (var part : payloads.entrySet()) {
+                hashes.put(part.getKey(), sha256(part.getValue()));
+            }
+            entry(zip, "manifest.json", mapper.writerWithDefaultPrettyPrinter().writeValueAsBytes(manifest));
+            for (var part : payloads.entrySet()) entry(zip, part.getKey(), part.getValue());
         } catch (JacksonException | XMLStreamException e) {
             throw new IOException("Cannot serialize the evidence snapshot", e);
         }
         return contents.toByteArray();
+    }
+
+    private static String sha256(byte[] content) {
+        try {
+            return java.util.HexFormat.of().formatHex(java.security.MessageDigest.getInstance("SHA-256").digest(content));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private byte[] csv(EvidenceExportSnapshot snapshot) {
@@ -135,6 +151,17 @@ class EvidenceArchiveWriter {
         paragraph(xml, "Phân loại lưu giữ " + display(snapshot.manifest().retention_class())
                 + " · Trạng thái " + display(snapshot.manifest().deletion_or_hold_state()), false);
         paragraph(xml, "Ngày tạo phiên bản (UTC) " + display(scope.versionCreatedAt()), false);
+        paragraph(xml, "Phiên bản chính sách khi tiếp nhận " + display(scope.policyVersion()), false);
+        if (scope.policyVersion() == null) {
+            paragraph(xml, "Chưa có đối chiếu chính sách và mã yêu cầu cho phiên bản hồ sơ này.", true);
+        }
+        if (scope.snapshotId() != null) {
+            paragraph(xml, "Mã bản niêm phong " + scope.snapshotId(), false);
+            paragraph(xml, "Thời điểm niêm phong (UTC) " + scope.sealedAt(), false);
+            paragraph(xml, "SHA-256 bản niêm phong " + scope.snapshotSha256(), false);
+        } else {
+            paragraph(xml, "Chưa ghi nhận bản niêm phong đã xác minh.", false);
+        }
         if (scope.currentVersion()) {
             paragraph(xml, "Trạng thái hồ sơ lúc xuất " + display(scope.completenessStatus()), false);
             if (Boolean.TRUE.equals(scope.readinessStale())) {
@@ -148,9 +175,31 @@ class EvidenceArchiveWriter {
             paragraph(xml, file.fileId() + " · " + display(file.machineDocType())
                     + " · Trang nguồn " + display(file.sourcePage()) + " / " + display(file.pageCount()), false);
             paragraph(xml, "SHA-256 " + display(file.sha256()), false);
+            if ("PERIOD_GAP".equals(file.machineStatus()) && file.missingPeriod() != null) {
+                paragraph(xml, "Kỳ sao kê còn thiếu theo kết quả máy " + file.missingPeriod(), false);
+            }
             paragraph(xml, "Kết quả máy " + display(file.machineStatus()) + " · Quyết định cán bộ "
                     + display(file.reviewerDecision()) + " · Loại do cán bộ cập nhật "
                     + display(file.reviewerDocType()), false);
+            paragraph(xml, "Mã yêu cầu " + display(file.requirementId()) + " · Trang nguồn (cần đăng nhập) "
+                    + display(file.sourcePageLink()), false);
+            if (file.reviewerDecision() == null) {
+                paragraph(xml, "Chưa có quyết định của cán bộ.", false);
+            } else {
+                paragraph(xml, "Thời điểm rà soát (UTC) " + display(file.reviewedAt())
+                        + " · Mã nhật ký rà soát " + display(file.reviewAuditId()), false);
+            }
+            if (file.reviewerPageAnchor() != null) {
+                paragraph(xml, "Trang do cán bộ chọn " + file.reviewerPageAnchor()
+                        + " · Trang do máy đề xuất " + display(file.machinePageAnchor()), false);
+            }
+            for (var page : file.pages()) {
+                if (page.needsReview()) {
+                    paragraph(xml, "Trang " + page.number() + " · " + page.finding()
+                            + " · Kết quả máy cần rà soát", false);
+                    paragraph(xml, "Đối chiếu trang " + page.number() + " · " + display(page.sourcePageLink()), false);
+                }
+            }
         }
         paragraph(xml, "Ngoại lệ (" + snapshot.exceptions().size() + ")", true);
         for (var waiver : snapshot.exceptions()) {
@@ -170,6 +219,10 @@ class EvidenceArchiveWriter {
 
     private static void paragraph(XMLStreamWriter xml, String text, boolean bold) throws XMLStreamException {
         xml.writeStartElement("w", "p", WORD_NS);
+        xml.writeStartElement("w", "pPr", WORD_NS);
+        xml.writeEmptyElement("w", "spacing", WORD_NS);
+        xml.writeAttribute("w", WORD_NS, "after", "55");
+        xml.writeEndElement();
         xml.writeStartElement("w", "r", WORD_NS);
         if (bold) {
             xml.writeStartElement("w", "rPr", WORD_NS);

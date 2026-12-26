@@ -1,16 +1,34 @@
 {
   "demo_id": "DEMO-07",
   "scenario": "Concurrent edit conflict (409 Conflict)",
-  "base_dataset": "docs/test-dataset/Dataset_Bo1_Chuan/",
+  "base_dataset": "docs/test-dataset/DEMO-01_Chuan/",
   "session_a": {
-    "action": "PATCH /api/dossiers/DEMO-07/verify",
-    "expectedVersion": 1,
-    "expected_http": 200
+    "action": "PATCH /api/v1/dossiers/DEMO-07/fields/verify",
+    "expected_http": 200,
+    "body": {
+      "dossierVersion": 1,
+      "fields": [
+        {
+          "fieldKey": "tab_probe",
+          "verifiedValue": "LAB-A",
+          "expectedFieldRevision": 0
+        }
+      ]
+    }
   },
   "session_b": {
-    "action": "PATCH /api/dossiers/DEMO-07/verify",
-    "expectedVersion": 1,
+    "action": "PATCH /api/v1/dossiers/DEMO-07/fields/verify",
     "expected_http": 409,
-    "expected_error": "VERSION_CONFLICT"
+    "expected_error": "VERSION_CONFLICT",
+    "body": {
+      "dossierVersion": 1,
+      "fields": [
+        {
+          "fieldKey": "tab_probe",
+          "verifiedValue": "LAB-B",
+          "expectedFieldRevision": 0
+        }
+      ]
+    }
   }
 }

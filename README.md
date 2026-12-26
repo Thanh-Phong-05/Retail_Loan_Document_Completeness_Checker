@@ -61,7 +61,7 @@ Default values are configured in src/main/resources/application.properties and c
 
 ### Step 2: Run the Backend
 
-For an existing SQL Server database, apply [V2](database/scripts/V2_EvidenceRetention.sql), [V3](database/scripts/V3_IntakeInventory.sql) and [V4](database/scripts/V4_UploadRequestId.sql) in order before deploying. For a fresh Hibernate-created schema, apply the same scripts after table creation and before serving requests. V4 adds a filtered unique index for upload retries.
+For an existing SQL Server database, apply [V2](database/scripts/V2_EvidenceRetention.sql), [V3](database/scripts/V3_IntakeInventory.sql), [V4](database/scripts/V4_UploadRequestId.sql), [V5](database/scripts/V5_FieldRevision.sql) and [V6](database/scripts/V6_EvidenceTraceability.sql) in order before deploying. For a fresh Hibernate-created schema, apply the same scripts after table creation and before serving requests. V4 adds a filtered unique index for upload retries. V5 adds a nullable field_revision column. Existing decisions start at revision 1 and unverified fields at 0. V6 stores the intake policy mapping, reviewer page and review audit reference. See [Evidence ZIP 1.3](docs/handover/EVIDENCE_ZIP_1_3.md).
 
 Run ClamD on the same loopback interface as Spring. Set the port to the one configured for your local daemon, for example `$env:APP_INTAKE_CLAMD_PORT = "3310"`. Check the [intake setup and test guide](docs/testing/Sprint5-safe-intake.md) before uploading files.
 
@@ -166,7 +166,7 @@ PR delivery validation on November 26: a fresh source export containing only the
 - **Bash:** `cp .env.release-v1.example .env.release-v1`
 - Mở `.env.release-v1` và đặt `DB_PASSWORD` mạnh cục bộ. Giữ `JPA_DDL_AUTO=update` khi khởi tạo volume sạch lần đầu, sau khi chạy migration và seed chuẩn thì khóa về `JPA_DDL_AUTO=validate`.
 
-### 3. Khởi tạo SQL Server, chạy migration `V1`–`V4` và bật toàn bộ dịch vụ
+### 3. Khởi tạo SQL Server, chạy migration `V1`–`V6` và bật toàn bộ dịch vụ
 Thực hiện khối lệnh PowerShell hoặc Bash tại Mục 2 của [docs/handover/RUNBOOK_FINAL.md](docs/handover/RUNBOOK_FINAL.md) (mọi lệnh `docker compose` luôn kèm `--env-file .env.release-v1 -f docker-compose.release-v1.yml`).
 
 ### 4. Smoke Test sau khi toàn bộ container báo `healthy`

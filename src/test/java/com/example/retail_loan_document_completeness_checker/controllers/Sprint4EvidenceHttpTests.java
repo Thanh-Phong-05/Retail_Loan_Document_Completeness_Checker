@@ -58,6 +58,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {
         "server.address=127.0.0.1",
+        "app.evidence-export.policy-binding=LENDER_DEFAULT;LOAN;TEST-V1;NATIONAL_ID=R1;LABOR_CONTRACT=R2;BANK_STATEMENT=R3;LOAN_APPLICATION=R4",
         "spring.datasource.url=jdbc:h2:mem:sprint4-evidence;MODE=MSSQLServer;DB_CLOSE_DELAY=-1",
         "spring.autoconfigure.exclude=io.camunda.zeebe.spring.client.CamundaAutoConfiguration",
         "zeebe.client.enabled=false", "camunda.client.zeebe.enabled=false",
@@ -918,9 +919,141 @@ class Sprint4EvidenceHttpTests {
         Files.write(Path.of("target", "sprint4-formula-cell.csv"), entries.get("evidence.csv"));
     }
 
+    @Test
+    void concurrentFieldDecisionsRequireReloadBeforeRetry() throws Exception {
+        String app = "TEST-FIELD-RACE";
+        String actor = "officer-synthetic";
+        String base = BASE + "/" + app + "/fields";
+        var uploaded = upload("upload", app, pdf(1024, 1));
+        var file = json.readTree(uploaded.body()).path("documents").path(0).path("fileId").asString();
+        var fields = List.of(Map.of("fileId", file, "docType", "NATIONAL_ID", "fieldKey", "tab_probe",
+                "rawValue", "LAB", "normalizedValue", "LAB", "pageNumber", 1));
+        assertThat(send(request(base + "/ai", actor).header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
+                        Map.of("dossierVersion", 1, "fields", fields)))).build()).statusCode()).isEqualTo(201);
+
+        var a = fieldEdit(base, "A", 0);
+        var b = fieldEdit(base, "B", 0);
+        var one = HTTP.sendAsync(a, HttpResponse.BodyHandlers.ofByteArray());
+        var two = HTTP.sendAsync(b, HttpResponse.BodyHandlers.ofByteArray());
+        var first = one.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        var second = two.get(20, java.util.concurrent.TimeUnit.SECONDS);
+        assertThat(List.of(first.statusCode(), second.statusCode())).containsExactlyInAnyOrder(200, 409);
+        boolean aWon = first.statusCode() == 200;
+        assertProblem(aWon ? second : first, 409, "VERSION_CONFLICT");
+        assertProblem(send(fieldEdit(base, "LEGACY", null)), 409, "VERSION_CONFLICT");
+        var read = send(request(base + "?version=1", actor).GET().build());
+        var row = json.readTree(read.body()).path(0);
+        assertThat(row.path("verifiedValue").asString()).isEqualTo(aWon ? "A" : "B");
+        assertThat(row.path("fieldRevision").asInt()).isEqualTo(1);
+        var retry = send(fieldEdit(base, "C", row.path("fieldRevision").asInt()));
+        assertThat(retry.statusCode()).isEqualTo(200);
+        assertThat(json.readTree(retry.body()).path(0).path("fieldRevision").asInt()).isEqualTo(2);
+    }
+
+    private HttpRequest fieldEdit(String base, String value, Integer revision) throws Exception {
+        Map<String, Object> edit = new LinkedHashMap<>();
+        edit.put("fieldKey", "tab_probe");
+        edit.put("verifiedValue", value);
+        if (revision != null) edit.put("expectedFieldRevision", revision);
+        return request(base + "/verify", "officer-synthetic").header("Content-Type", "application/json")
+                .method("PATCH", HttpRequest.BodyPublishers.ofString(json.writeValueAsString(
+                        Map.of("dossierVersion", 1, "fields", List.of(edit))))).build();
+    }
+
     private void assertProblem(HttpResponse<byte[]> response, int status, String code) {
         assertThat(response.statusCode()).isEqualTo(status);
         assertThat(json.readTree(response.body()).path("code").asString()).isEqualTo(code);
+    }
+
+    @Test
+    void governanceEvidenceIsScopedToTheLenderAndVersionWithoutFreeText(
+            @Autowired com.example.retail_loan_document_completeness_checker.repositories.ExceptionRequestRepository rows)
+            throws Exception {
+        String app = "LAB-GOVERNANCE";
+        assertThat(upload("upload", app, pdf(128, 1)).statusCode()).isEqualTo(201);
+        assertThat(upload("upload", app, pdf(128, 2)).statusCode()).isEqualTo(201);
+        for (String id : List.of("visible", "other-bank", "old-version", "other-app")) {
+            var record = new com.example.retail_loan_document_completeness_checker.models.ExceptionRequest();
+            record.setApplicationId(id.equals("other-app") ? "DIFFERENT" : app);
+            record.setDossierVersion(id.equals("old-version") ? 1 : 2);
+            record.setLenderId(id.equals("other-bank") ? "LENDER_OTHER" : "LENDER_DEFAULT");
+            record.setExceptionId(id);
+            record.setExceptionType("BANK_STATEMENT");
+            record.setStatus("APPROVED");
+            record.setMakerUserId("secret-actor");
+            record.setMakerRole("OFFICER");
+            record.setMakerSubmittedAt(java.time.Instant.now());
+            record.setJustification("secret-justification");
+            record.setCheckerComment("secret-comment");
+            rows.saveAndFlush(record);
+        }
+        var zip = download(app, "?dossierVersion=2", "reviewer-synthetic");
+        assertThat(zip.statusCode()).isEqualTo(200);
+        var files = unzip(zip.body());
+        var evidence = json.readTree(files.get("evidence.json"));
+        assertThat(evidence.path("exceptions").size()).isEqualTo(1);
+        assertThat(evidence.at("/exceptions/0/exceptionId").asString()).isEqualTo("visible");
+        var report = new String(unzip(files.get("report.docx")).get("word/document.xml"), StandardCharsets.UTF_8);
+        for (String text : List.of(report, evidence.toString())) {
+            assertThat(text).contains("visible", "APPROVED", "BANK_STATEMENT")
+                    .doesNotContain("secret-", "other-bank", "old-version", "other-app");
+        }
+    }
+
+    @Test
+    void exportPreservesPageTwoAndAuditAfterReplacement(@Autowired OcrResultPersistenceService ocr)
+            throws Exception {
+        String app = "PAGE-SCOPE";
+        String actor = "officer-synthetic";
+        byte[] source = TestDocuments.pdf(2, 0, 15);
+        var uploaded = upload("upload", app, source);
+        assertThat(uploaded.statusCode()).isEqualTo(201);
+        String file = json.readTree(uploaded.body()).at("/documents/0/fileId").asString();
+        String path = BASE + "/" + app + "/files/" + file;
+        var first = new OcrPageResult(1, "LABOR_CONTRACT", 0.98, List.of(), false, false);
+        var second = new OcrPageResult(2, "UNKNOWN", 0.0, List.of(), false, true);
+        for (var pages : List.of(List.of(first), List.of(first, first), List.of(first, second))) {
+            var result = new OcrFileResult(file, "sample.pdf", sha256(source), "UNKNOWN", null, 1, null, pages, null);
+            var response = new OcrAnalyzeResponse(app, 1, List.of(result));
+            if (pages.contains(second)) ocr.saveResults(response);
+            else org.assertj.core.api.Assertions.assertThatThrownBy(() -> ocr.saveResults(response))
+                    .isInstanceOf(IllegalArgumentException.class);
+        }
+        for (int page : List.of(3, 2)) {
+            var payload = Map.of("decision", "REJECTED", "reviewerPageAnchor", page, "note", "private-note");
+            var edit = send(request(path + "/review", actor).header("Content-Type", "application/json")
+                    .method("PATCH", HttpRequest.BodyPublishers.ofString(json.writeValueAsString(payload))).build());
+            assertThat(edit.statusCode()).isEqualTo(page == 3 ? 400 : 200);
+        }
+        assertThat(upload("upload", app, pdf(1024, 7)).statusCode()).isEqualTo(201);
+        var archive = download(app, "?dossierVersion=1", actor);
+        assertThat(archive.statusCode()).isEqualTo(200);
+        var files = unzip(archive.body());
+        var manifest = json.readTree(files.get("manifest.json"));
+        for (String name : List.of("evidence.json", "report.docx", "evidence.csv")) {
+            assertThat(manifest.path("sha256").path(name).asString()).isEqualTo(sha256(files.get(name)));
+        }
+        var evidence = json.readTree(files.get("evidence.json"));
+        assertThat(evidence.at("/scope/policyVersion").asString()).isEqualTo("TEST-V1");
+        assertThat(evidence.at("/scope/currentVersion").asBoolean()).isFalse();
+        var doc = evidence.at("/documents/0");
+        assertThat(doc.path("machinePageAnchor").asInt()).isEqualTo(1);
+        assertThat(doc.path("reviewerPageAnchor").asInt()).isEqualTo(2);
+        assertThat(doc.path("sourcePageLink").asString()).isEqualTo(path + "/content#page=2");
+        assertThat(doc.path("reviewerDecision").asString()).isEqualTo("REJECTED");
+        String auditId = doc.path("reviewAuditId").asString();
+        assertThat(audits.findById(auditId).orElseThrow().getAction()).isEqualTo("DOCUMENT_REVIEWED");
+        assertThat(doc.at("/pages/0/requirementId").asString()).isEqualTo("R2");
+        assertThat(doc.at("/pages/1/requirementId").isNull()).isTrue();
+        assertThat(doc.at("/pages/1/finding").asString()).isEqualTo("UNKNOWN_PAGE");
+        assertThat(doc.at("/pages/1/needsReview").asBoolean()).isTrue();
+        assertThat(doc.at("/pages/1/sourcePageLink").asString()).isEqualTo(path + "/content#page=2");
+        assertThat(send(request(path + "/content", actor).GET().build()).body()).isEqualTo(source);
+        assertThat(send(request(path + "/content", "other-lender").GET().build()).statusCode()).isEqualTo(403);
+        var report = new String(unzip(files.get("report.docx")).get("word/document.xml"), StandardCharsets.UTF_8);
+        assertThat(report).contains("TEST-V1", "REJECTED", auditId, "#page=2").doesNotContain("private-note");
+        assertThat(evidence.toString()).doesNotContain("private-note", actor);
     }
 
     private HttpResponse<byte[]> download(String app, String query, String actor) throws Exception {

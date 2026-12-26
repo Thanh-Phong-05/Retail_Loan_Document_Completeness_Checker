@@ -18,6 +18,7 @@ public record FieldVerificationItemDto(
         Integer pageNumber,
         Double confidence,
         String verifiedBy,
-        Instant verifiedAt
+        Instant verifiedAt,
+        long fieldRevision
 ) {
 }

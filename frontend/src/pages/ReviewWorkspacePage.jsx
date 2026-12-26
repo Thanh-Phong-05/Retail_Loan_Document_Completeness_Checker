@@ -1,7 +1,7 @@
 import { hasBlockedInput } from "../services/intakeInventory";
 import IntakeNotice from "../components/IntakeNotice";
 
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -135,6 +135,7 @@ export default function ReviewWorkspacePage() {
   const [exporting, setExporting] = useState(false);
   const [editingFileId, setEditingFileId] = useState(null);
   const [editDocType, setEditDocType] = useState("");
+  const [editPage, setEditPage] = useState("");
   const [editDecision, setEditDecision] = useState("ACCEPTED");
   const [editNote, setEditNote] = useState("");
   const [savingReview, setSavingReview] = useState(false);
@@ -177,18 +178,32 @@ export default function ReviewWorkspacePage() {
     setVersionConflict(null);
   }, [applicationId, dossier?.version]);
 
+  const hasPendingOcr = useMemo(
+    () =>
+      Boolean(
+        dossier?.documents?.length &&
+          dossier.documents.some(
+            (doc) => normalizeDocStatus(doc.status) === "PENDING"
+          )
+      ),
+    [dossier]
+  );
+
+  const fieldRequest = useRef(0);
+  const fieldScope = useRef(0);
   const loadExtractedFields = async () => {
-    if (!applicationId) return;
+    if (!applicationId || !dossier?.version) return;
+    const request = ++fieldRequest.current;
     setLoadingFields(true);
     try {
-      const data = await getExtractedFields(applicationId, dossier?.version);
+      const data = await getExtractedFields(applicationId, dossier.version);
+      if (request !== fieldRequest.current) return;
       setExtractedFields(Array.isArray(data) ? data : []);
       setFieldsError(null);
     } catch (err) {
-      setExtractedFields([]);
-      setFieldsError(err);
+      if (request === fieldRequest.current) setFieldsError(err);
     } finally {
-      setLoadingFields(false);
+      if (request === fieldRequest.current) setLoadingFields(false);
     }
   };
 
@@ -233,20 +248,35 @@ export default function ReviewWorkspacePage() {
   };
 
   useEffect(() => {
-    loadExtractedFields();
+    setExtractedFields([]);
+    setLoadingFields(false);
+    setFieldsError(null);
     loadGovExceptions();
+    return () => {
+      fieldScope.current++;
+      fieldRequest.current++;
+    };
   }, [applicationId, dossier?.version]);
+
+  // The worker commits field rows and document status together, without changing version.
+  useEffect(() => {
+    loadExtractedFields();
+  }, [applicationId, dossier?.version, hasPendingOcr]);
 
   const handleSaveThreeLayer = async (decisions) => {
     if (!dossier || !decisions?.length || savingFields) return;
+    const scope = fieldScope.current;
     setSavingFields(true);
     try {
       const updated = await verifyExtractedFields(dossier.applicationId, {
         dossierVersion: dossier.version,
         fields: decisions,
       });
+      if (scope !== fieldScope.current) return;
       if (Array.isArray(updated)) {
-        setExtractedFields(updated);
+        const changes = new Map(updated.map((field) => [field.fieldKey, field]));
+        setExtractedFields((current) => current.map((field) => changes.get(field.fieldKey) ?? field));
+        if (loadingFields) await loadExtractedFields();
       } else {
         await loadExtractedFields();
       }
@@ -495,17 +525,6 @@ export default function ReviewWorkspacePage() {
       fetchDossierDetail(applicationId).catch(() => {});
     }
   }, [applicationId]);
-
-  const hasPendingOcr = useMemo(
-    () =>
-      Boolean(
-        dossier?.documents?.length &&
-          dossier.documents.some(
-            (doc) => normalizeDocStatus(doc.status) === "PENDING"
-          )
-      ),
-    [dossier]
-  );
 
   const quarantineInfo = useMemo(
     () => getQuarantinedItems(dossier),
@@ -931,8 +950,10 @@ export default function ReviewWorkspacePage() {
 
   const openInlineReview = (doc) => {
     setEditingFileId(doc.fileId);
-    setEditDocType(doc.reviewerOverrideDocType || doc.docType || "NATIONAL_ID");
-    setEditDecision(doc.reviewerDecision || "ACCEPTED");
+    const type = doc.reviewerOverrideDocType ?? doc.docType;
+    setEditDocType(type === "UNKNOWN" ? "" : type || "");
+    setEditPage(doc.reviewerPageAnchor || "");
+    setEditDecision(doc.reviewerDecision || "");
     setEditNote(doc.reviewerNote || "");
   };
 
@@ -943,6 +964,7 @@ export default function ReviewWorkspacePage() {
       const basePayload = overridePayload || {
         decision: editDecision,
         overrideDocType: editDocType || null,
+        reviewerPageAnchor: editPage ? Number(editPage) : null,
         note: editNote,
       };
       const finalNote = aiDegradedState.isDegraded
@@ -1294,6 +1316,7 @@ export default function ReviewWorkspacePage() {
 
               {activeLeftTab === "three-layer" && (
                 <ThreeLayerVerificationTable
+                  key={JSON.stringify([applicationId, dossier.version])}
                   fields={extractedFields}
                   loading={loadingFields}
                   saving={savingFields}
@@ -1406,6 +1429,7 @@ export default function ReviewWorkspacePage() {
                   return (
                     <div
                       key={item.key}
+                      data-review-file={item.document?.fileId}
                       onClick={() => handleJumpToPage(item)}
                       className={`rounded-[10px] border p-4 flex flex-col gap-2.5 transition-all ${cardBorder} ${
                         item.document ? "cursor-pointer hover:shadow-xs" : ""
@@ -1502,7 +1526,25 @@ export default function ReviewWorkspacePage() {
                           </p>
                         )}
 
-                      {/* P1.2 Human-in-the-loop Review Strip (also unlocked on PENDING during AI Degraded Mode) */}
+                      {item.document?.pages?.some((p) => p.needsReview) && (
+                        <div className="flex flex-wrap gap-1.5" aria-label="Trang cần kiểm tra">
+                          {item.document.pages.filter((p) => p.needsReview).map((p) => (
+                            <button key={p.number} type="button"
+                              className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-950"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                handleSelectTabDocument(item.document, p.number);
+                              }}>
+                              Trang {p.number} · {({ UNKNOWN_PAGE: "Chưa phân loại", BLURRY: "Ảnh mờ",
+                                NO_RESULT: "Thiếu kết quả", PENDING: "Chờ OCR" })[p.finding] || "Cần rà soát"}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {item.document?.reviewerPageAnchor && (
+                        <p className="text-xs text-slate-700">Cán bộ đã đối chiếu trang {item.document.reviewerPageAnchor}</p>
+                      )}
+                      {/* Manual review remains available during an OCR outage. */}
                       {item.document && (item.status !== "PENDING" || aiDegradedState.isDegraded) && (
                         <div
                           className="pt-2 border-t border-slate-100 flex flex-col gap-2"
@@ -1534,13 +1576,16 @@ export default function ReviewWorkspacePage() {
 
                             {!isAlreadyReady && (
                               <div className="flex items-center gap-1.5">
-                                {item.document.reviewerDecision !== "ACCEPTED" && (
+                                {item.document.reviewerDecision !== "ACCEPTED" && item.status === "VALID"
+                                    && item.docType !== "UNKNOWN" && item.document.pages?.length === 1
+                                    && !item.document.pages[0].needsReview && (
                                   <button
                                     type="button"
                                     disabled={savingReview || incompleteBatch}
                                     onClick={() =>
                                       handleSaveInlineReview(item.document, {
                                         decision: "ACCEPTED",
+                                        reviewerPageAnchor: 1,
                                         overrideDocType:
                                           item.document.reviewerOverrideDocType || null,
                                         note:
@@ -1581,9 +1626,11 @@ export default function ReviewWorkspacePage() {
                               <div className="grid grid-cols-2 gap-2">
                                 <select
                                   value={editDocType}
+                                  aria-label="Loại chứng từ"
                                   onChange={(e) => setEditDocType(e.target.value)}
                                   className="h-8 px-2 rounded-md border border-slate-200 bg-white text-[11px] text-slate-800"
                                 >
+                                  <option value="">Chưa phân loại</option>
                                   <option value="NATIONAL_ID">1. CCCD / CMND</option>
                                   <option value="LABOR_CONTRACT">2. Hợp đồng lao động</option>
                                   <option value="BANK_STATEMENT">3. Sao kê lương</option>
@@ -1591,13 +1638,25 @@ export default function ReviewWorkspacePage() {
                                 </select>
                                 <select
                                   value={editDecision}
+                                  aria-label="Quyết định rà soát"
                                   onChange={(e) => setEditDecision(e.target.value)}
                                   className="h-8 px-2 rounded-md border border-slate-200 bg-white text-[11px] text-slate-800"
                                 >
+                                  <option value="">Chọn quyết định</option>
                                   <option value="ACCEPTED">Chấp nhận (Đạt)</option>
                                   <option value="REJECTED">Từ chối (Cần bổ sung)</option>
                                 </select>
                               </div>
+                              <select aria-label="Trang đối chiếu" value={editPage}
+                                className="h-8 rounded-md border border-slate-200 bg-white px-2 text-xs"
+                                onChange={(event) => {
+                                  setEditPage(event.target.value);
+                                  if (event.target.value) handleSelectTabDocument(item.document, Number(event.target.value));
+                                }}>
+                                <option value="">Chọn trang đã đối chiếu</option>
+                                {(item.document.pages || []).map((p) =>
+                                  <option key={p.number} value={p.number}>Trang {p.number}</option>)}
+                              </select>
                               <input
                                 type="text"
                                 value={editNote}
@@ -1615,7 +1674,8 @@ export default function ReviewWorkspacePage() {
                                 </button>
                                 <button
                                   type="button"
-                                  disabled={savingReview || incompleteBatch}
+                                  disabled={savingReview || incompleteBatch || !editDecision ||
+                                    (editDecision === "ACCEPTED" && (!editDocType || (item.document.pages?.length > 0 && !editPage)))}
                                   onClick={() => handleSaveInlineReview(item.document)}
                                   className="px-3 py-1 rounded-md bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold disabled:opacity-50"
                                 >

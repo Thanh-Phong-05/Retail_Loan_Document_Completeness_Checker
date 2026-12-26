@@ -24,7 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from ai.classifier.classifier import SUPPORTED, process_documents
+from ai.classifier.classifier import SUPPORTED, process_documents, sha256_of
 from ai.classifier.pipeline import analyze_pages
 from ai.classifier.statement_contract_checker import StatementContractChecker
 from ai.extractor.id_card_checker import check_id_card, process_from_classifier_result
@@ -162,6 +162,24 @@ _MAX_UPLOAD_REQUEST_BYTES = 100 * 1024 * 1024
 _BLUR_LAPLACIAN_THRESHOLD = 100.0
 
 
+def _blurred_scan_panel(page) -> bool:
+    """A sharp caption can mask a severely blurred scan. Inspect the visible image, excluding edges."""
+    if len(page.get_text("text").strip()) > 180:
+        return False
+    images = page.get_image_info()
+    if len(images) != 1 or page.rotation:
+        return False
+    box = fitz.Rect(images[0]["bbox"]) & page.rect
+    if box.is_empty or box.get_area() < 0.20 * page.rect.get_area():
+        return False
+    if min(box.width, box.height) < 120 or box.get_area() > 1_200_000:
+        return False
+    pix = page.get_pixmap(dpi=120, clip=box, colorspace=fitz.csGRAY, alpha=False)
+    panel = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width)[5:-5, 5:-5]
+    # Only flag severe loss of detail. A solid colour or blank area is not proof of blur.
+    return bool(panel.std() >= 10 and cv2.Laplacian(panel, cv2.CV_64F).var() < 10)
+
+
 def inspect_input_file(file_path: str | Path, file_name: str | None = None) -> dict:
     """Kiểm tra an toàn trước khi chạy OCR: UNSUPPORTED / CORRUPT / ENCRYPTED / BLURRY."""
     path = Path(file_path)
@@ -232,10 +250,19 @@ def inspect_input_file(file_path: str | Path, file_name: str | None = None) -> d
                 else cv2.cvtColor(arr, cv2.COLOR_RGBA2GRAY)
             )
             lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if lap_var >= _BLUR_LAPLACIAN_THRESHOLD and len(doc) <= 10 and all(
+                _blurred_scan_panel(page) for page in doc
+            ):
+                return {
+                    "ok": False, "fileStatus": "BLURRY", "page_count": len(doc),
+                    "reason": "Ảnh chứng từ trong PDF bị mờ, cần cán bộ đối chiếu từng trang.",
+                    "error": None,
+                }
             if lap_var < _BLUR_LAPLACIAN_THRESHOLD:
                 return {
                     "ok": False,
                     "fileStatus": "BLURRY",
+                    "page_count": len(doc),
                     "reason": f"Trang đầu PDF bị mờ (Laplacian={lap_var:.2f} < {_BLUR_LAPLACIAN_THRESHOLD:.0f}).",
                     "error": None,
                 }
@@ -477,6 +504,28 @@ def _analyze_file(
     )
 
 
+def _resolve_id_pair(analyses: list[dict], result: dict) -> bool:
+    """Map the ID checker's zero-based sides only to an unambiguous pair of single-page files."""
+    if len(analyses) != 2 or any(len(item["pages"]) != 1 for item in analyses):
+        return False
+    anchors = result.get("pageAnchor")
+    validation = result.get("validation")
+    if (result.get("status") != "VALID" or result.get("success") is not True
+            or result.get("errors") or not isinstance(anchors, dict)
+            or not isinstance(validation, dict) or validation.get("is_complete") is not True):
+        return False
+    sides = [anchors.get("front"), anchors.get("back")]
+    if not all(isinstance(side, list) and len(side) == 1 and type(side[0]) is int for side in sides):
+        return False
+    if {side[0] for side in sides} != {0, 1}:
+        return False
+    for item in analyses:
+        page = item["pages"][0]
+        if page["documentClass"] == "UNKNOWN":
+            page.update(documentClass="NATIONAL_ID", needsReview=False)
+    return True
+
+
 def _analyze_files(
     files: list[FileData],
     analyses: list[dict],
@@ -545,6 +594,11 @@ def _analyze_files(
                 [files[index].filePath for index in grouped_id_indices],
                 include_ocr_text=False,
             )
+            if has_unknown_id_candidate and grouped_id_result.get("status") == "VALID":
+                candidates = [normalized_analyses[i] for i in grouped_id_indices]
+                if not _resolve_id_pair(candidates, grouped_id_result):
+                    # A global success cannot validate an unrelated or unmapped page.
+                    grouped_id_result = {"status": "UNKNOWN"}
         except Exception as exc:
             grouped_id_result = {
                 "status": "UNKNOWN",
@@ -579,15 +633,29 @@ def _run_safe_batch(
     for idx, f in enumerate(request_files):
         check = inspect_input_file(f.filePath, f.fileName)
         if not check["ok"]:
+            digest = None
+            review_pages = []
+            if check["fileStatus"] == "BLURRY":
+                # A readable but blurry input still needs provenance. Do not infer a class.
+                try:
+                    digest = sha256_of(Path(f.filePath))
+                    review_pages = [
+                        OcrPageResult(pageAnchor=n, documentClass="UNKNOWN", confidence=0.0,
+                                      matchedKeywords=[], ocrUsed=False, needsReview=True)
+                        for n in range(1, check.get("page_count", 1) + 1)
+                    ]
+                except OSError:
+                    check = {"fileStatus": "CORRUPT", "reason": "Không đọc được tệp.",
+                             "error": "FILE_READ_ERROR"}
             results_map[idx] = OcrFileResult(
                 fileId=f.fileId,
                 fileName=f.fileName,
-                sha256=None,
+                sha256=digest,
                 fileStatus=check["fileStatus"],
                 missingPeriod=None,
                 pageAnchor=1 if check["fileStatus"] == "BLURRY" else None,
                 reason=check["reason"],
-                pages=[],
+                pages=review_pages,
                 error=check.get("error"),
             )
         else:

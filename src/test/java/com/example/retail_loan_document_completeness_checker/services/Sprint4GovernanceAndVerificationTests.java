@@ -93,6 +93,75 @@ class Sprint4GovernanceAndVerificationTests {
     }
 
     @Test
+    void workerCreatesReviewRowsAndSealRequiresTheReviewerEvenForValidDocuments() {
+        String appId = seedDossierForLender("LENDER_VCB");
+        var reviewer = auth("staff", "ROLE_REVIEWER", "ROLE_OFFICER", "LENDER_VCB");
+        SecurityContextHolder.getContext().setAuthentication(reviewer);
+        String fileId;
+        try {
+            fileId = persistenceService.getLatest(appId).documents().get(0).fileId();
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+        var response = new OcrAnalyzeResponse(appId, 1, List.of(new OcrFileResult(
+                fileId, "cccd.pdf", "a".repeat(64), "VALID", null, 1, null,
+                List.of(new OcrPageResult(1, "NATIONAL_ID", 0.99, List.of(), false, false)), null,
+                List.of(new OcrFileResult.Segment("NATIONAL_ID", 1, 1, List.of(
+                        new OcrFileResult.Field("full_name", 1, "Example", "Example", 0.95),
+                        new OcrFileResult.Field("date_of_birth", 1, null, null, 0.0)))))));
+        ocrPersistenceService.saveResults(response);
+        fieldRepository.flush();
+        var rows = fieldVerificationService.getFields(appId, 1, reviewer);
+        assertThat(rows).hasSize(2).allMatch(row -> row.verificationStatus().equals("UNVERIFIED"));
+        assertThatThrownBy(() -> snapshotService.sealSnapshot(appId, 1, reviewer))
+                .isInstanceOfSatisfying(ConfirmException.class,
+                        e -> assertThat(e.code()).isEqualTo("UNVERIFIED_FIELDS_REMAINING"));
+        var decisions = rows.stream().map(row -> new VerifyFieldsRequest.FieldDecision(
+                row.fieldKey(), row.rawValue() == null ? "1990-01-01" : row.rawValue(), null)).toList();
+        fieldVerificationService.verifyFields(appId, new VerifyFieldsRequest(1, decisions), reviewer);
+        ocrPersistenceService.saveResults(response);
+        assertThat(fieldVerificationService.isHumanVerificationComplete(appId, 1)).isTrue();
+        snapshotService.sealSnapshot(appId, 1, reviewer);
+        assertThat(snapshotService.verifySnapshot(appId, 1, reviewer).valid()).isTrue();
+    }
+
+    @Test
+    void apiAcceptsEighteenOccurrencesAndReturnsAStableKeyForEachSource() {
+        String id = "APP-" + UUID.randomUUID().toString().substring(0, 8);
+        var reviewer = auth("staff", "ROLE_REVIEWER", "ROLE_OFFICER", "LENDER_VCB");
+        SecurityContextHolder.getContext().setAuthentication(reviewer);
+        try {
+            var files = List.of("first", "second").stream().map(name -> new StoredFile(
+                    "FILE-" + UUID.randomUUID().toString().substring(0, 8), name + ".pdf", name + ".pdf",
+                    Path.of("target", name + ".pdf"), "application/pdf", 1024L,
+                    (name.equals("first") ? "a" : "b").repeat(64))).toList();
+            persistenceService.saveUpload(new UploadDossierRequest(id, "MORTGAGE", "Example"), files);
+            var docs = persistenceService.getLatest(id).documents();
+            var batch = new java.util.ArrayList<UpsertAiFieldsRequest.AiExtractedField>();
+            for (var doc : docs) {
+                batch.add(new UpsertAiFieldsRequest.AiExtractedField(doc.fileId(), "NATIONAL_ID",
+                        "full_name", "Name", "Example", "Example", 1, 0.9));
+            }
+            for (int i = 0; i < 16; i++) {
+                batch.add(new UpsertAiFieldsRequest.AiExtractedField(docs.get(0).fileId(), "NATIONAL_ID",
+                        "sample_" + i, "Sample", null, null, 1, 0.0));
+            }
+            var request = new UpsertAiFieldsRequest(1, batch);
+            var rows = fieldVerificationService.saveAiExtractedFields(id, request, reviewer);
+            assertThat(rows).hasSize(18);
+            assertThat(rows.get(0).fieldKey()).isNotEqualTo(rows.get(1).fieldKey());
+            var decision = new VerifyFieldsRequest.FieldDecision(rows.get(0).fieldKey(), "Example", null);
+            fieldVerificationService.verifyFields(id, new VerifyFieldsRequest(1, List.of(decision)), reviewer);
+            var retry = fieldVerificationService.saveAiExtractedFields(id, request, reviewer);
+            assertThat(retry.get(0).verifiedValue()).isEqualTo("Example");
+            assertThat(retry.get(1).verifiedValue()).isNull();
+            assertThat(fieldVerificationService.getFields(id, 1, reviewer)).hasSize(18);
+        } finally {
+            SecurityContextHolder.clearContext();
+        }
+    }
+
+    @Test
     void multiLenderIsolationBlocksCrossBankAccess() {
         String vcbAppId = seedDossierForLender("LENDER_VCB");
 

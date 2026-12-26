@@ -288,6 +288,34 @@ def test_safe_encrypted_pdf_no_500(tmp_path: Path):
     assert resp.results[0].error == "PDF_ENCRYPTED"
 
 
+def test_monthly_headings_exclude_dates_from_bills():
+    pages = [{"text": "KỲ SAO KÊ: THÁNG 07/2026\nĐiện tháng 06/2026"},
+             {"text": "Kỳ sao kê: tháng 09/2026\nThanh toán hóa đơn điện nước tháng 08/2026"}]
+    checker = StatementContractChecker()
+    result = checker.check_statement(pages, required_months=3)
+    assert result["status"] == "PERIOD_GAP"
+    assert result["missing_months"] == ["08/2026"]
+    assert result["found_months"] == ["07/2026", "09/2026"]
+    assert checker.check_statement(pages + [pages[1]])["status"] == "PERIOD_GAP"
+    assert checker.check_statement(pages + [{"text": "KỲ SAO KÊ: THÁNG 08/2026"}])["status"] == "VALID"
+
+
+@pytest.mark.parametrize("months,missing", [
+    (["09/2026", "10/2026"], "08/2026"),
+    (["01/2027", "02/2027"], "12/2026"),
+])
+def test_first_statement_period_from_consistent_printed_pages(months, missing):
+    pages = [{"text": f"KỲ SAO KÊ: THÁNG {m}\nHóa đơn tháng {missing}\nTrang {i}/3"}
+             for i, m in enumerate(months, 2)]
+    checker = StatementContractChecker()
+    result = checker.check_statement(pages)
+    assert result["status"] == "PERIOD_GAP"
+    assert result["missing_months"] == [missing]
+    assert result["found_months"] == months
+    pages[1]["text"] = pages[1]["text"].replace("3/3", "2/3")
+    assert missing not in checker.check_statement(pages)["missing_months"]
+
+
 def test_safe_blurry_image_no_500(tmp_path: Path):
     blur_img_path = tmp_path / "blurry_cccd.png"
     flat_gray = np.full((600, 900, 3), 180, dtype=np.uint8)
@@ -307,6 +335,13 @@ def test_safe_blurry_image_no_500(tmp_path: Path):
         ],
     )
     resp = asyncio.run(analyze_dossier(req))
+    import hashlib
+    result = resp.results[0]
+    assert result.sha256 == hashlib.sha256(blur_img_path.read_bytes()).hexdigest()
+    assert len(result.pages) == 1
+    page = result.pages[0]
+    assert page.documentClass == "UNKNOWN" and page.pageAnchor == 1
+    assert page.needsReview and not page.ocrUsed and page.confidence == 0
     assert resp.results[0].fileStatus == "BLURRY"
     assert resp.results[0].error is None
 

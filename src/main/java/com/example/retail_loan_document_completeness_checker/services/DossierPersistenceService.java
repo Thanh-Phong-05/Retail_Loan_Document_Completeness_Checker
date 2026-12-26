@@ -79,6 +79,9 @@ public class DossierPersistenceService {
     @Value("${app.evidence-export.single-bank-enabled:false}")
     private boolean singleBankExportEnabled;
 
+    @Value("${app.evidence-export.policy-binding:}")
+    private String evidencePolicy;
+
     @Value("${app.camunda.process-id:retail-loan-document-completeness}")
     private String camundaProcessId;
 
@@ -306,6 +309,9 @@ public class DossierPersistenceService {
         dossierVersion.setCreatedAt(now);
         dossierVersion.setIntakeInventory(inventory);
         dossierVersion.setUploadRequestId(requestId);
+        if (EvidencePolicy.read(evidencePolicy, application).version() != null) {
+            dossierVersion.setEvidencePolicy(evidencePolicy);
+        }
 
         storedFiles.stream()
                 .map(this::toDocument)
@@ -542,6 +548,11 @@ public class DossierPersistenceService {
             }
         }
 
+        Integer source = request.reviewerPageAnchor();
+        if (source != null && (source < 1 || source > document.getPageCount() || normalizedDecision == null)) {
+            throw new IllegalArgumentException("Invalid review source page or missing decision");
+        }
+        document.setReviewerPageAnchor(source);
         document.setReviewerDecision(normalizedDecision);
 
         if (request.overrideDocType() != null) {
@@ -567,10 +578,12 @@ public class DossierPersistenceService {
         AuditLog audit = new AuditLog();
         audit.setAuditLogId(UUID.randomUUID().toString());
         audit.setAction("DOCUMENT_REVIEWED");
+        audit.captureRetention(latestVersion);
+        document.setReviewAuditId(audit.getAuditLogId());
         audit.setDetails(truncate(
                 String.format(
-                        "file=%s;aiType=%s;overrideType=%s;aiStatus=%s;decision=%s;actor=%s;note=%s",
-                        document.getFileName(),
+                        "fileId=%s;version=%d;page=%s;aiType=%s;overrideType=%s;aiStatus=%s;decision=%s;actor=%s;note=%s",
+                        document.getFileId(), latestVersion.getVersionNumber(), source,
                         document.getDocType(),
                         document.getReviewerOverrideDocType(),
                         document.getStatus(),
@@ -660,7 +673,7 @@ public class DossierPersistenceService {
         exportMeta.put("mode", "FROZEN_SNAPSHOT");
         exportMeta.put("retention_class", version.getRetentionClass());
         exportMeta.put("deletion_or_hold_state", version.getDeletionOrHoldState());
-        exportMeta.put("policyVersion", "1.0");
+        exportMeta.put("policyVersion", EvidencePolicy.read(version.getEvidencePolicy(), application).version());
         exportMeta.put(
                 "disclaimer",
                 "Bản xuất xác nhận tính đầy đủ hồ sơ tại thời điểm chụp dữ liệu; "
@@ -1026,7 +1039,9 @@ public class DossierPersistenceService {
                         document.getReviewerOverrideDocType(),
                         document.getReviewerNote(),
                         document.getReviewedBy(),
-                        document.getReviewedAt()
+                        document.getReviewedAt(),
+                        document.getReviewerPageAnchor(),
+                        com.example.retail_loan_document_completeness_checker.dto.SourcePage.from(document)
                 ))
                 .toList();
 

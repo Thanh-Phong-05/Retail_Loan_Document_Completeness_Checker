@@ -27,6 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -142,15 +143,46 @@ public class FieldVerificationService {
                 ? request.dossierVersion()
                 : resolveVersionNumber(applicationId, null);
 
-        dossierVersionRepository
+        DossierVersion version = dossierVersionRepository
                 .findByApplicationApplicationIdAndVersionNumber(applicationId, targetVersion)
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         ensureNotOutdatedVersion(applicationId, targetVersion);
+        if (version.hasBlockedInput()) {
+            throw new IllegalArgumentException("Cannot add fields to blocked intake");
+        }
+        for (var field : request.fields()) {
+            if (field != null && field.fileId() != null && !version.getDocuments().isEmpty()
+                    && version.getDocuments().stream().noneMatch(file -> field.fileId().equals(file.getFileId()))) {
+                throw new IllegalArgumentException("Field source does not belong to dossier version");
+            }
+        }
+        return persistFields(application, targetVersion, request.fields().stream().map(OcrFieldMapper::scope).toList());
+    }
 
-        // Kiểm tra toàn bộ đầu vào trước khi ghi dữ liệu
-        for (UpsertAiFieldsRequest.AiExtractedField input : request.fields()) {
+    // Internal only. OcrResultPersistenceService holds the application lock and validates
+    // version, intake, document membership and hashes in the same transaction.
+    void saveWorkerFields(Application application, int version, List<UpsertAiFieldsRequest.AiExtractedField> fields) {
+        persistFields(application, version, fields);
+    }
+
+    private List<FieldVerificationItemDto> persistFields(Application application, int targetVersion,
+            List<UpsertAiFieldsRequest.AiExtractedField> fields) {
+        String applicationId = application.getApplicationId();
+        var keys = new HashSet<String>();
+        var types = new HashSet<String>();
+        for (var input : fields) {
             if (input == null || input.fieldKey() == null || input.fieldKey().isBlank()) {
                 throw new IllegalArgumentException("fieldKey must not be blank");
+            }
+            String key = input.fieldKey().trim().toLowerCase(Locale.ROOT);
+            if (!keys.add(key) || key.length() > 100) {
+                throw new IllegalArgumentException("Invalid or duplicate field key");
+            }
+            types.add(key.split("@", 2)[0]);
+            if (types.size() > 20 || (input.rawValue() != null && input.rawValue().length() > 1000)
+                    || (input.normalizedValue() != null && input.normalizedValue().length() > 1000)
+                    || (input.confidence() != null && !(input.confidence() >= 0 && input.confidence() <= 1))) {
+                throw new IllegalArgumentException("Invalid extracted field data");
             }
         }
 
@@ -158,14 +190,35 @@ public class FieldVerificationService {
         String normalizedLender = LenderContextResolver.normalizeLenderId(application.getLenderId());
         List<ExtractedFieldVerification> saved = new ArrayList<>();
 
-        for (UpsertAiFieldsRequest.AiExtractedField input : request.fields()) {
+        for (UpsertAiFieldsRequest.AiExtractedField input : fields) {
             String fieldKey = input.fieldKey().trim();
             ExtractedFieldVerification entity = fieldRepository
                     .findByApplicationIdAndDossierVersionAndFieldKey(applicationId, targetVersion, fieldKey)
                     .orElseGet(ExtractedFieldVerification::new);
 
+            if (entity.getFieldVerificationId() != null) {
+                if (!LenderContextResolver.sameLender(normalizedLender, entity.getLenderId())
+                        || !Objects.equals(entity.getFileId(), input.fileId())
+                        || !Objects.equals(entity.getDocType(), input.docType())) {
+                    throw new IllegalArgumentException("Field key already belongs to another source");
+                }
+                boolean unchanged = Objects.equals(entity.getRawValue(), input.rawValue())
+                        && Objects.equals(entity.getNormalizedValue(), input.normalizedValue())
+                        && Objects.equals(entity.getPageNumber(), input.pageNumber())
+                        && Objects.equals(entity.getConfidence(), input.confidence());
+                if (unchanged) {
+                    saved.add(entity);
+                    continue;
+                }
+                if (!"UNVERIFIED".equals(entity.getVerificationStatus())) {
+                    throw new IllegalArgumentException("Cannot replace reviewed OCR evidence");
+                }
+            }
+
             if (entity.getFieldVerificationId() == null) {
                 entity.setFieldVerificationId(UUID.randomUUID().toString());
+            } else {
+                entity.advanceRevision();
             }
             entity.setApplicationId(applicationId);
             entity.setDossierVersion(targetVersion);
@@ -239,6 +292,7 @@ public class FieldVerificationService {
 
         // Pha 1: Xác thực toàn bộ trường trước khi thay đổi bất kỳ bản ghi nào
         List<PlannedFieldUpdate> planned = new ArrayList<>();
+        var seen = new java.util.HashSet<String>();
         for (VerifyFieldsRequest.FieldDecision decision : request.fields()) {
             if (decision == null || decision.fieldKey() == null || decision.fieldKey().isBlank()) {
                 throw new IllegalArgumentException("fieldKey must not be blank");
@@ -257,6 +311,17 @@ public class FieldVerificationService {
                         "CROSS_LENDER_ACCESS_DENIED",
                         "Cross-lender access to this extracted field is forbidden"
                 );
+            }
+
+            if (!seen.add(entity.getFieldVerificationId())) {
+                throw new IllegalArgumentException("Duplicate field in verification request");
+            }
+            // Both AI upserts and reviewer writes lock the application before reading these rows.
+            // A legacy request without a revision can only make the initial decision.
+            long expected = decision.expectedFieldRevision() == null ? 0L : decision.expectedFieldRevision();
+            if (expected != entity.getFieldRevision()) {
+                throw new ConfirmException(HttpStatus.CONFLICT, "VERSION_CONFLICT",
+                        "Field revision changed", "Dữ liệu đã thay đổi. Hãy tải lại và kiểm tra trước khi lưu.");
             }
 
             String requestedStatus = decision.verificationStatus() != null && !decision.verificationStatus().isBlank()
@@ -291,6 +356,7 @@ public class FieldVerificationService {
         List<ExtractedFieldVerification> updated = new ArrayList<>();
         for (PlannedFieldUpdate item : planned) {
             ExtractedFieldVerification entity = item.entity();
+            entity.advanceRevision();
             entity.setVerifiedValue(item.finalVerifiedValue());
             entity.setVerificationStatus(item.status());
             entity.setVerifiedBy(verifier);
@@ -494,7 +560,8 @@ public class FieldVerificationService {
                 e.getPageNumber(),
                 e.getConfidence(),
                 e.getVerifiedBy(),
-                e.getVerifiedAt()
+                e.getVerifiedAt(),
+                e.getFieldRevision()
         );
     }
 

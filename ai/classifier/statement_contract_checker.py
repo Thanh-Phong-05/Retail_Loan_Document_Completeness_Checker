@@ -1,4 +1,5 @@
 import re
+import unicodedata
 from dataclasses import asdict, dataclass
 from typing import List, Optional
 
@@ -44,6 +45,37 @@ class StatementContractChecker:
                 months.add((year, month))
         return sorted(months)
 
+    def _statement_periods(self, pages: List[dict], target: int):
+        """Trust monthly headings over incidental dates. Only infer edge gaps from a consistent sequence."""
+        heading = re.compile(
+            r"^[ \t]*(?:kỳ|ky)\s+sao\s+k[eê]\s*[:\-]?\s*(?:th[aá]ng\s*)?"
+            r"(\d{1,2}[/.-]\d{4})\b", re.IGNORECASE | re.MULTILINE
+        )
+        footer = re.compile(r"^[ \t]*trang\s+(\d{1,4})\s*/\s*(\d{1,4})\s*$", re.I | re.M)
+        texts = [unicodedata.normalize("NFC", str(p.get("text") or "")).replace("\u00a0", " ") for p in pages]
+        labels = [heading.findall(text) for text in texts]
+        if not any(labels):
+            # Preserve the compact statement format used by older integrations.
+            return self._extract_months(" ".join(texts)), None
+
+        found = self._extract_months(" ".join(value for group in labels for value in group))
+        origins = set()
+        for text, group in zip(texts, labels):
+            month = self._extract_months(" ".join(group))
+            positions = footer.findall(text)
+            if len(month) != 1 or len(positions) != 1:
+                return found, None
+            number, total = map(int, positions[0])
+            if not 1 <= number <= total or total != target:
+                return found, None
+            year, m = month[0]
+            origins.add(12 * year + m - number)
+        # One monthly period per printed page must be supported by two distinct headings.
+        if len(origins) != 1 or len(found) < 2:
+            return found, None
+        first = origins.pop()
+        return found, [(i // 12, i % 12 + 1) for i in range(first, first + target)]
+
     def check_statement(
         self,
         pages: List[dict],
@@ -62,23 +94,9 @@ class StatementContractChecker:
                 required_months=target_months,
             ).to_dict()
 
-        all_text = " ".join(str(p.get("text", "") or "") for p in pages)
-        found_months = self._extract_months(all_text)
+        found_months, sequence = self._statement_periods(pages, target_months)
         formatted_found = [f"{m:02d}/{y}" for y, m in found_months]
         first_anchor = str(pages[0].get("pageAnchor", "1"))
-
-        if len(found_months) < target_months:
-            return CheckResult(
-                status="PERIOD_GAP",
-                page_anchor=first_anchor,
-                details=(
-                    f"Chỉ tìm thấy {len(found_months)} tháng; "
-                    f"cần tối thiểu {target_months} tháng liên tiếp."
-                ),
-                missing_months=[f"Cần {target_months} tháng liên tiếp"],
-                required_months=target_months,
-                found_months=formatted_found,
-            ).to_dict()
 
         # Kiểm tra thiếu tháng ở cửa sổ liên tiếp gần nhất có độ dài target_months
         recent_months = found_months[-target_months:]
@@ -96,7 +114,9 @@ class StatementContractChecker:
                         gap_year += 1
                     gaps.append(f"{gap_month:02d}/{gap_year}")
 
-        if gaps:
+        if sequence is not None:
+            gaps = [f"{m:02d}/{y}" for y, m in sequence if (y, m) not in found_months]
+        if gaps or len(found_months) < target_months:
             return CheckResult(
                 status="PERIOD_GAP",
                 page_anchor=first_anchor,
@@ -104,7 +124,7 @@ class StatementContractChecker:
                     f"Sao kê bị thiếu tháng liên tiếp trong kỳ yêu cầu "
                     f"({target_months} tháng)."
                 ),
-                missing_months=gaps,
+                missing_months=gaps or [f"Cần {target_months} tháng liên tiếp"],
                 required_months=target_months,
                 found_months=formatted_found,
             ).to_dict()

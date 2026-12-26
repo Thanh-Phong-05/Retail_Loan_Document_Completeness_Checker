@@ -410,9 +410,18 @@ public class DurableConfirmCoordinator {
     }
 
     private static String fingerprint(ConfirmReviewFactsSource.ReviewFacts reviewed) {
+        // requireEligibility validates asOf on every read. The observation time changes
+        // during asynchronous recovery even when the evidence and its expiry are identical.
+        var s = reviewed.snapshot();
+        var evidence = new ConfirmEligibilityService.SnapshotFacts(
+                s.applicationId(), s.dossierVersion(), s.manifestHash(), s.contextVersion(),
+                s.importTime(), null, s.evidenceValidUntil(), s.manifestProcessingComplete(),
+                s.criticalFieldsVerified(), s.snapshotAttested(), s.noKnownSourceChange());
+        var stableFacts = new ConfirmReviewFactsSource.ReviewFacts(
+                reviewed.evaluationVersion(), evidence, reviewed.checklist());
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
-                    .digest(reviewed.toString().getBytes(StandardCharsets.UTF_8));
+                    .digest(stableFacts.toString().getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest);
         } catch (NoSuchAlgorithmException exception) {
             throw new IllegalStateException("SHA-256 is unavailable", exception);

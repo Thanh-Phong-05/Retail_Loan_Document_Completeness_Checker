@@ -35,7 +35,11 @@ paths:
             minimum: 1
       responses:
         "200":
-          description: Danh sách trường 3 lớp
+          description: Danh sách trường 3 lớp và số phiên bản của từng trường
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FieldVerificationItems"
         "401":
           description: Authentication required
         "403":
@@ -58,7 +62,8 @@ paths:
                   minimum: 0
                 fields:
                   type: array
-                  maxItems: 15
+                  description: Up to 20 named types across documents. Use the returned fieldKey for verification.
+                  maxItems: 300
                   items:
                     type: object
                     required: [fieldKey]
@@ -70,7 +75,7 @@ paths:
                       rawValue: { type: string, maxLength: 1000 }
                       normalizedValue: { type: string, maxLength: 1000 }
                       pageNumber: { type: integer, minimum: 1 }
-                      confidence: { type: number, minimum: 0 }
+                      confidence: { type: number, minimum: 0, maximum: 1 }
       responses:
         "201":
           description: Created
@@ -102,14 +107,25 @@ paths:
                     properties:
                       fieldKey: { type: string, maxLength: 100 }
                       verifiedValue: { type: string, maxLength: 1000 }
+                      expectedFieldRevision:
+                        type: integer
+                        format: int64
+                        minimum: 0
+                        description: Copy fieldRevision from the fields response. Omission means revision zero.
                       verificationStatus:
                         type: string
                         enum: [VERIFIED, MODIFIED, REJECTED]
       responses:
         "200":
-          description: OK
+          description: Các trường vừa lưu kèm số phiên bản mới
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FieldVerificationItems"
         "403":
           description: Forbidden
+        "409":
+          description: VERSION_CONFLICT khi trường đã thay đổi hoặc STALE_DOSSIER_VERSION khi đã có phiên bản hồ sơ mới. Tải lại và đối chiếu trước khi lưu.
   /api/v1/dossiers/{applicationId}/governance/exceptions:
     post:
       summary: Tạo yêu cầu ngoại lệ (Maker)
@@ -176,6 +192,20 @@ paths:
         "403":
           description: Cross-lender or role denied
 components:
+  schemas:
+    FieldVerificationItems:
+      type: array
+      items:
+        type: object
+        required: [fieldKey, fieldRevision]
+        properties:
+          fieldKey: { type: string }
+          fieldRevision:
+            type: integer
+            format: int64
+            minimum: 0
+            description: Số phiên bản riêng của trường. Gửi lại trong expectedFieldRevision khi lưu quyết định.
+        additionalProperties: true
   parameters:
     ApplicationId:
       name: applicationId

@@ -285,6 +285,34 @@ class DurableConfirmFlowTests {
     }
 
     @Test
+    void recoveryAcceptsUnchangedEvidenceReadAtALaterTime() throws Exception {
+        String app = seed();
+        given(tasks.lookup(any())).willReturn(new Camunda85UserTaskClient.Lookup(
+                Camunda85UserTaskClient.LookupState.OPEN, 300L));
+        given(tasks.complete(any(), eq(300L), any())).willReturn(Camunda85UserTaskClient.CompletionState.COMPLETED);
+        given(tasks.completedBy(any(), eq(300L), anyString())).willReturn(false);
+        mvc.perform(confirm(app)).andExpect(status().isAccepted());
+
+        var operation = operations.findByApplicationIdAndDossierVersion(app, 1).orElseThrow();
+        var prior = reviewFacts.read(app, 1);
+        var s = prior.snapshot();
+        var reread = new ConfirmEligibilityService.SnapshotFacts(app, 1L, s.manifestHash(), s.contextVersion(),
+                s.importTime(), s.asOf().plusSeconds(5), s.evidenceValidUntil(), s.manifestProcessingComplete(),
+                s.criticalFieldsVerified(), s.snapshotAttested(), s.noKnownSourceChange());
+        given(reviewFacts.read(app, 1)).willReturn(new ConfirmReviewFactsSource.ReviewFacts(
+                prior.evaluationVersion(), reread, prior.checklist()));
+        given(tasks.completedBy(any(), eq(300L), eq(operation.getId()))).willReturn(true);
+        coordinator.recover(operation.getId());
+        coordinator.recover(operation.getId());
+
+        assertThat(operations.findById(operation.getId()).orElseThrow().getState())
+                .isEqualTo(ConfirmOperation.State.COMPLETED);
+        assertThat(applications.findById(app).orElseThrow().getCompletenessStatus())
+                .isEqualTo(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
+        assertThat(audits.countByApplicationApplicationIdAndAction(app, "DOSSIER_CONFIRMED")).isOne();
+    }
+
+    @Test
     void subMicrosecondEvidenceChangeStillRequiresIntervention() throws Exception {
         String app = seed();
         given(tasks.lookup(any())).willReturn(new Camunda85UserTaskClient.Lookup(
