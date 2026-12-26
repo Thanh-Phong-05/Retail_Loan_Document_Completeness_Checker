@@ -13,6 +13,8 @@ import jakarta.persistence.PreUpdate;
 import jakarta.persistence.Table;
 import org.hibernate.annotations.Immutable;
 import org.hibernate.annotations.Nationalized;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 import java.time.Instant;
 
@@ -68,6 +70,7 @@ public class DecisionHistory {
     @Column(name = "previous_decision_id", length = 50, updatable = false)
     private String previousDecisionId;
 
+    @JdbcTypeCode(SqlTypes.TIMESTAMP)
     @Column(name = "decided_at", nullable = false, updatable = false)
     private Instant decidedAt;
 

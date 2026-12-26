@@ -5,6 +5,8 @@ import org.hibernate.annotations.Nationalized;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import org.hibernate.annotations.JdbcTypeCode;
+import org.hibernate.type.SqlTypes;
 
 // [SUB-104.2] Bảng DocumentFiles lưu file tài liệu
 @Entity
@@ -69,6 +71,7 @@ public class DocumentFile {
     @Column(name = "reviewed_by", length = 200)
     private String reviewedBy;
 
+    @JdbcTypeCode(SqlTypes.TIMESTAMP)
     @Column(name = "reviewed_at")
     private Instant reviewedAt;
 
