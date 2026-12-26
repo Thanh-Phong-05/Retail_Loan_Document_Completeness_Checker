@@ -164,7 +164,7 @@ export default function ReviewWorkspacePage() {
 
   const captureConflict = (err) => {
     const parsed = parseConflictError(err);
-    if (parsed.isConflict) {
+    if (parsed.isVersionConflict) {
       setVersionConflict(parsed);
     }
     return parsed;
@@ -289,7 +289,7 @@ export default function ReviewWorkspacePage() {
     } catch (err) {
       const conflict = captureConflict(err);
       showToast(
-        conflict.isConflict
+        conflict.isVersionConflict
           ? "Xung đột phiên bản (409)"
           : "Không thể lưu xác minh 3 lớp",
         conflict.isConflict
@@ -335,7 +335,7 @@ export default function ReviewWorkspacePage() {
     } catch (err) {
       const conflict = captureConflict(err);
       showToast(
-        conflict.isConflict
+        conflict.isVersionConflict
           ? "Xung đột phiên bản (409)"
           : "Không thể tạo đề xuất ngoại lệ",
         conflict.isConflict
@@ -368,7 +368,7 @@ export default function ReviewWorkspacePage() {
     } catch (err) {
       const conflict = captureConflict(err);
       showToast(
-        conflict.isConflict
+        conflict.isVersionConflict
           ? "Xung đột phiên bản / Ngoại lệ (409)"
           : "Không thể phê duyệt ngoại lệ",
         conflict.isConflict
@@ -431,10 +431,13 @@ export default function ReviewWorkspacePage() {
       );
     } catch (err) {
       const conflict = captureConflict(err);
+      const sealErrorTitle = conflict.isVersionConflict
+        ? "Xung đột phiên bản khi niêm phong (409)"
+        : conflict.code === "UNVERIFIED_FIELDS_REMAINING"
+          ? "Chưa hoàn tất xác minh 3 lớp"
+          : "Chưa thể niêm phong bản chụp";
       showToast(
-        conflict.isConflict
-          ? "Xung đột phiên bản khi niêm phong (409)"
-          : "Chưa thể niêm phong bản chụp",
+        sealErrorTitle,
         conflict.isConflict
           ? conflict.message
           : err?.response?.data?.detail ||

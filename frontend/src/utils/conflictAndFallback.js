@@ -31,6 +31,8 @@ const CONFLICT_MESSAGES_VI = {
     "Đề xuất ngoại lệ đã hết hạn hiệu lực và không thể phê duyệt.",
   DOSSIER_NOT_ELIGIBLE:
     "Hồ sơ chưa đủ điều kiện xác nhận bàn giao (cần đủ chứng từ hợp lệ và hoàn tất xác minh 3 lớp).",
+  UNVERIFIED_FIELDS_REMAINING:
+    "Cần hoàn tất xác minh toàn bộ các trường dữ liệu 3 lớp trước khi niêm phong bản chụp hồ sơ.",
 };
 
 export function parseConflictError(err) {
