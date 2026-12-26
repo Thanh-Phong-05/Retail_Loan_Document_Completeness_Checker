@@ -15,7 +15,11 @@ public record VerifyFieldsRequest(
     public record FieldDecision(
             @NotBlank @Size(max = 100) String fieldKey,
             @Size(max = 1000) String verifiedValue,
-            @Size(max = 30) String verificationStatus
+            @Size(max = 30) String verificationStatus,
+            @jakarta.validation.constraints.PositiveOrZero Long expectedFieldRevision
     ) {
+        public FieldDecision(String key, String value, String status) {
+            this(key, value, status, null);
+        }
     }
 }

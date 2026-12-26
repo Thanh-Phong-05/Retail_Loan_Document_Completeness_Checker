@@ -6,7 +6,11 @@ import jakarta.validation.constraints.Size;
 public record ReviewDocumentRequest(
         @Size(max = 30) String decision,
         DocType overrideDocType,
-        @Size(max = 500) String note
+        @Size(max = 500) String note,
+        @jakarta.validation.constraints.Positive Integer reviewerPageAnchor
 ) {
+    public ReviewDocumentRequest(String decision, DocType overrideDocType, String note) {
+        this(decision, overrideDocType, note, null);
+    }
 }
 

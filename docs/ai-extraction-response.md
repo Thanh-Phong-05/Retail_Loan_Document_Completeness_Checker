@@ -17,7 +17,7 @@ API trả về `AnalyzeResponse` gồm:
 | `fileId`, `fileName` | string | Định danh tệp |
 | `sha256` | string \| null | Mã băm tệp |
 | `fileStatus` | enum | `PENDING`, `VALID`, `MISSING_BACK_SIDE`, `BLURRY`, `PERIOD_GAP`, `MISSING_SIGNATURE`, `ENCRYPTED`, `CORRUPT`, `UNSUPPORTED`, `UNKNOWN`, `TIMEOUT` |
-| `missingPeriod` | string \| null | Kỳ sao kê còn thiếu |
+| `missingPeriod` | string \| null | Kỳ sao kê còn thiếu. Ví dụ `08/2026` khi thiếu tháng đầu trong bộ 3 kỳ có số trang in nhất quán. |
 | `pageAnchor` | int \| null | Trang bắt đầu (1-based) |
 | `reason` | string | Diễn giải trạng thái |
 | `pages[]` | mảng `OcrPageResult` | Kết quả từng trang |
@@ -25,6 +25,18 @@ API trả về `AnalyzeResponse` gồm:
 | `reviewHint` | string \| null | Gợi ý cần cán bộ kiểm tra tay |
 | `signatureHintOnly` | bool \| null | `true` nếu chỉ gợi ý chữ ký, không khẳng định |
 | `segments[]` | mảng \| null | Các đoạn tài liệu sau khi tách PDF hỗn hợp |
+
+### Phân biệt trang lạ và cặp ảnh CCCD
+
+Với hai tệp một trang có nhãn chưa xác định, chỉ cập nhật nhãn máy thành `NATIONAL_ID` khi bộ kiểm tra CCCD trả `VALID`, `success=true`, `validation.is_complete=true`, không báo lỗi và hai mặt trỏ đến hai vị trí khác nhau trong cặp. Chỉ số nội bộ của bộ kiểm tra là 0 và 1. Trang nguồn của từng tệp trong API vẫn là trang 1. Kết quả này không thay thế quyết định của cán bộ.
+
+Một PDF gộp nhiều trang không phải cặp ảnh riêng. Trang chưa xác định vẫn mang nhãn `UNKNOWN` và cờ `needsReview=true`. Giữ cả trang này trong mẫu số đánh giá.
+
+### Kỳ sao kê và ảnh mờ
+
+Khi có tiêu đề “Kỳ sao kê”, bộ kiểm tra lấy tháng từ tiêu đề để tránh tính nhầm ngày trong nội dung giao dịch. Chỉ suy ra tháng thiếu ở đầu hoặc cuối từ số trang in khi có ít nhất hai kỳ khác nhau, mỗi trang ứng với một tháng, các vị trí nhất quán và tổng số trang bằng số tháng yêu cầu. Cần đối chiếu riêng với ngày nộp để xác nhận khoảng thời gian theo chính sách.
+
+Với tệp đọc được nhưng bị chặn trước OCR do mờ (`BLURRY`), phản hồi giữ SHA-256 và số thứ tự từng trang. Mỗi trang mang nhãn `UNKNOWN`, `needsReview=true`, `ocrUsed=false`. Cán bộ cần đối chiếu bản gốc trước khi quyết định.
 
 ### Cấu trúc `pages[]` (`OcrPageResult`)
 

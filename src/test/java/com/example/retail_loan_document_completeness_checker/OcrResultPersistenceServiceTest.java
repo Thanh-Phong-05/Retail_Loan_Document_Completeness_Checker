@@ -58,6 +58,42 @@ class OcrResultPersistenceServiceTest {
 
 
     @Test
+    void unknownPagesRequireReviewButNeverOverrideMissingEvidence() {
+        var repository = mock(DossierVersionRepository.class);
+        var service = new OcrResultPersistenceService(repository);
+        var app = new Application();
+        var version = new DossierVersion();
+        version.setVersionNumber(1);
+        app.addDossierVersion(version);
+        when(repository.findByApplicationApplicationIdAndVersionNumber("A", 1)).thenReturn(Optional.of(version));
+        var document = new DocumentFile();
+        document.setFileId("F1");
+        version.addDocument(document);
+        var pages = List.of(new OcrPageResult(1, "UNKNOWN", 0.0, List.of(), false, true),
+                new OcrPageResult(2, "UNKNOWN", 0.0, List.of(), false, true));
+        var unknown = new OcrFileResult("F1", "merged.pdf", "a".repeat(64), "UNKNOWN", null, pages, null);
+        service.saveResults(new OcrAnalyzeResponse("A", 1, List.of(unknown)));
+        assertEquals(CompletenessStatus.REVIEW_NEEDED, app.getCompletenessStatus());
+        assertTrue(app.isAiAutoApproveBlocked());
+        assertNull(document.getReviewerDecision());
+        assertEquals(DocStatus.UNKNOWN, document.getStatus());
+        assertEquals(2, document.getPageCount());
+        assertEquals(List.of(1, 2), document.getCompletenessResults().stream()
+                .map(CompletenessResult::getPageAnchor).sorted().toList());
+        assertTrue(document.getCompletenessResults().stream().allMatch(p ->
+                "UNKNOWN".equals(p.getDocumentClass()) && Boolean.TRUE.equals(p.getNeedsReview())));
+
+        var statement = new DocumentFile();
+        statement.setFileId("F2");
+        version.addDocument(statement);
+        var gap = new OcrFileResult("F2", "statement.pdf", "b".repeat(64), "PERIOD_GAP", "08/2026",
+                List.of(new OcrPageResult(1, "BANK_STATEMENT", 0.9, List.of(), false, false)), null);
+        service.saveResults(new OcrAnalyzeResponse("A", 1, List.of(gap, unknown)));
+        assertEquals(CompletenessStatus.INCOMPLETE, app.getCompletenessStatus());
+        assertEquals("08/2026", statement.getMissingPeriod());
+    }
+
+    @Test
     void shouldUseRecognizedTypeWhenOtherPagesAreUnknown() {
         DossierVersionRepository repository = mock(DossierVersionRepository.class);
         OcrResultPersistenceService service = new OcrResultPersistenceService(repository);

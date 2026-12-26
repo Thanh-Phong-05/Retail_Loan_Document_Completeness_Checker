@@ -29,6 +29,12 @@ public class DossierVersion {
     @Column(name = "dossier_version_id", length = 50)
     private String dossierVersionId;
 
+    @Column(name = "evidence_policy", length = 512, updatable = false)
+    private String evidencePolicy;
+
+    public String getEvidencePolicy() { return evidencePolicy; }
+    public void setEvidencePolicy(String value) { evidencePolicy = value; }
+
     @Column(name = "version_number", nullable = false)
     private int versionNumber;
 

@@ -21,11 +21,22 @@ record EvidenceExportSnapshot(
                     String retention_class, String deletion_or_hold_state) {}
 
     record Scope(String applicationId, int dossierVersion, Instant versionCreatedAt,
-                 boolean currentVersion, String completenessStatus, Boolean readinessStale) {}
+                 boolean currentVersion, String completenessStatus, Boolean readinessStale,
+                 String snapshotId, Instant sealedAt, String snapshotSha256, String policyVersion) {
+        Scope(String id, int version, Instant created, boolean current, String status, Boolean stale) {
+            this(id, version, created, current, status, stale, null, null, null, null);
+        }
+    }
 
     record Document(String fileId, String contentType, long fileSizeBytes, String sha256,
                     Integer pageCount, Integer sourcePage, String machineDocType,
-                    String machineStatus, String reviewerDocType, String reviewerDecision, Instant reviewedAt) {}
+                    String machineStatus, String reviewerDocType, String reviewerDecision, Instant reviewedAt,
+                    String missingPeriod, String requirementId, String sourcePageLink,
+                    Integer machinePageAnchor, Integer reviewerPageAnchor,
+                    String reviewAuditId, List<Page> pages) {}
+
+    record Page(int number, String machineType, String finding, boolean needsReview,
+                String requirementId, String sourcePageLink) {}
 
     record Waiver(String exceptionId, String documentType, String recordedStatus,
                   Instant expiresAt, Instant decidedAt) {}

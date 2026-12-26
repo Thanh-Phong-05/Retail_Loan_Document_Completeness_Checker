@@ -9,8 +9,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from ai.classifier import app as analyzer_app
 from ai.classifier import classifier as classifier_module
+from ai.classifier.dedupe import page_hash
 import fitz
+import pytest
 from starlette.datastructures import UploadFile
+
+
+def _pdf_bytes(page_count=1, text="Sample document"):
+    with fitz.open() as doc:
+        for _ in range(page_count):
+            page = doc.new_page(width=400, height=300)
+            for y in range(20, 290, 22):
+                page.insert_text((12, y), text, fontsize=10)
+        return doc.tobytes()
 
 
 def test_process_documents_classifies_each_page_and_keeps_unknown(tmp_path, monkeypatch):
@@ -41,7 +52,8 @@ def test_process_documents_classifies_each_page_and_keeps_unknown(tmp_path, monk
 
 def test_unknown_document_returns_normalized_backend_result(tmp_path, monkeypatch):
     source = tmp_path / "unknown.pdf"
-    source.write_bytes(b"sample")
+    source.write_bytes(_pdf_bytes())
+    monkeypatch.setattr(analyzer_app, "check_id_card", lambda *args, **kwargs: {"status": "UNKNOWN"})
     monkeypatch.setattr(
         analyzer_app,
         "process_documents",
@@ -75,7 +87,13 @@ def test_unknown_document_returns_normalized_backend_result(tmp_path, monkeypatc
     result = response.results[0]
 
     assert response.applicationId == "APP-1"
+    assert len(result.segments) == 1
+    assert result.segments[0]["documentClass"] == "UNKNOWN"
+    assert result.segments[0]["needsReview"] is True
     assert result.model_dump() == {
+        "segments": result.segments,
+        "reviewHint": None,
+        "signatureHintOnly": None,
         "fileId": "file-1",
         "fileName": "unknown.pdf",
         "sha256": "abc123",
@@ -86,6 +104,11 @@ def test_unknown_document_returns_normalized_backend_result(tmp_path, monkeypatc
         "pages": [{
             "pageAnchor": 1,
             "documentClass": "UNKNOWN",
+            "segmentIndex": 0,
+            "pageHash": page_hash("unrecognized content"),
+            "isDuplicate": False,
+            "duplicateOf": None,
+            "duplicateReason": None,
             "confidence": 0.0,
             "matchedKeywords": [],
             "ocrUsed": False,
@@ -99,7 +122,7 @@ def test_all_checker_modules_are_called_and_share_file_result_schema(
     tmp_path, monkeypatch
 ):
     source = tmp_path / "dossier.pdf"
-    source.write_bytes(b"sample")
+    source.write_bytes(_pdf_bytes(4))
     pages = [
         {
             "pageAnchor": index,
@@ -133,7 +156,8 @@ def test_all_checker_modules_are_called_and_share_file_result_schema(
         }],
     )
 
-    def check_statement(_pages):
+    def check_statement(_pages, *, required_months):
+        assert required_months == 3
         calls["statement"] += 1
         return {
             "status": "PERIOD_GAP",
@@ -186,6 +210,9 @@ def test_all_checker_modules_are_called_and_share_file_result_schema(
     assert result.reason == "Thiếu mặt sau CCCD."
     assert len(result.pages) == 4
     assert set(result.model_dump()) == {
+        "reviewHint",
+        "signatureHintOnly",
+        "segments",
         "fileId",
         "fileName",
         "sha256",
@@ -212,14 +239,7 @@ def test_request_accepts_backend_file_path_and_legacy_storage_path():
 
 
 def test_upload_endpoint_classifies_by_contents_not_filename():
-    document = fitz.open()
-    page = document.new_page()
-    page.insert_text(
-        (50, 50),
-        "SAO KE TAI KHOAN SO DU DAU KY GHI CO LUONG",
-    )
-    pdf_bytes = document.tobytes()
-    document.close()
+    pdf_bytes = _pdf_bytes(text="SAO KE TAI KHOAN SO DU DAU KY GHI CO LUONG")
     upload = UploadFile(
         filename="scan_001.pdf",
         file=BytesIO(pdf_bytes),
@@ -227,9 +247,10 @@ def test_upload_endpoint_classifies_by_contents_not_filename():
 
     response = asyncio.run(
         analyzer_app.analyze_uploaded_files(
-            "APP-1",
-            1,
-            [upload],
+            applicationId="APP-1",
+            dossierVersion=1,
+            statementMonths=3,
+            files=[upload],
         )
     )
 
@@ -260,7 +281,7 @@ def test_invalid_checker_values_are_normalized_to_unknown(monkeypatch):
     monkeypatch.setattr(
         analyzer_app.statement_checker,
         "check_statement",
-        lambda _pages: {
+        lambda _pages, *, required_months: {
             "status": "UNSUPPORTED_STATUS",
             "page_anchor": "page_end",
         },
@@ -315,6 +336,15 @@ def test_separate_national_id_files_are_checked_as_one_card(monkeypatch):
     assert [result.fileStatus for result in results] == ["VALID", "VALID"]
 
 
+def _valid_pair():
+    return {
+        "success": True,
+        "status": "VALID",
+        "validation": {"is_complete": True},
+        "pageAnchor": {"front": [0], "back": [1]},
+    }
+
+
 def test_unknown_image_is_promoted_when_id_checker_detects_back_side(monkeypatch):
     files = [
         analyzer_app.FileData(
@@ -358,10 +388,7 @@ def test_unknown_image_is_promoted_when_id_checker_detects_back_side(monkeypatch
 
     def check_group(paths, include_ocr_text):
         calls.append((paths, include_ocr_text))
-        return {
-            "status": "VALID",
-            "pageAnchor": {"front": [0], "back": [1]},
-        }
+        return _valid_pair()
 
     monkeypatch.setattr(analyzer_app, "check_id_card", check_group)
 
@@ -406,10 +433,7 @@ def test_unknown_id_images_are_checked_as_a_group_without_classifier_hits(monkey
 
     def check_group(paths, include_ocr_text):
         calls.append((paths, include_ocr_text))
-        return {
-            "status": "VALID",
-            "pageAnchor": {"front": [0], "back": [1]},
-        }
+        return _valid_pair()
 
     monkeypatch.setattr(analyzer_app, "check_id_card", check_group)
 
@@ -421,6 +445,51 @@ def test_unknown_id_images_are_checked_as_a_group_without_classifier_hits(monkey
         "NATIONAL_ID",
     ]
     assert [result.fileStatus for result in results] == ["VALID", "VALID"]
+
+
+@pytest.mark.parametrize("change", [
+    {"status": "UNREADABLE"},
+    {"success": False},
+    {"validation": {"is_complete": False}},
+    {"errors": ["Decode failed"]},
+    {"pageAnchor": None},
+    {"pageAnchor": {"front": [0], "back": [0]}},
+    {"pageAnchor": {"front": [1], "back": [2]}},
+    {"pageAnchor": {"front": [], "back": [1]}},
+])
+def test_uncertain_id_pair_preserves_unknown_pages(monkeypatch, change):
+    files = [analyzer_app.FileData(fileId=str(i), fileName=f"{i}.jpg", filePath=f"{i}.jpg")
+             for i in range(2)]
+    analyses = [{"pages": [{"pageAnchor": 1, "documentClass": "UNKNOWN"}]} for _ in files]
+    monkeypatch.setattr(analyzer_app, "check_id_card", lambda *args, **kwargs: _valid_pair() | change)
+    results = analyzer_app._analyze_files(files, analyses)
+    assert all(r.fileStatus == "UNKNOWN" and r.pages[0].needsReview for r in results)
+
+
+def test_multipage_document_is_not_a_pair_of_id_images(monkeypatch):
+    file = analyzer_app.FileData(fileId="file", fileName="merged.pdf", filePath="merged.pdf")
+    pages = [{"pageAnchor": i, "documentClass": "UNKNOWN"} for i in (1, 2)]
+    monkeypatch.setattr(analyzer_app, "check_id_card", lambda *args, **kwargs: _valid_pair())
+    [result] = analyzer_app._analyze_files([file], [{"pages": pages}])
+    assert result.fileStatus == "UNKNOWN"
+    assert [(p.pageAnchor, p.documentClass, p.needsReview) for p in result.pages] == [
+        (1, "UNKNOWN", True), (2, "UNKNOWN", True)
+    ]
+
+
+def test_merged_demo_keeps_the_unrecognized_second_page(monkeypatch):
+    data = Path(__file__).resolve().parents[3] / "docs" / "test-dataset"
+    source, = data.glob("DEMO-05_*/*.pdf")
+    file = analyzer_app.FileData(fileId="merged", fileName="scan.pdf", filePath=str(source))
+    monkeypatch.setattr(analyzer_app, "check_id_card", lambda *args, **kwargs: {"status": "UNKNOWN"})
+    [result] = analyzer_app._run_safe_batch([file])
+    assert result.error is None
+    assert result.sha256 == classifier_module.sha256_of(source)
+    assert [page.pageAnchor for page in result.pages] == [1, 2]
+    second = result.pages[1]
+    assert second.documentClass == "UNKNOWN" and second.needsReview
+    segment = result.segments[second.segmentIndex]
+    assert segment["needsReview"] and segment["pageStart"] <= 2 <= segment["pageEnd"]
 
 
 def test_statement_periods_are_checked_across_separate_files():

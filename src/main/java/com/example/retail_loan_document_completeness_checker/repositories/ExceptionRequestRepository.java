@@ -18,6 +18,9 @@ public interface ExceptionRequestRepository extends JpaRepository<ExceptionReque
 
     List<ExceptionRequest> findByApplicationIdOrderByMakerSubmittedAtDesc(String applicationId);
 
+    List<ExceptionRequest> findByApplicationIdAndDossierVersionOrderByMakerSubmittedAtDesc(
+            String applicationId, int dossierVersion);
+
     Optional<ExceptionRequest> findByExceptionIdAndApplicationId(String exceptionId, String applicationId);
 
     boolean existsByApplicationIdAndDossierVersionAndStatus(String applicationId, int dossierVersion, String status);

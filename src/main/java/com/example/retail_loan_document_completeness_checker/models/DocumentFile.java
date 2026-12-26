@@ -55,6 +55,18 @@ public class DocumentFile {
     @Column(name = "page_anchor")
     private int pageAnchor;
 
+    @Column(name = "reviewer_page_anchor")
+    private Integer reviewerPageAnchor;
+
+    @Column(name = "review_audit_id", length = 50)
+    private String reviewAuditId;
+
+    public String getReviewAuditId() { return reviewAuditId; }
+    public void setReviewAuditId(String value) { reviewAuditId = value; }
+
+    public Integer getReviewerPageAnchor() { return reviewerPageAnchor; }
+    public void setReviewerPageAnchor(Integer page) { reviewerPageAnchor = page; }
+
     // Human-in-the-loop review fields (RFP REV 01, REV 03, DAT 03: preserve AI originals separately)
     @Column(name = "reviewer_decision", length = 30)
     private String reviewerDecision;

@@ -471,10 +471,11 @@ export function DossierProvider({ children }) {
   const reviewDocument = async (
     applicationId,
     fileId,
-    { decision, overrideDocType, note }
+    { decision, overrideDocType, note, reviewerPageAnchor }
   ) => {
     if (useMockApi) return null;
     const raw = await dossierApi.reviewDossierFile(applicationId, fileId, {
+      reviewerPageAnchor,
       decision,
       overrideDocType,
       note,

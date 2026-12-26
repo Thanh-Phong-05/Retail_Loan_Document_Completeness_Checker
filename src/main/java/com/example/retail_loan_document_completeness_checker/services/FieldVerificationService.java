@@ -217,6 +217,8 @@ public class FieldVerificationService {
 
             if (entity.getFieldVerificationId() == null) {
                 entity.setFieldVerificationId(UUID.randomUUID().toString());
+            } else {
+                entity.advanceRevision();
             }
             entity.setApplicationId(applicationId);
             entity.setDossierVersion(targetVersion);
@@ -290,6 +292,7 @@ public class FieldVerificationService {
 
         // Pha 1: Xác thực toàn bộ trường trước khi thay đổi bất kỳ bản ghi nào
         List<PlannedFieldUpdate> planned = new ArrayList<>();
+        var seen = new java.util.HashSet<String>();
         for (VerifyFieldsRequest.FieldDecision decision : request.fields()) {
             if (decision == null || decision.fieldKey() == null || decision.fieldKey().isBlank()) {
                 throw new IllegalArgumentException("fieldKey must not be blank");
@@ -308,6 +311,17 @@ public class FieldVerificationService {
                         "CROSS_LENDER_ACCESS_DENIED",
                         "Cross-lender access to this extracted field is forbidden"
                 );
+            }
+
+            if (!seen.add(entity.getFieldVerificationId())) {
+                throw new IllegalArgumentException("Duplicate field in verification request");
+            }
+            // Both AI upserts and reviewer writes lock the application before reading these rows.
+            // A legacy request without a revision can only make the initial decision.
+            long expected = decision.expectedFieldRevision() == null ? 0L : decision.expectedFieldRevision();
+            if (expected != entity.getFieldRevision()) {
+                throw new ConfirmException(HttpStatus.CONFLICT, "VERSION_CONFLICT",
+                        "Field revision changed", "Dữ liệu đã thay đổi. Hãy tải lại và kiểm tra trước khi lưu.");
             }
 
             String requestedStatus = decision.verificationStatus() != null && !decision.verificationStatus().isBlank()
@@ -342,6 +356,7 @@ public class FieldVerificationService {
         List<ExtractedFieldVerification> updated = new ArrayList<>();
         for (PlannedFieldUpdate item : planned) {
             ExtractedFieldVerification entity = item.entity();
+            entity.advanceRevision();
             entity.setVerifiedValue(item.finalVerifiedValue());
             entity.setVerificationStatus(item.status());
             entity.setVerifiedBy(verifier);
@@ -545,7 +560,8 @@ public class FieldVerificationService {
                 e.getPageNumber(),
                 e.getConfidence(),
                 e.getVerifiedBy(),
-                e.getVerifiedAt()
+                e.getVerifiedAt(),
+                e.getFieldRevision()
         );
     }
 

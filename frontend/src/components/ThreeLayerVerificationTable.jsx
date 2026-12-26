@@ -51,6 +51,7 @@ export default function ThreeLayerVerificationTable({
         const existing = previous[f.fieldKey];
         next[f.fieldKey] = existing?.source === source ? existing : {
           source,
+          expectedFieldRevision: f.fieldRevision,
           verifiedValue: f.verifiedValue ?? f.normalizedValue ?? f.rawValue ?? "",
           verificationStatus: f.verificationStatus || "UNVERIFIED",
         };
@@ -92,6 +93,7 @@ export default function ThreeLayerVerificationTable({
       ) {
         out.push({
           fieldKey: f.fieldKey,
+          expectedFieldRevision: d.expectedFieldRevision,
           verifiedValue: d.verifiedValue,
           verificationStatus: d.verificationStatus,
         });

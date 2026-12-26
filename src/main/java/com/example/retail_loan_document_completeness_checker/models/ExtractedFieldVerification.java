@@ -19,6 +19,20 @@ public class ExtractedFieldVerification {
     @Column(name = "field_verification_id", length = 50)
     private String fieldVerificationId;
 
+    @Column(name = "field_revision")
+    private Long fieldRevision;
+
+    public long getFieldRevision() {
+        // Legacy rows that already carry a decision must be reloaded before another edit.
+        if (fieldRevision != null) return fieldRevision;
+        return verifiedAt == null && verifiedBy == null && verifiedValue == null
+                && (verificationStatus == null || "UNVERIFIED".equals(verificationStatus)) ? 0L : 1L;
+    }
+
+    public void advanceRevision() {
+        fieldRevision = Math.incrementExact(getFieldRevision());
+    }
+
     @Column(name = "application_id", nullable = false, length = 50)
     private String applicationId;
 

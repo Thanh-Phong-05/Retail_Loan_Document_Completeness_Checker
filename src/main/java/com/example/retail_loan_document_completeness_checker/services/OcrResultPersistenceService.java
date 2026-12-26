@@ -181,6 +181,13 @@ public class OcrResultPersistenceService {
                 );
             }
 
+            if ((document.getPageCount() > 0 && document.getPageCount() != pages.size())
+                    || pages.stream().anyMatch(p -> p.pageAnchor() == null || p.pageAnchor() < 1
+                            || p.pageAnchor() > pages.size())
+                    || pages.stream().map(OcrPageResult::pageAnchor).distinct().count() != pages.size()) {
+                throw new IllegalArgumentException("OCR page inventory does not match source");
+            }
+
             // Parse file-level status
             if (fileResult.fileStatus() == null
                     || fileResult.fileStatus().isBlank()) {
@@ -258,15 +265,19 @@ public class OcrResultPersistenceService {
         }
 
         // 6. All validations passed. Now update documents and save page results.
-        boolean allFilesPassedAi = true;
+        boolean requiresSupplement = false;
 
         for (PreparedFileResult prepared : preparedResults.values()) {
 
             DocumentFile document = prepared.document();
             OcrFileResult fileResult = prepared.fileResult();
 
-            if (prepared.status() != DocStatus.VALID) {
-                allFilesPassedAi = false;
+            // Uncertain page classification alone is not evidence of a missing document.
+            boolean unclassified = prepared.status() == DocStatus.UNKNOWN && fileResult.error() == null
+                    && fileResult.pages().stream().anyMatch(page ->
+                            "UNKNOWN".equals(page.documentClass()) && Boolean.TRUE.equals(page.needsReview()));
+            if (prepared.status() != DocStatus.VALID && prepared.status() != DocStatus.BLURRY && !unclassified) {
+                requiresSupplement = true;
             }
 
             if (document.getFileHashSha256() == null && fileResult.sha256() != null
@@ -325,7 +336,7 @@ public class OcrResultPersistenceService {
         if (application != null) {
             application.setAiAutoApproveBlocked(Boolean.TRUE);
             application.setCompletenessStatus(
-                    allFilesPassedAi ? CompletenessStatus.REVIEW_NEEDED : CompletenessStatus.INCOMPLETE
+                    requiresSupplement ? CompletenessStatus.INCOMPLETE : CompletenessStatus.REVIEW_NEEDED
             );
             if (applicationRepository != null) {
                 applicationRepository.save(application);

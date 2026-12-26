@@ -356,7 +356,9 @@ public class DossierSnapshotService {
                         safe(doc.getFileHashSha256()),
                         doc.getStatus() != null ? doc.getStatus().name() : "PENDING",
                         safe(doc.getMissingPeriod()),
-                        String.valueOf(doc.getPageCount())
+                        String.valueOf(doc.getPageCount()) + (doc.getReviewerPageAnchor() == null
+                                ? "" : "|reviewPage=" + doc.getReviewerPageAnchor())
+                                + (doc.getReviewAuditId() == null ? "" : "|reviewAudit=" + doc.getReviewAuditId())
                 ))
                 .collect(Collectors.joining("\n"));
 
@@ -385,6 +387,9 @@ public class DossierSnapshotService {
                 + ";lender=" + LenderContextResolver.normalizeLenderId(application.getLenderId())
                 + ";filesHash=" + filesHash
                 + ";fieldsHash=" + fieldsHash;
+        if (version.getEvidencePolicy() != null) {
+            masterPayload += ";evidencePolicyHash=" + sha256(version.getEvidencePolicy());
+        }
         String snapshotHash = sha256(masterPayload);
 
         return new SnapshotComputation(snapshotHash, filesHash, fieldsHash, masterPayload);

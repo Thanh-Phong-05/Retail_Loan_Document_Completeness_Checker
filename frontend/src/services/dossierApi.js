@@ -149,13 +149,14 @@ export async function getSupplementRequests(applicationId) {
 export async function reviewDossierFile(
   applicationId,
   fileId,
-  { decision, overrideDocType, note }
+  { decision, overrideDocType, note, reviewerPageAnchor }
 ) {
   const response = await apiClient.patch(
     `/api/v1/dossiers/${encodeURIComponent(applicationId)}/files/${encodeURIComponent(fileId)}/review`,
     {
       decision: decision || null,
       overrideDocType: overrideDocType || null,
+      reviewerPageAnchor: reviewerPageAnchor ?? null,
       note: note ?? null,
     }
   );
