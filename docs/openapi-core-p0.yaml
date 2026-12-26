@@ -58,7 +58,8 @@ paths:
                   minimum: 0
                 fields:
                   type: array
-                  maxItems: 15
+                  description: Up to 20 named types across documents. Use the returned fieldKey for verification.
+                  maxItems: 300
                   items:
                     type: object
                     required: [fieldKey]
@@ -70,7 +71,7 @@ paths:
                       rawValue: { type: string, maxLength: 1000 }
                       normalizedValue: { type: string, maxLength: 1000 }
                       pageNumber: { type: integer, minimum: 1 }
-                      confidence: { type: number, minimum: 0 }
+                      confidence: { type: number, minimum: 0, maximum: 1 }
       responses:
         "201":
           description: Created

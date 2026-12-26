@@ -12,6 +12,7 @@ import com.example.retail_loan_document_completeness_checker.models.DocumentFile
 import com.example.retail_loan_document_completeness_checker.models.DossierVersion;
 import com.example.retail_loan_document_completeness_checker.repositories.ApplicationRepository;
 import com.example.retail_loan_document_completeness_checker.repositories.DossierVersionRepository;
+import com.example.retail_loan_document_completeness_checker.repositories.DossierSnapshotRepository;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -32,17 +33,23 @@ public class OcrResultPersistenceService {
     private static final Logger log = LoggerFactory.getLogger(OcrResultPersistenceService.class);
 
     private final DossierVersionRepository dossierVersionRepository;
-    private ApplicationRepository applicationRepository;
+    private final ApplicationRepository applicationRepository;
+    private final FieldVerificationService fieldVerificationService;
+    private final DossierSnapshotRepository snapshotRepository;
 
-    public OcrResultPersistenceService(
-            DossierVersionRepository dossierVersionRepository
-    ) {
-        this.dossierVersionRepository = dossierVersionRepository;
+    public OcrResultPersistenceService(DossierVersionRepository dossierVersionRepository) {
+        this(dossierVersionRepository, null, null, null);
     }
 
-    @Autowired(required = false)
-    public void setApplicationRepository(ApplicationRepository applicationRepository) {
+    @Autowired
+    public OcrResultPersistenceService(DossierVersionRepository dossierVersionRepository,
+                                       ApplicationRepository applicationRepository,
+                                       FieldVerificationService fieldVerificationService,
+                                       DossierSnapshotRepository snapshotRepository) {
+        this.dossierVersionRepository = dossierVersionRepository;
         this.applicationRepository = applicationRepository;
+        this.fieldVerificationService = fieldVerificationService;
+        this.snapshotRepository = snapshotRepository;
     }
 
     @Transactional
@@ -65,6 +72,11 @@ public class OcrResultPersistenceService {
         if (response.results() == null || response.results().isEmpty()) {
             throw new IllegalArgumentException("OCR results must not be empty");
         }
+
+        // Serialize with upload, reviewer decisions, sealing and confirmation.
+        Application locked = applicationRepository == null ? null : applicationRepository
+                .findByIdForUpdate(response.applicationId())
+                .orElseThrow(() -> new IllegalArgumentException("Dossier not found"));
 
         // 2. Find dossier version
         DossierVersion version = dossierVersionRepository
@@ -227,16 +239,22 @@ public class OcrResultPersistenceService {
                 .map(latest -> latest.getVersionNumber() == response.dossierVersion())
                 .orElse(true);
 
-        Application application = resolveApplication(response.applicationId(), version.getApplication());
-        if (application != null
-                && isLatestVersion
-                && application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
-            log.warn(
-                    "Skipped OCR overwrite because dossier {} v{} is already READY_FOR_CREDIT_REVIEW",
-                    response.applicationId(),
-                    response.dossierVersion()
-            );
+        Application application = locked != null ? locked : version.getApplication();
+        if (!isLatestVersion || (application != null
+                && (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW
+                    || application.getCompletenessStatus() == CompletenessStatus.STALE))
+                || (snapshotRepository != null && snapshotRepository
+                    .findByApplicationIdAndDossierVersion(response.applicationId(), response.dossierVersion()).isPresent())) {
+            log.info("Skipped OCR overwrite of superseded or protected dossier version");
             return;
+        }
+
+        var fields = OcrFieldMapper.map(response.results());
+        if (!fields.isEmpty()) {
+            if (locked == null || fieldVerificationService == null) {
+                throw new IllegalStateException("OCR field persistence requires a locked application");
+            }
+            fieldVerificationService.saveWorkerFields(locked, response.dossierVersion(), fields);
         }
 
         // 6. All validations passed. Now update documents and save page results.
@@ -304,38 +322,15 @@ public class OcrResultPersistenceService {
             }
         }
 
-        // Gỡ cơ chế tự động hợp thức hóa kết quả AI; giữ nguyên STALE/READY_FOR_CREDIT_REVIEW và bỏ qua job của version cũ.
-        if (application != null && isLatestVersion) {
+        if (application != null) {
             application.setAiAutoApproveBlocked(Boolean.TRUE);
-            CompletenessStatus currentStatus = application.getCompletenessStatus();
-            if (currentStatus == CompletenessStatus.STALE) {
-                log.info(
-                        "Preserved STALE status for dossier {} after OCR completed on v{}",
-                        response.applicationId(),
-                        response.dossierVersion()
-                );
-            } else if (currentStatus != CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
-                application.setCompletenessStatus(
-                        allFilesPassedAi ? CompletenessStatus.REVIEW_NEEDED : CompletenessStatus.INCOMPLETE
-                );
-            }
+            application.setCompletenessStatus(
+                    allFilesPassedAi ? CompletenessStatus.REVIEW_NEEDED : CompletenessStatus.INCOMPLETE
+            );
             if (applicationRepository != null) {
                 applicationRepository.save(application);
             }
-        } else if (application != null) {
-            log.info(
-                    "Skipped updating application status for outdated OCR job: {} v{}",
-                    response.applicationId(),
-                    response.dossierVersion()
-            );
         }
-    }
-
-    private Application resolveApplication(String applicationId, Application fallback) {
-        if (applicationRepository != null) {
-            return applicationRepository.findByIdForUpdate(applicationId).orElse(fallback);
-        }
-        return fallback;
     }
 
     private record PreparedFileResult(

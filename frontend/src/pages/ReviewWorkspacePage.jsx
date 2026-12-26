@@ -1,7 +1,7 @@
 import { hasBlockedInput } from "../services/intakeInventory";
 import IntakeNotice from "../components/IntakeNotice";
 
-import { lazy, Suspense, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   AlertTriangle,
@@ -177,18 +177,32 @@ export default function ReviewWorkspacePage() {
     setVersionConflict(null);
   }, [applicationId, dossier?.version]);
 
+  const hasPendingOcr = useMemo(
+    () =>
+      Boolean(
+        dossier?.documents?.length &&
+          dossier.documents.some(
+            (doc) => normalizeDocStatus(doc.status) === "PENDING"
+          )
+      ),
+    [dossier]
+  );
+
+  const fieldRequest = useRef(0);
+  const fieldScope = useRef(0);
   const loadExtractedFields = async () => {
-    if (!applicationId) return;
+    if (!applicationId || !dossier?.version) return;
+    const request = ++fieldRequest.current;
     setLoadingFields(true);
     try {
-      const data = await getExtractedFields(applicationId, dossier?.version);
+      const data = await getExtractedFields(applicationId, dossier.version);
+      if (request !== fieldRequest.current) return;
       setExtractedFields(Array.isArray(data) ? data : []);
       setFieldsError(null);
     } catch (err) {
-      setExtractedFields([]);
-      setFieldsError(err);
+      if (request === fieldRequest.current) setFieldsError(err);
     } finally {
-      setLoadingFields(false);
+      if (request === fieldRequest.current) setLoadingFields(false);
     }
   };
 
@@ -233,20 +247,35 @@ export default function ReviewWorkspacePage() {
   };
 
   useEffect(() => {
-    loadExtractedFields();
+    setExtractedFields([]);
+    setLoadingFields(false);
+    setFieldsError(null);
     loadGovExceptions();
+    return () => {
+      fieldScope.current++;
+      fieldRequest.current++;
+    };
   }, [applicationId, dossier?.version]);
+
+  // The worker commits field rows and document status together, without changing version.
+  useEffect(() => {
+    loadExtractedFields();
+  }, [applicationId, dossier?.version, hasPendingOcr]);
 
   const handleSaveThreeLayer = async (decisions) => {
     if (!dossier || !decisions?.length || savingFields) return;
+    const scope = fieldScope.current;
     setSavingFields(true);
     try {
       const updated = await verifyExtractedFields(dossier.applicationId, {
         dossierVersion: dossier.version,
         fields: decisions,
       });
+      if (scope !== fieldScope.current) return;
       if (Array.isArray(updated)) {
-        setExtractedFields(updated);
+        const changes = new Map(updated.map((field) => [field.fieldKey, field]));
+        setExtractedFields((current) => current.map((field) => changes.get(field.fieldKey) ?? field));
+        if (loadingFields) await loadExtractedFields();
       } else {
         await loadExtractedFields();
       }
@@ -495,17 +524,6 @@ export default function ReviewWorkspacePage() {
       fetchDossierDetail(applicationId).catch(() => {});
     }
   }, [applicationId]);
-
-  const hasPendingOcr = useMemo(
-    () =>
-      Boolean(
-        dossier?.documents?.length &&
-          dossier.documents.some(
-            (doc) => normalizeDocStatus(doc.status) === "PENDING"
-          )
-      ),
-    [dossier]
-  );
 
   const quarantineInfo = useMemo(
     () => getQuarantinedItems(dossier),
@@ -1294,6 +1312,7 @@ export default function ReviewWorkspacePage() {
 
               {activeLeftTab === "three-layer" && (
                 <ThreeLayerVerificationTable
+                  key={JSON.stringify([applicationId, dossier.version])}
                   fields={extractedFields}
                   loading={loadingFields}
                   saving={savingFields}

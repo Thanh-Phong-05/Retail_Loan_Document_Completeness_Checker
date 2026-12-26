@@ -43,15 +43,20 @@ export default function ThreeLayerVerificationTable({
   const [docFilter, setDocFilter] = useState("ALL");
 
   useEffect(() => {
-    const next = {};
-    for (const f of fields) {
-      next[f.fieldKey] = {
-        verifiedValue:
-          f.verifiedValue ?? f.normalizedValue ?? f.rawValue ?? "",
-        verificationStatus: f.verificationStatus || "UNVERIFIED",
-      };
-    }
-    setDrafts(next);
+    setDrafts((previous) => {
+      const next = {};
+      for (const f of fields) {
+        const source = JSON.stringify([f.fieldVerificationId, f.fileId, f.pageNumber, f.rawValue,
+          f.normalizedValue, f.verificationStatus, f.verifiedValue, f.verifiedAt, f.fieldRevision]);
+        const existing = previous[f.fieldKey];
+        next[f.fieldKey] = existing?.source === source ? existing : {
+          source,
+          verifiedValue: f.verifiedValue ?? f.normalizedValue ?? f.rawValue ?? "",
+          verificationStatus: f.verificationStatus || "UNVERIFIED",
+        };
+      }
+      return next;
+    });
   }, [fields]);
 
   const docTypesPresent = useMemo(() => {
@@ -109,9 +114,11 @@ export default function ThreeLayerVerificationTable({
     const next = { ...drafts };
     for (const f of fields) {
       const cur = next[f.fieldKey] || {};
+      if (!String(f.normalizedValue ?? "").trim()) continue;
       if (cur.verificationStatus === "UNVERIFIED" || !cur.verificationStatus) {
         next[f.fieldKey] = {
-          verifiedValue: f.normalizedValue ?? f.rawValue ?? "",
+          ...cur,
+          verifiedValue: f.normalizedValue,
           verificationStatus: "VERIFIED",
         };
       }
@@ -270,7 +277,7 @@ export default function ThreeLayerVerificationTable({
                       {field.fieldLabel || field.fieldKey}
                     </span>
                     <span className="text-[10px] font-mono text-slate-400">
-                      {field.fieldKey}
+                      {field.fieldKey.split("@")[0]}
                     </span>
                     {pct !== null && (
                       <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px] tabular-nums">
@@ -355,6 +362,7 @@ export default function ThreeLayerVerificationTable({
                     <>
                       <button
                         type="button"
+                        disabled={!draft.verifiedValue.trim()}
                         title="Xác nhận khớp (VERIFIED)"
                         onClick={() =>
                           updateDraft(field.fieldKey, {
