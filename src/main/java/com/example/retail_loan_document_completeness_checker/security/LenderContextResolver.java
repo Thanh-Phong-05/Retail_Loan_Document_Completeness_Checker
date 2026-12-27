@@ -2,6 +2,8 @@ package com.example.retail_loan_document_completeness_checker.security;
 
 import com.example.retail_loan_document_completeness_checker.exceptions.DossierFileAccessException;
 import jakarta.servlet.http.HttpServletRequest;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.GrantedAuthority;
@@ -14,6 +16,8 @@ import java.util.Locale;
 
 @Component
 public class LenderContextResolver {
+
+    private static final Logger log = LoggerFactory.getLogger(LenderContextResolver.class);
 
     public static final String DEFAULT_LENDER_ID = "LENDER_DEFAULT";
     public static final String LENDER_HEADER = "X-Lender-Id";
@@ -35,6 +39,7 @@ public class LenderContextResolver {
 
         if (authorityLender != null) {
             if (headerLender != null && !sameLender(authorityLender, headerLender)) {
+                log.warn("403 CROSS_LENDER_HEADER_MISMATCH authLender={} headerLender={}", authorityLender, headerLender);
                 throw new DossierFileAccessException(
                         HttpStatus.FORBIDDEN,
                         "CROSS_LENDER_HEADER_MISMATCH",
@@ -44,6 +49,7 @@ public class LenderContextResolver {
             return authorityLender;
         }
         if (headerLender != null && !sameLender(DEFAULT_LENDER_ID, headerLender)) {
+            log.warn("403 CROSS_LENDER_HEADER_MISMATCH defaultLender={} headerLender={}", DEFAULT_LENDER_ID, headerLender);
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "CROSS_LENDER_HEADER_MISMATCH",
@@ -60,6 +66,10 @@ public class LenderContextResolver {
     public void requireSameLender(Authentication authentication, String resourceLenderId) {
         String actorLender = resolveLenderId(authentication);
         if (!sameLender(actorLender, resourceLenderId)) {
+            log.warn("403 CROSS_LENDER_ACCESS_DENIED actor={} actorLender={} resourceLender={}",
+                    authentication != null ? authentication.getName() : "anonymous",
+                    actorLender,
+                    normalizeLenderId(resourceLenderId));
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "CROSS_LENDER_ACCESS_DENIED",

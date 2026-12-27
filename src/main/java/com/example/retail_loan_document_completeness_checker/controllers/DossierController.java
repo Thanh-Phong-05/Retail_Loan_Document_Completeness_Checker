@@ -197,7 +197,6 @@ public class DossierController {
                 }
             }
         }
-        // The upload transaction binds lender and owner while holding the dossier lock.
         DossierResponse dossier = dossierService.upload(metadata, files);
         return ResponseEntity
                 .created(URI.create("/api/v1/dossiers/" + dossier.applicationId()))
@@ -232,9 +231,13 @@ public class DossierController {
             DurableConfirmCoordinator coordinator = durableConfirm.getIfAvailable();
             if (coordinator != null) {
                 var result = coordinator.confirm(applicationId, request, authentication);
-                return result.state() == ConfirmOperation.State.COMPLETED
-                        ? ResponseEntity.ok(result)
-                        : ResponseEntity.accepted().location(URI.create(result.statusUrl())).body(result);
+                if (result.state() == ConfirmOperation.State.COMPLETED) {
+                    return ResponseEntity.ok(result);
+                }
+                URI statusUri = result.statusUrl() != null && !result.statusUrl().isBlank()
+                        ? URI.create(result.statusUrl())
+                        : URI.create("/api/v1/dossiers/" + applicationId + "/confirm-operations/" + result.operationId());
+                return ResponseEntity.accepted().location(statusUri).body(result);
             }
             ConfirmService service = confirmServices.getIfAvailable();
             if (service == null) {
@@ -301,6 +304,7 @@ public class DossierController {
                 : PageRequest.of(page == null ? 0 : page, size == null ? 50 : size);
         return dossierService.getAllDossiers(applicantName, authentication, pageable);
     }
+
     public List<DossierResponse> getAllDossiers(String applicantName) {
         if (applicantName == null || applicantName.isBlank()) {
             return dossierService.getAllDossiers();

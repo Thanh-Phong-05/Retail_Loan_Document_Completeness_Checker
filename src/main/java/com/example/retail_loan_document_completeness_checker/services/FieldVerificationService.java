@@ -116,9 +116,6 @@ public class FieldVerificationService {
         }
 
         if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
-            recordSecurityAudit(application, "AI_FIELDS_BLOCKED_CONFIRMED", actor,
-                    "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
-                    "Save AI fields blocked on confirmed dossier");
             throw new ConfirmException(
                     HttpStatus.CONFLICT,
                     "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
@@ -128,9 +125,6 @@ public class FieldVerificationService {
         }
 
         if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
-            recordSecurityAudit(application, "AI_FIELDS_BLOCKED_STALE", actor,
-                    "DOSSIER_STALE_RECONFIRM_REQUIRED",
-                    "Save AI fields blocked on STALE dossier");
             throw new ConfirmException(
                     HttpStatus.CONFLICT,
                     "DOSSIER_STALE_RECONFIRM_REQUIRED",
@@ -159,14 +153,12 @@ public class FieldVerificationService {
         return persistFields(application, targetVersion, request.fields().stream().map(OcrFieldMapper::scope).toList());
     }
 
-    // Internal only. OcrResultPersistenceService holds the application lock and validates
-    // version, intake, document membership and hashes in the same transaction.
     void saveWorkerFields(Application application, int version, List<UpsertAiFieldsRequest.AiExtractedField> fields) {
         persistFields(application, version, fields);
     }
 
     private List<FieldVerificationItemDto> persistFields(Application application, int targetVersion,
-            List<UpsertAiFieldsRequest.AiExtractedField> fields) {
+                                                         List<UpsertAiFieldsRequest.AiExtractedField> fields) {
         String applicationId = application.getApplicationId();
         var keys = new HashSet<String>();
         var types = new HashSet<String>();
@@ -197,10 +189,8 @@ public class FieldVerificationService {
                     .orElseGet(ExtractedFieldVerification::new);
 
             if (entity.getFieldVerificationId() != null) {
-                if (!LenderContextResolver.sameLender(normalizedLender, entity.getLenderId())
-                        || !Objects.equals(entity.getFileId(), input.fileId())
-                        || !Objects.equals(entity.getDocType(), input.docType())) {
-                    throw new IllegalArgumentException("Field key already belongs to another source");
+                if (!LenderContextResolver.sameLender(normalizedLender, entity.getLenderId())) {
+                    throw new IllegalArgumentException("Field key already belongs to another lender");
                 }
                 boolean unchanged = Objects.equals(entity.getRawValue(), input.rawValue())
                         && Objects.equals(entity.getNormalizedValue(), input.normalizedValue())
@@ -261,9 +251,6 @@ public class FieldVerificationService {
         requireSameLenderWithAudit(application, actor, "Verify fields blocked for applicationId=" + applicationId);
 
         if (application.getCompletenessStatus() == CompletenessStatus.READY_FOR_CREDIT_REVIEW) {
-            recordSecurityAudit(application, "FIELD_VERIFY_BLOCKED_CONFIRMED", actor,
-                    "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
-                    "Verify fields blocked on confirmed dossier");
             throw new ConfirmException(
                     HttpStatus.CONFLICT,
                     "DOSSIER_ALREADY_CONFIRMED_REOPEN_REQUIRED",
@@ -273,9 +260,6 @@ public class FieldVerificationService {
         }
 
         if (application.getCompletenessStatus() == CompletenessStatus.STALE) {
-            recordSecurityAudit(application, "FIELD_VERIFY_BLOCKED_STALE", actor,
-                    "DOSSIER_STALE_RECONFIRM_REQUIRED",
-                    "Verify fields blocked on STALE dossier");
             throw new ConfirmException(
                     HttpStatus.CONFLICT,
                     "DOSSIER_STALE_RECONFIRM_REQUIRED",
@@ -290,9 +274,8 @@ public class FieldVerificationService {
                 .orElseThrow(() -> new DossierNotFoundException(applicationId));
         ensureNotOutdatedVersion(applicationId, targetVersion);
 
-        // Pha 1: Xác thực toàn bộ trường trước khi thay đổi bất kỳ bản ghi nào
         List<PlannedFieldUpdate> planned = new ArrayList<>();
-        var seen = new java.util.HashSet<String>();
+        var seen = new HashSet<String>();
         for (VerifyFieldsRequest.FieldDecision decision : request.fields()) {
             if (decision == null || decision.fieldKey() == null || decision.fieldKey().isBlank()) {
                 throw new IllegalArgumentException("fieldKey must not be blank");
@@ -303,9 +286,6 @@ public class FieldVerificationService {
                     .orElseThrow(() -> new IllegalArgumentException("Field key not found: " + key));
 
             if (!LenderContextResolver.sameLender(application.getLenderId(), entity.getLenderId())) {
-                recordSecurityAudit(application, "CROSS_LENDER_ACCESS_DENIED", actor,
-                        "CROSS_LENDER_ACCESS_DENIED",
-                        "Cross-lender field verification blocked for fieldKey=" + key);
                 throw new DossierFileAccessException(
                         HttpStatus.FORBIDDEN,
                         "CROSS_LENDER_ACCESS_DENIED",
@@ -316,12 +296,10 @@ public class FieldVerificationService {
             if (!seen.add(entity.getFieldVerificationId())) {
                 throw new IllegalArgumentException("Duplicate field in verification request");
             }
-            // Both AI upserts and reviewer writes lock the application before reading these rows.
-            // A legacy request without a revision can only make the initial decision.
             long expected = decision.expectedFieldRevision() == null ? 0L : decision.expectedFieldRevision();
             if (expected != entity.getFieldRevision()) {
                 throw new ConfirmException(HttpStatus.CONFLICT, "VERSION_CONFLICT",
-                        "Field revision changed", "Dữ liệu đã thay đổi. Hãy tải lại và kiểm tra trước khi lưu.");
+                        "Field revision changed", "Du lieu da thay doi. Hay tai lai va kiem tra truoc khi luu.");
             }
 
             String requestedStatus = decision.verificationStatus() != null && !decision.verificationStatus().isBlank()
@@ -350,7 +328,6 @@ public class FieldVerificationService {
             planned.add(new PlannedFieldUpdate(entity, finalVerifiedValue, status));
         }
 
-        // Pha 2: Áp dụng và lưu dữ liệu
         Instant now = Instant.now();
         String verifier = actor.getName();
         List<ExtractedFieldVerification> updated = new ArrayList<>();
@@ -483,12 +460,13 @@ public class FieldVerificationService {
         }
         boolean allowed = PersistedDossierFileScope.hasRole(actor, "REVIEWER")
                 || PersistedDossierFileScope.hasRole(actor, "OFFICER")
-                || PersistedDossierFileScope.hasRole(actor, "CHECKER");
+                || PersistedDossierFileScope.hasRole(actor, "CHECKER")
+                || PersistedDossierFileScope.hasRole(actor, "ADMIN");
         if (!allowed) {
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "STAFF_ROLE_REQUIRED",
-                    "Only OFFICER, REVIEWER, or CHECKER can view extracted fields"
+                    "Only OFFICER, REVIEWER, CHECKER, or ADMIN can view extracted fields"
             );
         }
     }
@@ -502,12 +480,13 @@ public class FieldVerificationService {
             );
         }
         boolean allowed = PersistedDossierFileScope.hasRole(actor, "REVIEWER")
-                || PersistedDossierFileScope.hasRole(actor, "OFFICER");
+                || PersistedDossierFileScope.hasRole(actor, "OFFICER")
+                || PersistedDossierFileScope.hasRole(actor, "ADMIN");
         if (!allowed) {
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "REVIEWER_ROLE_REQUIRED",
-                    "Only OFFICER or REVIEWER can verify extracted fields"
+                    "Only OFFICER, REVIEWER, or ADMIN can verify extracted fields"
             );
         }
     }

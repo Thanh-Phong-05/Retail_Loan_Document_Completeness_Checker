@@ -19,6 +19,8 @@ import com.example.retail_loan_document_completeness_checker.repositories.Dossie
 import com.example.retail_loan_document_completeness_checker.repositories.WorkflowCorrelationRepository;
 import com.example.retail_loan_document_completeness_checker.security.ConfirmAuthorizationService;
 import com.example.retail_loan_document_completeness_checker.security.LenderContextResolver;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
@@ -36,11 +38,14 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Service
 @ConditionalOnProperty(name = "app.camunda.enabled", havingValue = "true")
 public class DurableConfirmCoordinator {
+    private static final Logger log = LoggerFactory.getLogger(DurableConfirmCoordinator.class);
+
     private final ConfirmAuthorizationService authorization;
     private final ApplicationRepository applications;
     private final DossierVersionRepository versions;
@@ -82,9 +87,15 @@ public class DurableConfirmCoordinator {
         String operationId = transactions.execute(status -> admit(applicationId, request, actor));
         try {
             recover(operationId);
-        } catch (RuntimeException ignored) {
+        } catch (RuntimeException ex) {
+            log.warn("CONFIRM_RECOVER_IMMEDIATE_FAILED opId={} appId={} err={}",
+                    operationId, applicationId, ex.getMessage());
         }
-        return status(applicationId, operationId, actor);
+        ConfirmOperationStatus result = status(applicationId, operationId, actor);
+        String lastError = operations.findById(operationId).map(ConfirmOperation::getLastError).orElse(null);
+        log.info("CONFIRM_RESULT opId={} appId={} result={} lastError={}",
+                operationId, applicationId, result, lastError);
+        return result;
     }
 
     public ConfirmOperationStatus status(String applicationId, String operationId, Authentication actor) {
@@ -130,9 +141,22 @@ public class DurableConfirmCoordinator {
             throw failure(HttpStatus.CONFLICT, "DOSSIER_STALE_RECONFIRM_REQUIRED",
                     "Dossier is STALE; reopen review and confirm affected section before re-confirming");
         }
-        if (operations.findByApplicationIdAndDossierVersion(applicationId, version).isPresent()) {
-            throw failure(HttpStatus.CONFLICT, "CONFIRM_IN_PROGRESS", "Confirmation already exists for this version");
+
+        Optional<ConfirmOperation> existingOp = operations.findByApplicationIdAndDossierVersion(applicationId, version);
+        if (existingOp.isPresent()) {
+            ConfirmOperation op = existingOp.get();
+            if (op.getState() == ConfirmOperation.State.COMPLETED) {
+                throw failure(HttpStatus.CONFLICT, "DOSSIER_ALREADY_CONFIRMED", "Dossier is already confirmed");
+            }
+            if (op.getState() == ConfirmOperation.State.REQUIRES_INTERVENTION) {
+                op.setState(ConfirmOperation.State.PENDING);
+                op.setLastError(null);
+                op.setUpdatedAt(Instant.now());
+                operations.saveAndFlush(op);
+            }
+            return op.getId();
         }
+
         WorkflowCorrelation correlation = correlations.findByApplicationIdAndDossierVersion(applicationId, version)
                 .orElseThrow(() -> failure(HttpStatus.SERVICE_UNAVAILABLE,
                         "CONFIRM_WORKFLOW_UNAVAILABLE", "Persisted process correlation is unavailable"));
@@ -223,6 +247,8 @@ public class DurableConfirmCoordinator {
                 operation.getApplicationId(), operation.getDossierVersion()).orElse(null);
         if (correlation == null || correlation.getState() != WorkflowCorrelation.State.STARTED
                 || !java.util.Objects.equals(correlation.getProcessInstanceKey(), operation.getProcessInstanceKey())) {
+            log.warn("CONFIRM_INTERVENTION opId={} appId={} reason=PROCESS_CORRELATION_MISSING",
+                    operationId, operation.getApplicationId());
             intervention(operationId, "PROCESS_CORRELATION_MISSING");
             return;
         }
@@ -235,10 +261,14 @@ public class DurableConfirmCoordinator {
             if (lookup.state() == Camunda85UserTaskClient.LookupState.WRONG_CASE_OR_VERSION
                     || lookup.state() == Camunda85UserTaskClient.LookupState.MULTIPLE_MATCHES
                     || lookup.state() == Camunda85UserTaskClient.LookupState.ALREADY_COMPLETED) {
+                log.warn("CONFIRM_INTERVENTION opId={} appId={} reason={}",
+                        operationId, operation.getApplicationId(), lookup.state().name());
                 intervention(operationId, lookup.state().name());
                 return;
             }
             if (lookup.state() != Camunda85UserTaskClient.LookupState.OPEN) {
+                log.warn("CONFIRM_LOOKUP_NOT_OPEN opId={} appId={} state={}",
+                        operationId, operation.getApplicationId(), lookup.state().name());
                 recordRecoverableError(operationId, lookup.state().name());
                 return;
             }
@@ -269,23 +299,36 @@ public class DurableConfirmCoordinator {
                 }
             });
             if (result == Camunda85UserTaskClient.CompletionState.WRONG_TASK) {
+                log.warn("CONFIRM_INTERVENTION opId={} appId={} reason=WRONG_TASK",
+                        operationId, operation.getApplicationId());
                 intervention(operationId, "WRONG_TASK");
                 return;
             }
             if (result == Camunda85UserTaskClient.CompletionState.ALREADY_COMPLETED
                     && !tasks.completedBy(expected, lookup.taskKey(), operationId)) {
+                log.warn("CONFIRM_INTERVENTION opId={} appId={} reason=TASK_COMPLETED_WITHOUT_OPERATION_MARKER",
+                        operationId, operation.getApplicationId());
                 intervention(operationId, "TASK_COMPLETED_WITHOUT_OPERATION_MARKER");
                 return;
             }
             operation = operations.findById(operationId).orElseThrow();
         }
-        if (operation.getUserTaskKey() != null
-                && tasks.completedBy(expected, operation.getUserTaskKey(), operationId)) {
+        if (operation.getUserTaskKey() != null) {
+            boolean completedByUs = tasks.completedBy(expected, operation.getUserTaskKey(), operationId);
+            if (!completedByUs) {
+                log.warn("CONFIRM_WAITING_TASK_MARKER opId={} appId={} taskKey={}",
+                        operationId, operation.getApplicationId(), operation.getUserTaskKey());
+                return;
+            }
             try {
                 transactions.executeWithoutResult(status -> finalizeConfirmed(operationId));
             } catch (ConfirmException exception) {
+                log.warn("CONFIRM_FINALIZE_CONFLICT opId={} appId={} code={} detail={}",
+                        operationId, operation.getApplicationId(), exception.code(), exception.getMessage());
                 intervention(operationId, exception.code());
             } catch (RuntimeException exception) {
+                log.error("CONFIRM_FINALIZE_ERROR opId={} appId={}",
+                        operationId, operation.getApplicationId(), exception);
                 try { recordRecoverableError(operationId, "DB_FINALIZATION_FAILED"); }
                 catch (RuntimeException databaseUnavailable) { }
             }
@@ -389,7 +432,8 @@ public class DurableConfirmCoordinator {
                 ConfirmOperation.State.RECONCILING));
         for (ConfirmOperation operation : outstanding) {
             try { recover(operation.getId()); }
-            catch (RuntimeException ignored) {
+            catch (RuntimeException ex) {
+                log.warn("CONFIRM_SCHEDULED_RECOVERY_FAILED opId={} err={}", operation.getId(), ex.getMessage());
                 try { recordRecoverableError(operation.getId(), "RECOVERY_EXCEPTION"); }
                 catch (RuntimeException stillUnavailable) { }
             }
@@ -410,8 +454,6 @@ public class DurableConfirmCoordinator {
     }
 
     private static String fingerprint(ConfirmReviewFactsSource.ReviewFacts reviewed) {
-        // requireEligibility validates asOf on every read. The observation time changes
-        // during asynchronous recovery even when the evidence and its expiry are identical.
         var s = reviewed.snapshot();
         var evidence = new ConfirmEligibilityService.SnapshotFacts(
                 s.applicationId(), s.dossierVersion(), s.manifestHash(), s.contextVersion(),

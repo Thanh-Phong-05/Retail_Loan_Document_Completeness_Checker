@@ -1,6 +1,8 @@
 package com.example.retail_loan_document_completeness_checker.services;
 
 import io.camunda.zeebe.client.ZeebeClient;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.stereotype.Component;
@@ -13,6 +15,7 @@ import java.util.Objects;
 @Component
 @ConditionalOnProperty(name = "app.camunda.enabled", havingValue = "true")
 public final class Camunda85UserTaskClient {
+    private static final Logger log = LoggerFactory.getLogger(Camunda85UserTaskClient.class);
 
     public enum LookupState { OPEN, ALREADY_COMPLETED, UNKNOWN, LOOKUP_FAILED, MULTIPLE_MATCHES, WRONG_CASE_OR_VERSION }
     public enum CompletionState { COMPLETED, ALREADY_COMPLETED, WRONG_TASK, UNKNOWN }
@@ -58,12 +61,29 @@ public final class Camunda85UserTaskClient {
     public Lookup lookup(Correlation correlation) {
         try {
             var tasks = queries.tasks(correlation.processInstanceKey(), correlation.elementId());
-            if (tasks == null || !tasks.isArray()) return new Lookup(LookupState.LOOKUP_FAILED, null);
-            if (tasks.isEmpty()) return new Lookup(LookupState.UNKNOWN, null);
-            if (tasks.size() != 1) return new Lookup(LookupState.MULTIPLE_MATCHES, null);
+            if (tasks == null || !tasks.isArray()) {
+                log.warn("CAMUNDA_LOOKUP_INVALID appId={} v={} piKey={} elem={}",
+                        correlation.applicationId(), correlation.dossierVersion(),
+                        correlation.processInstanceKey(), correlation.elementId());
+                return new Lookup(LookupState.LOOKUP_FAILED, null);
+            }
+            if (tasks.isEmpty()) {
+                log.warn("CAMUNDA_LOOKUP_EMPTY appId={} v={} piKey={} elem={}",
+                        correlation.applicationId(), correlation.dossierVersion(),
+                        correlation.processInstanceKey(), correlation.elementId());
+                return new Lookup(LookupState.UNKNOWN, null);
+            }
+            if (tasks.size() != 1) {
+                log.warn("CAMUNDA_LOOKUP_MULTIPLE appId={} v={} piKey={} count={}",
+                        correlation.applicationId(), correlation.dossierVersion(),
+                        correlation.processInstanceKey(), tasks.size());
+                return new Lookup(LookupState.MULTIPLE_MATCHES, null);
+            }
             long key = tasks.get(0).path("id").asLong();
             return key <= 0 ? new Lookup(LookupState.LOOKUP_FAILED, null) : get(correlation, key);
         } catch (RuntimeException exception) {
+            log.warn("CAMUNDA_LOOKUP_EXCEPTION appId={} piKey={} err={}",
+                    correlation.applicationId(), correlation.processInstanceKey(), exception.getMessage());
             return new Lookup(LookupState.LOOKUP_FAILED, null);
         }
     }
@@ -74,6 +94,7 @@ public final class Camunda85UserTaskClient {
             var task = queries.task(taskKey);
             if (task == null) return new Lookup(LookupState.LOOKUP_FAILED, null);
             var process = queries.process(correlation.processInstanceKey());
+            boolean varsMatch = matchesVariables(correlation);
             if (task.path("id").asLong() != taskKey
                     || task.path("processInstanceKey").asLong() != correlation.processInstanceKey()
                     || task.path("processDefinitionKey").asLong() != correlation.processDefinitionKey()
@@ -83,13 +104,21 @@ public final class Camunda85UserTaskClient {
                     || process.path("processDefinitionKey").asLong() != correlation.processDefinitionKey()
                     || !correlation.processId().equals(process.path("bpmnProcessId").asString())
                     || !correlation.tenantId().equals(process.path("tenantId").asString())
-                    || !matchesVariables(correlation)) {
+                    || !varsMatch) {
+                log.warn("CAMUNDA_TASK_MISMATCH appId={} v={} taskKey={} varsMatch={} taskState={} procDef={}",
+                        correlation.applicationId(), correlation.dossierVersion(), taskKey, varsMatch,
+                        task.path("taskState").asString(), process.path("processDefinitionKey").asLong());
                 return new Lookup(LookupState.WRONG_CASE_OR_VERSION, null);
             }
-            if ("CREATED".equals(task.path("taskState").asString())) return new Lookup(LookupState.OPEN, taskKey);
-            if ("COMPLETED".equals(task.path("taskState").asString())) return new Lookup(LookupState.ALREADY_COMPLETED, taskKey);
+            String state = task.path("taskState").asString();
+            if ("CREATED".equals(state)) return new Lookup(LookupState.OPEN, taskKey);
+            if ("COMPLETED".equals(state)) return new Lookup(LookupState.ALREADY_COMPLETED, taskKey);
+            log.warn("CAMUNDA_TASK_UNKNOWN_STATE appId={} taskKey={} state={}",
+                    correlation.applicationId(), taskKey, state);
             return new Lookup(LookupState.UNKNOWN, null);
         } catch (RuntimeException exception) {
+            log.warn("CAMUNDA_GET_EXCEPTION appId={} taskKey={} err={}",
+                    correlation.applicationId(), taskKey, exception.getMessage());
             return new Lookup(LookupState.LOOKUP_FAILED, null);
         }
     }
@@ -105,17 +134,31 @@ public final class Camunda85UserTaskClient {
                     .requestTimeout(timeout).send().join();
             return CompletionState.COMPLETED;
         } catch (RuntimeException exception) {
+            log.warn("CAMUNDA_COMPLETE_FAILED appId={} taskKey={} err={}",
+                    correlation.applicationId(), taskKey, exception.getMessage());
             return CompletionState.UNKNOWN;
         }
     }
 
     /** A completed task alone is insufficient: the operation marker must be visible on its process. */
     public boolean completedBy(Correlation correlation, long taskKey, String operationId) {
-        if (get(correlation, taskKey).state() != LookupState.ALREADY_COMPLETED) return false;
+        Lookup current = get(correlation, taskKey);
+        if (current.state() != LookupState.ALREADY_COMPLETED) {
+            log.warn("CAMUNDA_COMPLETED_BY_STATE opId={} taskKey={} state={}",
+                    operationId, taskKey, current.state());
+            return false;
+        }
         try {
             var marker = queries.rootVariable(correlation.processInstanceKey(), "confirmOperationId", correlation.tenantId());
-            return marker.isString() && operationId.equals(marker.asString());
+            boolean matched = marker.isString() && operationId.equals(marker.asString());
+            if (!matched) {
+                log.warn("CAMUNDA_MARKER_MISMATCH opId={} piKey={} marker={}",
+                        operationId, correlation.processInstanceKey(), marker);
+            }
+            return matched;
         } catch (RuntimeException exception) {
+            log.warn("CAMUNDA_MARKER_QUERY_FAILED opId={} piKey={} err={}",
+                    operationId, correlation.processInstanceKey(), exception.getMessage());
             return false;
         }
     }

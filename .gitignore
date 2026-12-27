@@ -65,3 +65,11 @@ report.xml
 .env
 .env.*
 !.env.example
+
+logs/
+*.bak
+boot-*.log
+backup.sh
+backup.sql
+restore.sh
+restore.sql
