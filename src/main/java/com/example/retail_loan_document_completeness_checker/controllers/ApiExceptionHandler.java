@@ -73,7 +73,13 @@ public class ApiExceptionHandler {
     }
 
     @ExceptionHandler(ConfirmException.class)
-    ProblemDetail confirmFailure(ConfirmException exception) {
+    ProblemDetail confirmFailure(ConfirmException exception, HttpServletRequest request) {
+        if (exception.status() == HttpStatus.CONFLICT) {
+            log.warn("CONFIRM_CONFLICT path={} code={} detail={}",
+                    relativePath(request),
+                    PiiMaskingUtil.maskText(exception.code()),
+                    PiiMaskingUtil.maskText(exception.getMessage()));
+        }
         return problem(exception.status(), exception.title(), exception.getMessage(), exception.code());
     }
 
@@ -271,7 +277,6 @@ public class ApiExceptionHandler {
         return uri;
     }
 
-    // Các endpoint trên DossierSupplementController và DossierStaleController chưa tự ghi AuditLogs khi ném 403.
     private static boolean isFallbackAuditPath(String path) {
         return path.contains("/request-supplement")
                 || path.contains("/supplement-requests")
