@@ -1,0 +1,123 @@
+[
+  {
+    "id": "DEMO-01",
+    "title": "Hồ sơ chuẩn đủ 4 giấy tờ (READY)",
+    "status": "READY_FOR_CREDIT_REVIEW",
+    "version": 1,
+    "phase": "CONFIRMED",
+    "target": "READY",
+    "note": "Đủ 4 nhóm, xác minh 18 trường và niêm phong. HTTP 202 được theo dõi đến COMPLETED và có một sự kiện xác nhận.",
+    "sha256": "3a3b9cda3a838f3dabdaacf8b2595c803908c7863e2a0fa14867f2ae7eafc70f",
+    "pdfSha256": "2c29f85145a09305a9fad51f128e5d0d015fcb37ed1e2e49efef95be01c81ec6"
+  },
+  {
+    "id": "DEMO-02",
+    "title": "Thiếu mặt sau CCCD",
+    "status": "INCOMPLETE",
+    "version": 1,
+    "phase": "AFTER_REVIEW",
+    "target": "INCOMPLETE",
+    "note": "Thiếu mặt sau CCCD. Tệp bị từ chối, hồ sơ chưa đủ điều kiện bàn giao.",
+    "sha256": "b83273eb378a0432504e5b6db0225599aa5cac2ea34862d9daf022a925a96ae9",
+    "pdfSha256": "e5b10250abd7da097727ae404f67522673bb64488548c641ac95bf958bbc05c2"
+  },
+  {
+    "id": "DEMO-03",
+    "title": "Thiếu sao kê lương tháng 8",
+    "status": "INCOMPLETE",
+    "version": 1,
+    "phase": "AFTER_REVIEW",
+    "target": "INCOMPLETE",
+    "note": "Thiếu riêng kỳ 08/2026. Hai trang hiện có là tháng 9 và 10. Dù đã xác minh và niêm phong, xác nhận vẫn bị chặn 409.",
+    "sha256": "dd4d45de24a5fda01f02cd93bbc40ec8aff3fd5f37b3c32899bb767bb7790be0",
+    "pdfSha256": "ab48fb2fb6ce0e6315479c670539a2c888476919e3dd7c76c9f7532bfe14a723"
+  },
+  {
+    "id": "DEMO-04",
+    "title": "Ảnh CCCD mờ / chất lượng thấp",
+    "status": "REVIEW_NEEDED",
+    "version": 1,
+    "phase": "AFTER_REVIEW",
+    "target": "NEEDS_REVIEW",
+    "note": "Hai tệp CCCD mờ đều có trạng thái BLURRY. Máy trả UNKNOWN, cán bộ thử phân loại lại NATIONAL_ID và từ chối cả hai tệp.",
+    "sha256": "c31f8492963fb6648fb51ea0cad26e7b535fae37505db9a1f43b5f1dd30feca9",
+    "pdfSha256": "6d659c6ba73c0d8b17782b31f17d8a895926ee9580a81319205f5f48a7c999f6"
+  },
+  {
+    "id": "DEMO-05",
+    "title": "Trang lạ trong PDF gộp",
+    "status": "REVIEW_NEEDED",
+    "version": 1,
+    "phase": "BEFORE_REVIEW",
+    "target": "NEEDS_REVIEW",
+    "note": "Bản trước quyết định. Máy chưa nhận diện được cả trang 1 và 2. Đã chặn xác nhận 409. Sau từ chối tệp, hồ sơ chuyển INCOMPLETE.",
+    "sha256": "a7e3680badf87defe2dd4ed2f1db50b4d3064e77d7e2323b7be85555db166a4f",
+    "pdfSha256": "8199cd5219fa9332354cd41060e09cbef0ff9f2bef8073f26a5c729f34a74254"
+  },
+  {
+    "id": "DEMO-06",
+    "title": "Tệp nghi ngờ / cách ly an toàn",
+    "status": "REVIEW_NEEDED",
+    "version": 2,
+    "phase": "CLEAN_RESUBMISSION",
+    "target": "QUARANTINED",
+    "note": "ZIP là bản v2 nộp sạch sau khi tệp sai định dạng bị chặn (BLOCKED). Lượt thử riêng với chữ ký ClamAV cho PDF vô hại ghi nhận QUARANTINED. Cả hai lượt đều chặn xuất v1 với HTTP 409.",
+    "sha256": "04c82a0ebbebfe106999d74444bf2c72245a8d45561509a55ae2a76d6844afef",
+    "pdfSha256": "8928eb09a6e1b2347d984896662521f32688b19ddf2218e03975a33e960b9213"
+  },
+  {
+    "id": "DEMO-07",
+    "title": "Xung đột phiên bản đồng thời (409 Conflict)",
+    "status": "REVIEW_NEEDED",
+    "version": 2,
+    "phase": "AFTER_RESUBMISSION",
+    "target": "IN_REVIEW",
+    "note": "Bản v2 sau khi thử ghi đồng thời trên v1. Hai phiên nhận 200 và 409. Đọc lại rồi thử lại nhận 200.",
+    "sha256": "816a7da814246727dc2d9af613b8eef9d62a640508c51668f1ad195d54b88aac",
+    "pdfSha256": "25302894b0e556e1363c8adc730dd1a88794dd95e693d08213c654db27063f12"
+  },
+  {
+    "id": "DEMO-08",
+    "title": "Chặn tự duyệt ngoại lệ (403 Maker-Checker)",
+    "status": "REVIEW_NEEDED",
+    "version": 1,
+    "phase": "AFTER_CHECKER_DECISION",
+    "target": "EXCEPTION_HOLD",
+    "note": "Người tạo tự duyệt bị chặn 403, người kiểm tra khác duyệt thành công 200. ZIP chứa quyết định ngoại lệ.",
+    "sha256": "1ff43bfb65ed668ea9d0065034eb1802e3fd0af5a0b63d6ad6dc988e861b5246",
+    "pdfSha256": "fbb74ccdab2bc9105addbbb4e1769db9aa5e0c3038a5cd21b3ac2c1c1a63413a"
+  },
+  {
+    "id": "DEMO-09",
+    "title": "Chuyển STALE khi đổi chính sách",
+    "status": "READY_FOR_CREDIT_REVIEW",
+    "version": 1,
+    "phase": "BEFORE_POLICY_CHANGE",
+    "target": "STALE",
+    "note": "BẢN LỊCH SỬ. Đổi chính sách sau xuất làm mất hiệu lực. STALE chặn bàn giao và xuất. Mở lại cần rà soát mới.",
+    "sha256": "1a6a7dc812af094c0c84e64d63f4c6db17d2141a8648a8349582b5f1b304dbc9",
+    "pdfSha256": "0fd39ded32962d84bc0f0c8531f43c056fdb52a0ad719531748b1ab59b47496f"
+  },
+  {
+    "id": "DEMO-10",
+    "title": "AI gián đoạn (Manual Fallback / Degraded Mode)",
+    "status": "REVIEW_NEEDED",
+    "version": 1,
+    "phase": "MANUAL_REVIEW",
+    "target": "DEGRADED_FLOW",
+    "note": "Giả lập OCR trả 503. Cán bộ mô phỏng chấp nhận sao kê, hợp đồng và đơn vay, từ chối cả hai tệp CCCD mờ.",
+    "sha256": "730a2e16336d2c4eb3a78f2e03d58f291736fb8e9b4d79f276cc3de7d2b87e70",
+    "pdfSha256": "fe6a6f857196ed9486a4bede3f666ac2484d8fb18ab0caa6449fd3b22af35b4a"
+  },
+  {
+    "id": "DEMO-11",
+    "title": "Xuất gói bằng chứng .zip ngoại tuyến",
+    "status": "READY_FOR_CREDIT_REVIEW",
+    "version": 1,
+    "phase": "REEXPORT_SEALED_01",
+    "target": "SEALED_EXPORT",
+    "note": "Xuất lại đúng bản đã niêm phong của DEMO-01. Đã đối chiếu mã và SHA-256 bản chụp.",
+    "sha256": "6145135be001892b38ff016e28e38add4854c50faed122a61736246d8c63de39",
+    "pdfSha256": "6b4a76fdcdbf05a86d3f3abda0b73bc79b77c2079b07e7a21681c8875952c7dc"
+  }
+]
