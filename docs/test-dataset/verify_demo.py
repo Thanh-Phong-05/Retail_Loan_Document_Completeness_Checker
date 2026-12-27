@@ -43,6 +43,22 @@ def verify_statement(path, periods):
             require(dates and all(date == suffix and 1 <= int(day) <= end for day, date in dates), f"{month} dates")
 
 
+# Scenario labels are evaluated at the specified checkpoint, never inferred from an exported status.
+CHECKPOINTS = (
+    ("READY", "AFTER_CONFIRMATION", "CONFIRMED"),
+    ("INCOMPLETE", "MISSING_BACK_SIDE", "AFTER_REVIEW"),
+    ("INCOMPLETE", "MISSING_STATEMENT_PERIOD", "AFTER_REVIEW"),
+    ("NEEDS_REVIEW", "BLURRY_ID", "AFTER_REVIEW"),
+    ("NEEDS_REVIEW", "UNKNOWN_PAGE_BEFORE_REVIEW", "BEFORE_REVIEW"),
+    ("QUARANTINED", "SCANNER_VERDICT", "CLEAN_RESUBMISSION"),
+    ("IN_REVIEW", "CONCURRENT_FIELD_EDIT", "AFTER_RESUBMISSION"),
+    ("EXCEPTION_HOLD", "BEFORE_CHECKER_DECISION", "AFTER_CHECKER_DECISION"),
+    ("STALE", "AFTER_POLICY_CHANGE", "BEFORE_POLICY_CHANGE"),
+    ("DEGRADED_FLOW", "AI_OUTAGE", "MANUAL_REVIEW"),
+    ("SEALED_EXPORT", "OFFLINE_VERIFICATION", "REEXPORT_SEALED_01"),
+)
+
+
 def verify(pdf=False):
     manifest = json.loads((ROOT / "DEMO_11_Manifest.json").read_bytes())
     gt = ROOT / "GroundTruth_4_Bo_Ho_So.json"
@@ -55,12 +71,15 @@ def verify(pdf=False):
     require(assessment["requiredMonths"] == assessment["observedMonthsInStatements"] == required, "Demo window")
     scenarios = manifest["scenarios"]
     require(len(scenarios) == 11 and manifest["checksum_algorithm"] == "SHA-256", "Manifest scope")
+    require(manifest["manifest_version"] == "1.2.0", "Unexpected manifest version")
     bundles = {}
     folders = {}
     total = 0
     for n, scenario in enumerate(scenarios, 1):
         key = f"DEMO-{n:02d}"
         require(scenario["demo_id"] == key, f"Expected {key}")
+        require((scenario["expected_status"], scenario["check_at"], scenario["export_phase"]) ==
+                CHECKPOINTS[n - 1], f"{key} business checkpoint")
         folder, = ROOT.glob(key + "_*")
         require(folder.is_dir() and not folder.is_symlink(), f"{key} directory")
         folders[key] = folder.relative_to(REPO).as_posix() + "/"
@@ -113,6 +132,22 @@ def verify(pdf=False):
                     require(a["fieldKey"] == b["fieldKey"] and a["verifiedValue"] != b["verifiedValue"]
                             and a["expectedFieldRevision"] == b["expectedFieldRevision"] == 0
                             and cfg["session_b"]["expected_error"] == "VERSION_CONFLICT", f"{key} conflict")
+                if n == 8:
+                    require(cfg["maker_account"] != cfg["checker_account"]
+                            and cfg["negative_test"]["actor"] == cfg["maker_account"]
+                            and cfg["negative_test"]["expected_http"] == 403
+                            and cfg["positive_test"]["actor"] == cfg["checker_account"]
+                            and cfg["positive_test"]["expected_http"] == 200, f"{key} maker-checker")
+                if n == 9:
+                    require(cfg["initial_policy_version"] != cfg["updated_policy_version"]
+                            and cfg["expected_status_after"] == "STALE"
+                            and cfg["expected_confirm_http_when_stale"] == 409, f"{key} policy")
+                if n == 10:
+                    require(cfg["expected_ui_banner"] == "AiDegradedModeBanner"
+                            and cfg["expected_flow"].startswith("DEGRADED_FLOW"), f"{key} outage")
+                if n == 11:
+                    require(cfg["schema_version"] == "1.3" and sorted(cfg["expected_archive_entries"]) ==
+                            ["evidence.csv", "evidence.json", "manifest.json", "report.docx"], f"{key} ZIP")
                 require(cfg["demo_id"] == key and cfg.get("base_dataset", folders[base]) == folders[base]
                         and cfg.get("source_dossier", base) == base, f"{key} config")
         print(key, len(entries), "OK")

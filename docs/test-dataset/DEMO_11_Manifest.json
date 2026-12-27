@@ -1,5 +1,5 @@
 {
-  "manifest_version": "1.1.0",
+  "manifest_version": "1.2.0",
   "project": "BANK-AI-07 - Retail Loan Document Completeness Checker",
   "sprint": "Sprint 6",
   "locked_at": null,
@@ -51,7 +51,9 @@
         "algorithm": "SHA-256",
         "bundle_hash": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2"
       },
-      "expected_completeness_status": "READY_FOR_CREDIT_REVIEW"
+      "expected_completeness_status": "READY_FOR_CREDIT_REVIEW",
+      "check_at": "AFTER_CONFIRMATION",
+      "export_phase": "CONFIRMED"
     },
     {
       "demo_id": "DEMO-02",
@@ -89,7 +91,9 @@
         "algorithm": "SHA-256",
         "bundle_hash": "a09b4851da2826e07e87aedd33690f7c885841514f586ca130d34b4eafb70ba9"
       },
-      "expected_completeness_status": "INCOMPLETE"
+      "expected_completeness_status": "INCOMPLETE",
+      "check_at": "MISSING_BACK_SIDE",
+      "export_phase": "AFTER_REVIEW"
     },
     {
       "demo_id": "DEMO-03",
@@ -127,7 +131,9 @@
         "algorithm": "SHA-256",
         "bundle_hash": "f2896ca7ad14a5bab527ec529933acfb24bb3c8290619e7fe0e6441a36acdbce"
       },
-      "expected_completeness_status": "INCOMPLETE"
+      "expected_completeness_status": "INCOMPLETE",
+      "check_at": "MISSING_STATEMENT_PERIOD",
+      "export_phase": "AFTER_REVIEW"
     },
     {
       "demo_id": "DEMO-04",
@@ -170,7 +176,9 @@
         "algorithm": "SHA-256",
         "bundle_hash": "c539b9951d59213d27517ca8de9f5e3c25d2ae2e4ba6c6108b6759afa58e3a2a"
       },
-      "expected_completeness_status": "REVIEW_NEEDED"
+      "expected_completeness_status": "REVIEW_NEEDED",
+      "check_at": "BLURRY_ID",
+      "export_phase": "AFTER_REVIEW"
     },
     {
       "demo_id": "DEMO-05",
@@ -191,7 +199,9 @@
       "checksum_bundle": {
         "algorithm": "SHA-256",
         "bundle_hash": "fc226defc16735f792dd97fe74a244947b65548072183fca0f4fbee25c1687db"
-      }
+      },
+      "check_at": "UNKNOWN_PAGE_BEFORE_REVIEW",
+      "export_phase": "BEFORE_REVIEW"
     },
     {
       "demo_id": "DEMO-06",
@@ -219,7 +229,9 @@
         "bundle_hash": "afd32c8a6c72e1411963405b095650c2146425f223e1cbcda63c423a9a9cf26e"
       },
       "source_dossier": "DEMO-01",
-      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2"
+      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2",
+      "check_at": "SCANNER_VERDICT",
+      "export_phase": "CLEAN_RESUBMISSION"
     },
     {
       "demo_id": "DEMO-07",
@@ -242,7 +254,9 @@
         "bundle_hash": "ce82ed1408cfa12fc5969a264e673f1cc2d83ca0d8957ff54ba0b892f96354ad"
       },
       "source_dossier": "DEMO-01",
-      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2"
+      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2",
+      "check_at": "CONCURRENT_FIELD_EDIT",
+      "export_phase": "AFTER_RESUBMISSION"
     },
     {
       "demo_id": "DEMO-08",
@@ -265,7 +279,9 @@
         "bundle_hash": "a3fe56e15db64676e204fa0b0eebe1a60fb77a517ff646c962eefe4a47c08832"
       },
       "source_dossier": "DEMO-01",
-      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2"
+      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2",
+      "check_at": "BEFORE_CHECKER_DECISION",
+      "export_phase": "AFTER_CHECKER_DECISION"
     },
     {
       "demo_id": "DEMO-09",
@@ -288,7 +304,9 @@
         "bundle_hash": "2a05b8c18cc1832c3c380e914eb9a3883f8098fe91350ef9259f4517e7a5a089"
       },
       "source_dossier": "DEMO-01",
-      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2"
+      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2",
+      "check_at": "AFTER_POLICY_CHANGE",
+      "export_phase": "BEFORE_POLICY_CHANGE"
     },
     {
       "demo_id": "DEMO-10",
@@ -311,7 +329,9 @@
         "bundle_hash": "4525dcd47fb04d4340fb5c12be16f5a93c17f8523b09acc1e9b783ac607b830d"
       },
       "source_dossier": "DEMO-04",
-      "source_bundle_sha256": "c539b9951d59213d27517ca8de9f5e3c25d2ae2e4ba6c6108b6759afa58e3a2a"
+      "source_bundle_sha256": "c539b9951d59213d27517ca8de9f5e3c25d2ae2e4ba6c6108b6759afa58e3a2a",
+      "check_at": "AI_OUTAGE",
+      "export_phase": "MANUAL_REVIEW"
     },
     {
       "demo_id": "DEMO-11",
@@ -325,16 +345,18 @@
       "files": [
         {
           "path": "docs/test-dataset/DEMO-11_Export_Offline/expected_export_structure.json",
-          "size_bytes": 349,
-          "sha256": "34a33701de9c6e2ccdce0d285ec10c6633ab603e9aa8beac01426ee3c322184e"
+          "size_bytes": 400,
+          "sha256": "c048b97e2f7e465b74a978c695254cb2bb558ffcc82389d427c54444fffa9930"
         }
       ],
       "checksum_bundle": {
         "algorithm": "SHA-256",
-        "bundle_hash": "c5194e88745d8871cca8e455f322e26340c53f12261e555fbcf52adcae4ca0c2"
+        "bundle_hash": "f6c3ddd908202b98764ba396c4ac09a2cd8592fc395b3dcc803635f2536006f1"
       },
       "source_dossier": "DEMO-01",
-      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2"
+      "source_bundle_sha256": "415055d683db9c495cc12784e714264bbe8fc4f55149d804536cf11ea875cff2",
+      "check_at": "OFFLINE_VERIFICATION",
+      "export_phase": "REEXPORT_SEALED_01"
     }
   ]
 }

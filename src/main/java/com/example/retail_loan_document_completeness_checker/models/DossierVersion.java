@@ -35,6 +35,13 @@ public class DossierVersion {
     public String getEvidencePolicy() { return evidencePolicy; }
     public void setEvidencePolicy(String value) { evidencePolicy = value; }
 
+    // An import declaration can invalidate readiness, but never supplies the lender's rules.
+    @Column(name = "manifest_policy_version_hash", length = 64, updatable = false)
+    private String manifestPolicyVersionHash;
+
+    public String getManifestPolicyVersionHash() { return manifestPolicyVersionHash; }
+    public void setManifestPolicyVersionHash(String hash) { this.manifestPolicyVersionHash = hash; }
+
     @Column(name = "version_number", nullable = false)
     private int versionNumber;
 

@@ -32,11 +32,15 @@ public class DossierService {
     }
 
     public DossierResponse upload(UploadDossierRequest request, List<MultipartFile> files) {
+        return upload(request, files, null);
+    }
+
+    public DossierResponse upload(UploadDossierRequest request, List<MultipartFile> files, String manifestPolicyVersion) {
         var batch = fileStorageService.receive(files, request.inventory());
         List<StoredFile> storedFiles = batch.files();
         DossierResponse response;
         try {
-            response = persistenceService.saveUpload(request, storedFiles, batch.inventory());
+            response = persistenceService.saveUpload(request, storedFiles, batch.inventory(), manifestPolicyVersion);
         } catch (RuntimeException exception) {
             fileStorageService.deleteAll(storedFiles);
             throw exception;

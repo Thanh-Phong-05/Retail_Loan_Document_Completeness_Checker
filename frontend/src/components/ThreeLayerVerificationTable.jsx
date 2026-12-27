@@ -1,15 +1,19 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   CheckCheck,
+  ChevronDown,
   CheckCircle2,
   Eye,
   FileSearch,
   RefreshCw,
   Save,
+  Undo2,
   ShieldCheck,
   XCircle,
 } from "lucide-react";
 import { DOC_TYPE_META } from "../constants/statusCodes";
+
+import { bulkCandidates, groupFields, isVerified, reviewReason } from "./verificationGroups";
 
 const STATUS_BADGE = {
   VERIFIED: {
@@ -40,7 +44,8 @@ export default function ThreeLayerVerificationTable({
   onJumpToField,
 }) {
   const [drafts, setDrafts] = useState({});
-  const [docFilter, setDocFilter] = useState("ALL");
+  const [filter, setFilter] = useState(null);
+  const [openType, setOpenType] = useState(null);
 
   useEffect(() => {
     setDrafts((previous) => {
@@ -52,7 +57,7 @@ export default function ThreeLayerVerificationTable({
         next[f.fieldKey] = existing?.source === source ? existing : {
           source,
           expectedFieldRevision: f.fieldRevision,
-          verifiedValue: f.verifiedValue ?? f.normalizedValue ?? f.rawValue ?? "",
+          verifiedValue: f.verifiedValue ?? f.normalizedValue ?? "",
           verificationStatus: f.verificationStatus || "UNVERIFIED",
         };
       }
@@ -60,31 +65,17 @@ export default function ThreeLayerVerificationTable({
     });
   }, [fields]);
 
-  const docTypesPresent = useMemo(() => {
-    const set = new Set(fields.map((f) => f.docType).filter(Boolean));
-    return Array.from(set);
-  }, [fields]);
-
-  const visibleFields = useMemo(() => {
-    if (docFilter === "ALL") return fields;
-    return fields.filter((f) => f.docType === docFilter);
-  }, [fields, docFilter]);
-
-  const verifiedCount = useMemo(
-    () =>
-      fields.filter(
-        (f) =>
-          f.verificationStatus === "VERIFIED" ||
-          f.verificationStatus === "MODIFIED"
-      ).length,
-    [fields]
-  );
+  const verifiedCount = fields.filter(isVerified).length;
+  const remaining = fields.length - verifiedCount;
+  const activeFilter = filter ?? (remaining && !readOnly ? "pending" : "all");
+  const groups = groupFields(fields, activeFilter);
 
   const dirtyDecisions = useMemo(() => {
     const out = [];
     for (const f of fields) {
       const d = drafts[f.fieldKey];
-      if (!d) continue;
+      if (!d || d.expectedFieldRevision !== f.fieldRevision) continue;
+      if (d.verificationStatus !== "REJECTED" && !String(d.verifiedValue).trim()) continue;
       const origVal = f.verifiedValue ?? "";
       const origStatus = f.verificationStatus || "UNVERIFIED";
       if (
@@ -102,6 +93,8 @@ export default function ThreeLayerVerificationTable({
     return out;
   }, [fields, drafts]);
 
+  const dirtyKeys = new Set(dirtyDecisions.map(d => d.fieldKey));
+
   const updateDraft = (fieldKey, patch) => {
     setDrafts((prev) => ({
       ...prev,
@@ -112,24 +105,22 @@ export default function ThreeLayerVerificationTable({
     }));
   };
 
-  const handleAcceptAllNormalized = () => {
-    const next = { ...drafts };
-    for (const f of fields) {
-      const cur = next[f.fieldKey] || {};
-      if (!String(f.normalizedValue ?? "").trim()) continue;
-      if (cur.verificationStatus === "UNVERIFIED" || !cur.verificationStatus) {
-        next[f.fieldKey] = {
-          ...cur,
-          verifiedValue: f.normalizedValue,
+  const acceptGroup = (candidates) => {
+    setDrafts(previous => {
+      const next = { ...previous };
+      for (const field of candidates) {
+        next[field.fieldKey] = {
+          ...previous[field.fieldKey],
+          verifiedValue: field.normalizedValue,
           verificationStatus: "VERIFIED",
         };
       }
-    }
-    setDrafts(next);
+      return next;
+    });
   };
 
   const handleSubmit = async () => {
-    if (!dirtyDecisions.length || !onSaveDecisions) return;
+    if (saving || readOnly || !dirtyDecisions.length || !onSaveDecisions) return;
     await onSaveDecisions(dirtyDecisions);
   };
 
@@ -149,7 +140,7 @@ export default function ThreeLayerVerificationTable({
           Chưa có trường dữ liệu trích xuất 3 lớp
         </p>
         <p className="text-[11px] text-slate-500 max-w-sm">
-          Sau khi dịch vụ AI/OCR hoàn tất bóc tách 15 trường thông tin trọng yếu,
+          Sau khi dịch vụ AI/OCR hoàn tất trích xuất dữ liệu,
           bảng đối chiếu 3 lớp (Gốc – Chuẩn hóa – Đã duyệt) sẽ hiển thị tại đây.
         </p>
         {onRefresh && (
@@ -167,251 +158,248 @@ export default function ThreeLayerVerificationTable({
   }
 
   return (
-    <div className="flex flex-col gap-3 p-4">
-      {/* Header & Progress */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <div className="flex items-center gap-2">
-            <h3 className="text-[13px] font-semibold text-slate-900">
-              Bảng đối chiếu dữ liệu 3 lớp
-            </h3>
-            <span
-              className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
-                verifiedCount === fields.length
-                  ? "bg-emerald-50 text-emerald-700"
-                  : "bg-amber-50 text-amber-700"
-              }`}
-            >
-              {verifiedCount}/{fields.length} đã xác minh
+    <div className="flex flex-col p-3 gap-3">
+      <div className="flex items-center justify-between flex-wrap gap-2">
+        <h3 className="font-semibold text-[13px] text-slate-900">Đối chiếu 3 lớp</h3>
+        <span aria-live="polite" className={`rounded-full px-2 py-1 text-[11px] font-semibold tabular-nums ${remaining ? "bg-sky-50 text-sky-800" : "bg-emerald-50 text-emerald-800"}`}>
+          {verifiedCount}/{fields.length} đã xác minh
+        </span>
+      </div>
+      <div role="group" aria-label="Lọc trạng thái xác minh" className="flex gap-1 flex-wrap text-[11px] font-semibold">
+        {[["all", "Tất cả", fields.length], ["pending", "Cần xử lý", remaining], ["verified", "Đã duyệt", verifiedCount]].map(([key, label, count]) => (
+          <button key={key} type="button" aria-pressed={activeFilter === key}
+            onClick={() => setFilter(key)}
+            className="rounded-full px-2.5 py-1.5 bg-slate-100 text-slate-600 hover:bg-slate-200 aria-pressed:bg-sky-700 aria-pressed:text-white">
+            {label} ({count})
+          </button>
+        ))}
+      </div>
+      {!readOnly && (
+        <div className="sticky top-[72px] z-10 flex items-center justify-between gap-2 flex-wrap bg-white py-1 border-b border-slate-100">
+          <span className="text-[11px] text-slate-600">Lưu thay đổi ở tất cả các nhóm</span>
+          <button type="button" disabled={saving || !dirtyDecisions.length} onClick={handleSubmit}
+            className="inline-flex items-center gap-1 px-3 py-2 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold disabled:opacity-45">
+            <Save className="size-3.5" />
+            {saving ? "Đang lưu..." : `Lưu xác minh (${dirtyDecisions.length})`}
+          </button>
+        </div>
+      )}
+      {!groups.length && (
+        <p role="status" className="py-4 text-center text-xs text-slate-600">
+          {remaining ? "Chưa có trường đã duyệt." : "Đã xác minh tất cả các trường."}
+        </p>
+      )}
+      {groups.map(({ type, items, done, priority, visible }) => {
+        const expanded = type === openType;
+        const title = DOC_TYPE_META[type]?.shortTitle || type;
+        const candidates = bulkCandidates(visible, drafts);
+        const changed = items.filter(f => dirtyKeys.has(f.fieldKey)).length;
+        return (
+          <section key={type} className={`rounded-xl border overflow-hidden ${expanded ? "border-sky-300" : "border-slate-200"}`}>
+            <button type="button" aria-expanded={expanded} onClick={() => setOpenType(expanded ? null : type)}
+              className="w-full flex items-center gap-2 px-3 py-2.5 text-left hover:bg-slate-50 aria-expanded:bg-sky-50">
+              <ChevronDown className={`shrink-0 size-4 text-slate-500 ${expanded ? "" : "-rotate-90"}`} />
+              <span className="flex-1 text-[13px] font-semibold text-slate-900">
+                {title}
+                {activeFilter !== "verified" && priority > 0 && (
+                  <span className="block text-amber-800 text-[11px] font-medium">{priority} cần xem riêng</span>
+                )}
+                {!!changed && <span className="block text-sky-700 text-[11px]">{changed} chưa lưu</span>}
+              </span>
+              <span className={`text-[11px] font-semibold tabular-nums ${done === items.length ? "text-emerald-700" : "text-slate-600"}`}>
+                {done}/{items.length} đã duyệt
+              </span>
+            </button>
+            {expanded && (
+              <>
+                {!readOnly && candidates.length > 0 && (
+                  <div className="flex flex-wrap items-center justify-between gap-1 border-t border-slate-100 px-3 py-2">
+                    <span className="text-[11px] text-slate-600">Chỉ chọn sau khi đối chiếu PDF</span>
+                    <button type="button" disabled={saving} onClick={() => acceptGroup(candidates)}
+                      className="inline-flex items-center gap-1 rounded-lg border border-emerald-200 bg-emerald-50 px-2 py-1.5 text-[11px] font-semibold text-emerald-800 hover:bg-emerald-100">
+                      <CheckCheck className="size-3.5" />
+                      Duyệt khớp chuẩn hóa ({candidates.length})
+                    </button>
+                  </div>
+                )}
+                <div key={activeFilter} role="region" aria-label={title} tabIndex={0}
+                  className="max-h-[min(48vh,480px)] overflow-y-auto divide-y divide-slate-200 border-t border-slate-200">
+                  {visible.map(field => (
+                    <FieldRow key={field.fieldVerificationId || field.fieldKey}
+                      field={field} draft={drafts[field.fieldKey]}
+                      dirty={dirtyKeys.has(field.fieldKey)}
+                      readOnly={readOnly} saving={saving} onJumpToField={onJumpToField}
+                      updateDraft={updateDraft} />
+                  ))}
+                </div>
+              </>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}
+
+function FieldRow({ field, draft, dirty, readOnly, saving, onJumpToField, updateDraft }) {
+  if (!draft) return null;
+  const reason = !isVerified(field) && reviewReason(field);
+  const badge =
+    STATUS_BADGE[draft.verificationStatus] || STATUS_BADGE.UNVERIFIED;
+  const pct =
+    typeof field.confidence === "number"
+      ? Math.round(
+          field.confidence <= 1 ? field.confidence * 100 : field.confidence
+        )
+      : null;
+
+  return (
+    <div
+      className="bg-white p-3 flex flex-col gap-1.5 scroll-mt-32"
+    >
+      {/* Row Header */}
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[12px] font-semibold text-slate-900">
+              {field.fieldLabel || field.fieldKey}
             </span>
+            {pct !== null && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px] tabular-nums">
+                {pct}%
+              </span>
+            )}
           </div>
-          <p className="text-[11px] text-slate-500 mt-0.5">
-            Gốc AI (raw) → Chuẩn hóa (normalized) → Cán bộ duyệt (verified). Bấm số trang để nhảy thẳng tới PDF.
-          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {!readOnly && (
-            <>
-              <button
-                type="button"
-                onClick={handleAcceptAllNormalized}
-                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[11px] font-semibold transition-colors"
-              >
-                <CheckCheck className="size-3.5" />
-                <span>Duyệt khớp chuẩn hóa</span>
-              </button>
-              <button
-                type="button"
-                disabled={saving || dirtyDecisions.length === 0}
-                onClick={handleSubmit}
-                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-sky-700 hover:bg-sky-800 text-white text-[11px] font-semibold transition-colors disabled:opacity-45"
-              >
-                <Save className="size-3.5" />
-                <span>
-                  {saving
-                    ? "Đang lưu..."
-                    : `Lưu xác minh (${dirtyDecisions.length})`}
-                </span>
-              </button>
-            </>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <span
+            className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badge.cls}`}
+          >
+            {dirty ? `${badge.label} · chưa lưu` : reason || badge.label}
+          </span>
+          {field.pageNumber > 0 && (
+            <button
+              type="button"
+              onClick={() => onJumpToField?.(field)}
+              title={`Mở tài liệu tại Trang ${field.pageNumber}`}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 text-[10px] font-semibold transition-colors"
+            >
+              <Eye className="size-3" />
+              <span>Tr.{field.pageNumber} →</span>
+            </button>
           )}
         </div>
       </div>
 
-      {/* Filter pills by docType */}
-      {docTypesPresent.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setDocFilter("ALL")}
-            className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
-              docFilter === "ALL"
-                ? "bg-slate-900 text-white"
-                : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-            }`}
-          >
-            Tất cả ({fields.length})
-          </button>
-          {docTypesPresent.map((dt) => (
-            <button
-              key={dt}
-              type="button"
-              onClick={() => setDocFilter(dt)}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors ${
-                docFilter === dt
-                  ? "bg-sky-700 text-white"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200"
-              }`}
-            >
-              {DOC_TYPE_META[dt]?.shortTitle || dt}
-            </button>
-          ))}
+      {/* 3 Layers Grid */}
+      <div className="grid grid-cols-2 gap-1.5 text-[11px]">
+        <div className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-1.5">
+          <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+            1. Gốc AI (raw)
+          </span>
+          <span className="text-slate-700 [overflow-wrap:anywhere]">
+            {field.rawValue ?? "—"}
+          </span>
         </div>
-      )}
+        <div className="rounded-lg bg-sky-50/50 border border-sky-100 px-2.5 py-1.5">
+          <span className="block text-[10px] font-semibold uppercase tracking-wide text-sky-600">
+            2. Chuẩn hóa (normalized)
+          </span>
+          <span className="text-slate-900 font-medium [overflow-wrap:anywhere]">
+            {field.normalizedValue ?? "—"}
+          </span>
+        </div>
+      </div>
 
-      {/* Field rows (compact card-table layout tailored for left review column) */}
-      <div className="flex flex-col gap-2.5">
-        {visibleFields.map((field) => {
-          const draft = drafts[field.fieldKey] || {
-            verifiedValue: field.verifiedValue ?? field.normalizedValue ?? "",
-            verificationStatus: field.verificationStatus || "UNVERIFIED",
-          };
-          const badge =
-            STATUS_BADGE[draft.verificationStatus] || STATUS_BADGE.UNVERIFIED;
-          const pct =
-            typeof field.confidence === "number"
-              ? Math.round(
-                  field.confidence <= 1 ? field.confidence * 100 : field.confidence
-                )
-              : null;
+      {/* Layer 3: Reviewer Verified Value */}
+      <div className="flex flex-col gap-1.5 pt-1">
+        <div className="flex items-center justify-between text-[10px]">
+          <span className="font-semibold uppercase tracking-wide text-emerald-700 inline-flex items-center gap-1">
+            <ShieldCheck className="size-3" />
+            3. Cán bộ xác minh (verified)
+          </span>
+          {field.verifiedBy && (
+            <span className="text-slate-400">
+              Bởi <strong>{field.verifiedBy}</strong>
+            </span>
+          )}
+        </div>
 
-          return (
-            <div
-              key={field.fieldVerificationId || field.fieldKey}
-              className="rounded-xl border border-slate-200 bg-white p-3 flex flex-col gap-2 hover:border-sky-300 transition-colors"
-            >
-              {/* Row Header */}
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[12px] font-semibold text-slate-900">
-                      {field.fieldLabel || field.fieldKey}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400">
-                      {field.fieldKey.split("@")[0]}
-                    </span>
-                    {pct !== null && (
-                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px] tabular-nums">
-                        {pct}%
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span
-                    className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${badge.cls}`}
-                  >
-                    {badge.label}
-                  </span>
-                  {field.pageNumber > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => onJumpToField?.(field)}
-                      title={`Mở tài liệu tại Trang ${field.pageNumber}`}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-700 text-[10px] font-semibold transition-colors"
-                    >
-                      <Eye className="size-3" />
-                      <span>Tr.{field.pageNumber} →</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* 3 Layers Grid */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
-                <div className="rounded-lg bg-slate-50 border border-slate-100 px-2.5 py-1.5">
-                  <span className="block text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                    1. Gốc AI (raw)
-                  </span>
-                  <span className="text-slate-700 break-words">
-                    {field.rawValue || "—"}
-                  </span>
-                </div>
-                <div className="rounded-lg bg-sky-50/50 border border-sky-100 px-2.5 py-1.5">
-                  <span className="block text-[10px] font-semibold uppercase tracking-wide text-sky-600">
-                    2. Chuẩn hóa (normalized)
-                  </span>
-                  <span className="text-slate-900 font-medium break-words">
-                    {field.normalizedValue || "—"}
-                  </span>
-                </div>
-              </div>
-
-              {/* Layer 3: Reviewer Verified Value */}
-              <div className="flex flex-col gap-1.5 pt-1">
-                <div className="flex items-center justify-between text-[10px]">
-                  <span className="font-semibold uppercase tracking-wide text-emerald-700 inline-flex items-center gap-1">
-                    <ShieldCheck className="size-3" />
-                    3. Cán bộ xác minh (verified)
-                  </span>
-                  {field.verifiedBy && (
-                    <span className="text-slate-400">
-                      Bởi <strong>{field.verifiedBy}</strong>
-                    </span>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="text"
-                    disabled={readOnly}
-                    value={draft.verifiedValue}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      const normalized = field.normalizedValue ?? "";
-                      updateDraft(field.fieldKey, {
-                        verifiedValue: val,
-                        verificationStatus:
-                          val !== normalized ? "MODIFIED" : "VERIFIED",
-                      });
-                    }}
-                    placeholder="Nhập giá trị xác minh..."
-                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-[12px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 disabled:bg-slate-50"
-                  />
-                  {!readOnly && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={!draft.verifiedValue.trim()}
-                        title="Xác nhận khớp (VERIFIED)"
-                        onClick={() =>
-                          updateDraft(field.fieldKey, {
-                            verifiedValue:
-                              draft.verifiedValue ||
-                              field.normalizedValue ||
-                              field.rawValue ||
-                              "",
-                            verificationStatus:
-                              (draft.verifiedValue || "") !==
-                              (field.normalizedValue ?? "")
-                                ? "MODIFIED"
-                                : "VERIFIED",
-                          })
-                        }
-                        className={`h-8 px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
-                          draft.verificationStatus === "VERIFIED" ||
-                          draft.verificationStatus === "MODIFIED"
-                            ? "bg-emerald-600 border-emerald-600 text-white"
-                            : "bg-white border-slate-200 text-emerald-700 hover:bg-emerald-50"
-                        }`}
-                      >
-                        <CheckCircle2 className="size-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        title="Từ chối giá trị (REJECTED)"
-                        onClick={() =>
-                          updateDraft(field.fieldKey, {
-                            verificationStatus: "REJECTED",
-                          })
-                        }
-                        className={`h-8 px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
-                          draft.verificationStatus === "REJECTED"
-                            ? "bg-rose-600 border-rose-600 text-white"
-                            : "bg-white border-slate-200 text-rose-600 hover:bg-rose-50"
-                        }`}
-                      >
-                        <XCircle className="size-3.5" />
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            </div>
-          );
-        })}
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            aria-label={field.fieldLabel || field.fieldKey}
+            disabled={readOnly || saving}
+            value={draft.verifiedValue}
+            onChange={(e) => {
+              const val = e.target.value;
+              const normalized = field.normalizedValue ?? "";
+              updateDraft(field.fieldKey, {
+                edited: true,
+                verifiedValue: val,
+                verificationStatus:
+                  !val.trim() ? "UNVERIFIED" : val !== normalized ? "MODIFIED" : "VERIFIED",
+              });
+            }}
+            placeholder="Nhập giá trị xác minh..."
+            className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-200 bg-white text-[12px] text-slate-900 focus:outline-none focus:ring-2 focus:ring-sky-500/20 focus:border-sky-500 disabled:bg-slate-50"
+          />
+          {!readOnly && (
+            <>
+              {(dirty || draft.edited) && (
+                <button type="button" disabled={saving}
+                  aria-label={`Hoàn tác ${field.fieldLabel || field.fieldKey}`}
+                  title="Khôi phục giá trị trước khi sửa"
+                  onClick={() => updateDraft(field.fieldKey, {
+                    edited: false,
+                    verifiedValue: field.verifiedValue ?? field.normalizedValue ?? "",
+                    verificationStatus: field.verificationStatus || "UNVERIFIED",
+                  })}
+                  className="p-2 rounded-lg text-slate-600 hover:bg-slate-100">
+                  <Undo2 className="size-3.5" />
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={`Xác nhận ${field.fieldLabel || field.fieldKey}`}
+                disabled={saving || !String(draft.verifiedValue).trim()}
+                title="Xác nhận khớp (VERIFIED)"
+                onClick={() =>
+                  updateDraft(field.fieldKey, {
+                    verificationStatus: draft.verifiedValue === field.normalizedValue ? "VERIFIED" : "MODIFIED",
+                  })
+                }
+                className={`h-8 px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                  draft.verificationStatus === "VERIFIED" ||
+                  draft.verificationStatus === "MODIFIED"
+                    ? "bg-emerald-600 border-emerald-600 text-white"
+                    : "bg-white border-slate-200 text-emerald-700 hover:bg-emerald-50"
+                }`}
+              >
+                <CheckCircle2 className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={saving}
+                aria-label={`Từ chối ${field.fieldLabel || field.fieldKey}`}
+                title="Từ chối giá trị (REJECTED)"
+                onClick={() =>
+                  updateDraft(field.fieldKey, {
+                    verificationStatus: "REJECTED",
+                  })
+                }
+                className={`h-8 px-2 rounded-lg border text-[11px] font-semibold inline-flex items-center gap-1 transition-colors ${
+                  draft.verificationStatus === "REJECTED"
+                    ? "bg-rose-600 border-rose-600 text-white"
+                    : "bg-white border-slate-200 text-rose-600 hover:bg-rose-50"
+                }`}
+              >
+                <XCircle className="size-3.5" />
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

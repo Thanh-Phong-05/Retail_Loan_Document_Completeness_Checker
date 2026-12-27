@@ -36,3 +36,22 @@ python -B -X utf8 docs/test-dataset/verify_demo.py --pdf
 ```
 
 Hai lệnh chỉ đọc bộ mẫu. Chúng không chạy OCR, không thay đổi đáp án và không xác nhận nghiệm thu hệ thống.
+
+## Gói mẫu và mốc kiểm tra
+
+Dùng `DEMO_11_Manifest.json` làm danh mục gói Sprint 6 #4. Đối chiếu nhãn kịch bản tại đúng bước được nêu trong `check_at`. Trường `export_phase` xác định phiên bản và thời điểm xuất. Hãy giữ phản hồi HTTP hoặc nhật ký bổ sung khi chính điều kiện kiểm tra làm cho API từ chối xuất.
+
+| Hồ sơ | Điều cần chứng minh | Tài liệu đối chiếu |
+|---|---|---|
+| 01 | Đủ bốn nhóm tài liệu, cán bộ xác minh các trường và chấp nhận tài liệu, bản chụp đã niêm phong | Xác nhận hoàn tất, đối chiếu nhật ký sau HTTP 202 |
+| 02–03 | Thiếu mặt sau CCCD hoặc thiếu riêng kỳ 08/2026 | Trạng thái INCOMPLETE. Niêm phong vẫn có thể thành công khi hồ sơ còn thiếu chứng từ. |
+| 04 | Hai tệp CCCD mờ, sao kê đủ ba kỳ | Kiểm kê cả JPG và PDF, yêu cầu xem lại CCCD |
+| 05 | Trang 2 không xác định cần rà soát | REVIEW_NEEDED trước quyết định, INCOMPLETE sau khi từ chối tệp |
+| 06 | Chặn PDF sai định dạng. Kiểm thử riêng nhánh máy quét từ chối | BLOCKED và QUARANTINED là hai trạng thái khác nhau. Cả hai phải chặn xuất lô thiếu. ZIP chỉ được lấy từ lần nộp sạch tiếp theo. |
+| 07 | Hai phiên ghi cùng trường và revision | 200 rồi 409 VERSION_CONFLICT. Đọc lại trước khi thử tiếp. |
+| 08 | Người tạo bị chặn tự duyệt | 403 khi tự duyệt, lưu quyết định của người thứ hai và đối chiếu ngoại lệ trong ZIP |
+| 09 | Chính sách thay đổi làm mất hiệu lực | Chỉ dùng ZIP cũ làm lịch sử. Kiểm tra chặn cả xác nhận và xuất khi STALE. Mở lại không tự khôi phục khả năng bàn giao. |
+| 10 | AI gián đoạn, vẫn xem và thao tác thủ công | Ghi nhận cảnh báo và số phút tăng thêm. Hai tệp CCCD mờ vẫn cần bổ sung. |
+| 11 | Đọc ngoại tuyến bản đã niêm phong của 01 | Đối chiếu cùng mã bản chụp, SHA-256 bản chụp và từng tệp trong manifest. Mã xuất có thể khác. |
+
+Các mã DEMO tại đây là mã gói dữ liệu. Trang 16 RFP còn yêu cầu trình diễn ngữ cảnh chưa rõ, chứng từ thay thế, trùng sao kê, tài liệu hỗn hợp, thay trang, thay manifest và các tình huống khác. Đối chiếu theo nội dung khi dùng Live_Demo_11_Scenarios_Runbook.md vì số thứ tự giữa hai danh mục khác nhau.

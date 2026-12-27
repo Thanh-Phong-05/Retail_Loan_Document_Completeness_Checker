@@ -15,6 +15,10 @@ import com.example.retail_loan_document_completeness_checker.repositories.Except
 import com.example.retail_loan_document_completeness_checker.repositories.ExtractedFieldVerificationRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.beans.factory.ObjectProvider;
@@ -49,6 +53,7 @@ class DatabaseConfirmReviewFactsSourceTests {
         doc2.setReviewerDecision("ACCEPTED");
         version.addDocument(doc1);
         version.addDocument(doc2);
+        addAccepted(version, DocType.LABOR_CONTRACT, DocType.LOAN_APPLICATION);
         stubCurrent(application, version);
 
         ExtractedFieldVerification field = new ExtractedFieldVerification();
@@ -106,6 +111,7 @@ class DatabaseConfirmReviewFactsSourceTests {
         doc.setReviewerOverrideDocType(DocType.NATIONAL_ID);
         doc.setReviewerDecision("ACCEPTED");
         version.addDocument(doc);
+        addAccepted(version, DocType.LABOR_CONTRACT, DocType.BANK_STATEMENT, DocType.LOAN_APPLICATION);
         stubCurrent(application, version);
 
         ExtractedFieldVerification field = new ExtractedFieldVerification();
@@ -230,6 +236,75 @@ class DatabaseConfirmReviewFactsSourceTests {
                 new DatabaseConfirmReviewFactsSource(applicationRepository, dossierVersionRepository);
 
         assertThat(source.read("MISSING", 1L)).isNull();
+    }
+
+    @ParameterizedTest
+    @EnumSource(value = DocType.class, names = {"NATIONAL_ID", "LABOR_CONTRACT", "BANK_STATEMENT", "LOAN_APPLICATION"})
+    void blocksMissingGroupEvenWithAllSubmittedDocumentsApproved(DocType missing) {
+        Application app = application("APP-MISSING");
+        DossierVersion version = version(app, 1);
+        for (DocType type : List.of(DocType.NATIONAL_ID, DocType.LABOR_CONTRACT,
+                DocType.BANK_STATEMENT, DocType.LOAN_APPLICATION)) {
+            if (type != missing) addAccepted(version, type);
+        }
+        assertBlocked(app, version, missing.name());
+    }
+
+    @Test
+    void overrideCreatingDuplicateGroupDoesNotSatisfyContract() {
+        Application app = application("APP-DUPLICATE");
+        DossierVersion version = fullVersion(app);
+        version.getDocuments().stream().filter(d -> d.getDocType() == DocType.LABOR_CONTRACT)
+                .findFirst().orElseThrow().setReviewerOverrideDocType(DocType.BANK_STATEMENT);
+        assertBlocked(app, version, "LABOR_CONTRACT");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"  ", "UNKNOWN", " unknown ", "AUTO_LOAN"})
+    void blocksUnresolvedProduct(String product) {
+        Application app = application("APP-PRODUCT");
+        app.setProductType(product);
+        assertBlocked(app, fullVersion(app), "sản phẩm");
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"  ", "UNKNOWN", " unknown "})
+    void blocksUnresolvedApplicant(String name) {
+        Application app = application("APP-NAME");
+        app.setApplicantName(name);
+        assertBlocked(app, fullVersion(app), "người nộp");
+    }
+
+    private void assertBlocked(Application app, DossierVersion version, String reason) {
+        stubCurrent(app, version);
+        var source = new DatabaseConfirmReviewFactsSource(applicationRepository, dossierVersionRepository);
+        var facts = source.read(app.getApplicationId(), 1L);
+        var versions = new ConfirmEligibilityService.VersionFacts(app.getApplicationId(), 1L, 1L, 1L);
+        // Isolate checklist failures from the independent verification and sealing gates.
+        var s = facts.snapshot();
+        var sealed = new ConfirmEligibilityService.SnapshotFacts(s.applicationId(), s.dossierVersion(),
+                s.manifestHash(), s.contextVersion(), s.importTime(), s.asOf(), s.evidenceValidUntil(),
+                s.manifestProcessingComplete(), true, true, s.noKnownSourceChange());
+        assertThat(eligibilityService.evaluate(versions, sealed, facts.checklist()))
+                .isEqualTo(ConfirmEligibilityService.Decision.NOT_ELIGIBLE);
+        assertThat(eligibilityService.explainNotEligible(versions, sealed, facts.checklist())).contains(reason);
+    }
+
+    private static DossierVersion fullVersion(Application app) {
+        DossierVersion version = version(app, 1);
+        addAccepted(version, DocType.NATIONAL_ID, DocType.LABOR_CONTRACT,
+                DocType.BANK_STATEMENT, DocType.LOAN_APPLICATION);
+        return version;
+    }
+
+    private static void addAccepted(DossierVersion version, DocType... types) {
+        for (DocType type : types) {
+            DocumentFile doc = document("FILE-" + type, type, DocStatus.VALID);
+            doc.setReviewerDecision("ACCEPTED");
+            version.addDocument(doc);
+        }
     }
 
     private void stubCurrent(Application application, DossierVersion version) {

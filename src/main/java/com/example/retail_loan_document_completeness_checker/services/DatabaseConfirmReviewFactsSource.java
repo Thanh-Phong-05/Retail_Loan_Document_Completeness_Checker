@@ -26,8 +26,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 
 @Service
@@ -140,17 +142,27 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
         Instant validUntil = importTime.plus(Duration.ofDays(30));
 
         List<ConfirmEligibilityService.RequirementFact> requirements = new ArrayList<>();
-        if (documents == null || documents.isEmpty()) {
-            requirements.add(new ConfirmEligibilityService.RequirementFact(
-                    "DOSSIER_DOCUMENTS",
-                    ConfirmEligibilityService.Applicability.APPLICABLE,
-                    null,
-                    ConfirmEligibilityService.EvidenceState.MISSING,
-                    List.of(),
-                    ConfirmEligibilityService.ExceptionState.NONE
-            ));
+        // Missing input is a known business blocker (409), even after a valid seal.
+        if (!SalariedLoanChecklist.PRODUCT.equals(application.getProductType())) {
+            requirements.add(missing("CONTEXT_PRODUCT_TYPE"));
         } else {
+            var missingTypes = EnumSet.copyOf(SalariedLoanChecklist.REQUIRED);
+            if (documents != null) {
+                for (DocumentFile document : documents) {
+                    if (document != null) missingTypes.remove(SalariedLoanChecklist.effectiveType(document));
+                }
+            }
+            missingTypes.forEach(type -> requirements.add(missing(type.name())));
+        }
+        String applicant = application.getApplicantName();
+        if (applicant == null || applicant.isBlank() || "UNKNOWN".equalsIgnoreCase(applicant.strip())) {
+            requirements.add(missing("CONTEXT_APPLICANT_NAME"));
+        }
+
+        // Every submitted file still needs its own classification and reviewer decision.
+        if (documents != null) {
             documents.stream()
+                    .filter(Objects::nonNull)
                     .sorted(Comparator.comparing(DocumentFile::getFileId, Comparator.nullsLast(String::compareTo)))
                     .map(this::toRequirementFact)
                     .forEach(requirements::add);
@@ -249,13 +261,17 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
                 && LenderContextResolver.sameLender(appLender, f.getLenderId()));
     }
 
+    private static ConfirmEligibilityService.RequirementFact missing(String id) {
+        return new ConfirmEligibilityService.RequirementFact(id, ConfirmEligibilityService.Applicability.APPLICABLE,
+                null, ConfirmEligibilityService.EvidenceState.MISSING, List.of(),
+                ConfirmEligibilityService.ExceptionState.NONE);
+    }
+
     private static boolean isManuallyAccepted(DocumentFile document) {
         if (document == null) {
             return false;
         }
-        DocType effectiveType = document.getReviewerOverrideDocType() != null
-                ? document.getReviewerOverrideDocType()
-                : document.getDocType();
+        DocType effectiveType = SalariedLoanChecklist.effectiveType(document);
         boolean classified = effectiveType != null && effectiveType != DocType.UNKNOWN;
         boolean reviewerAccepted = "ACCEPTED".equalsIgnoreCase(document.getReviewerDecision());
         boolean hasFileId = document.getFileId() != null && !document.getFileId().isBlank();
@@ -263,9 +279,7 @@ public class DatabaseConfirmReviewFactsSource implements ConfirmReviewFactsSourc
     }
 
     private ConfirmEligibilityService.RequirementFact toRequirementFact(DocumentFile document) {
-        DocType effectiveType = document.getReviewerOverrideDocType() != null
-                ? document.getReviewerOverrideDocType()
-                : document.getDocType();
+        DocType effectiveType = SalariedLoanChecklist.effectiveType(document);
         boolean classified = effectiveType != null && effectiveType != DocType.UNKNOWN;
         boolean reviewerRejected = "REJECTED".equalsIgnoreCase(document.getReviewerDecision());
 

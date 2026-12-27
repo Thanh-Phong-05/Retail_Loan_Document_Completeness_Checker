@@ -17,6 +17,10 @@ Mã băm nội bộ hỗ trợ đối chiếu toàn vẹn. Đối chiếu thêm 
 
 Chạy migration V6 sau V5 trên cơ sở dữ liệu đã có bảng. V6 thêm ba cột cho phép NULL. Không gán lại chính sách, trang hay quyết định cho hồ sơ lịch sử.
 
+Chạy tiếp [V7](../../database/scripts/V7_ManifestPolicyVersion.sql) trước khi bật `validate`. Cột `manifest_policy_version_hash` lưu SHA-256 của riêng `policyVersion` do manifest khai báo sau khi bỏ khoảng trắng hai đầu. Các phiên bản cũ và lô tải trực tiếp giữ NULL. Bản niêm phong mới có thêm giá trị này khi có khai báo. Chính sách xuất và mã yêu cầu vẫn lấy từ cấu hình của bên cho vay.
+
+Khi nhập lại sau bàn giao, nếu hai khai báo khác nhau, hệ thống ghi `POLICY_VERSION_CHANGED` và yêu cầu rà soát toàn bộ, kể cả khi tệp cũng thay đổi. Khi thiếu khai báo cũ, không suy diễn chính sách từ nhật ký. Với cùng tập nội dung và ngữ cảnh, lần nhập lại tạo phiên bản manifest mới và ghi `MANIFEST_CHANGED`.
+
 Backend đọc `app.evidence-export.policy-binding` qua cấu hình Spring. Với Docker Compose, đặt `APP_EVIDENCE_EXPORT_POLICY_BINDING` trong môi trường backend. Chỉ dùng mã đã được đơn vị cho vay xác nhận. Cấu hình hiện hỗ trợ một cặp ngân hàng và sản phẩm, mỗi nhóm tài liệu có một mã yêu cầu riêng. Chuỗi sau chỉ dùng ở môi trường thử tách biệt.
 
 ```text

@@ -195,6 +195,16 @@ public class DossierPersistenceService {
             List<StoredFile> storedFiles,
             IntakeInventory inventory
     ) {
+        return saveUpload(request, storedFiles, inventory, null);
+    }
+
+    @Transactional
+    public DossierResponse saveUpload(
+            UploadDossierRequest request,
+            List<StoredFile> storedFiles,
+            IntakeInventory inventory,
+            String manifestPolicyVersion
+    ) {
         String currentLenderId = lenderContextResolver.resolveCurrentLenderId();
 
         Optional<Application> existing =
@@ -254,23 +264,30 @@ public class DossierPersistenceService {
 
         Instant now = Instant.now();
 
+        String declaredPolicyHash = manifestPolicyVersion == null ? null
+                : DossierSnapshotService.sha256(manifestPolicyVersion.strip());
+        boolean contextChanged = !java.util.Objects.equals(application.getProductType(), request.productType())
+                || !java.util.Objects.equals(application.getApplicantName(), request.applicantName());
         application.setProductType(request.productType());
         application.setApplicantName(request.applicantName());
         application.setSubmissionDate(LocalDate.now());
         application.setAiAutoApproveBlocked(Boolean.TRUE);
 
-        int nextVersion = dossierVersionRepository
+        Optional<DossierVersion> previousVersion = dossierVersionRepository
                 .findFirstByApplicationApplicationIdOrderByVersionNumberDesc(
                         request.applicationId()
-                )
-                .map(version -> version.getVersionNumber() + 1)
-                .orElse(1);
+                );
+        int nextVersion = previousVersion.map(version -> version.getVersionNumber() + 1).orElse(1);
 
         List<String> inferredAffectedDocs = List.of();
         String staleDetail = null;
 
         if (markStale) {
-            inferredAffectedDocs = inferAffectedDocumentTypes(storedFiles);
+            StaleReasonCode reason = staleReasonForUpload(previousVersion.orElse(null), storedFiles,
+                    declaredPolicyHash, contextChanged);
+            if (reason == StaleReasonCode.FILE_ADDED_OR_REPLACED) {
+                inferredAffectedDocs = inferAffectedDocumentTypes(storedFiles);
+            }
 
             if (pendingReopen) {
                 // An empty set means every document needs review.
@@ -287,12 +304,17 @@ public class DossierPersistenceService {
                 ).distinct().toList();
             }
 
-            staleDetail = "Hồ sơ có chứng từ thay thế/bổ sung mới ở phiên bản v"
-                    + nextVersion
-                    + " sau khi đã chốt READY_FOR_CREDIT_REVIEW.";
+            staleDetail = switch (reason) {
+                case POLICY_VERSION_CHANGED -> "Phiên bản chính sách khai báo trong manifest thay đổi. "
+                        + "Cần kiểm tra lại toàn bộ hồ sơ v" + nextVersion + " theo chính sách có hiệu lực.";
+                case CONTEXT_CHANGED -> "Thông tin người nộp hoặc sản phẩm trong manifest đã thay đổi ở v" + nextVersion + ".";
+                case MANIFEST_CHANGED -> "Đã nhập lại manifest ở v" + nextVersion + ". Cần đối chiếu lại danh mục hồ sơ.";
+                default -> "Hồ sơ có chứng từ thay thế/bổ sung mới ở phiên bản v"
+                        + nextVersion + " sau khi đã chốt READY_FOR_CREDIT_REVIEW.";
+            };
 
             application.setCompletenessStatus(CompletenessStatus.STALE);
-            application.setStaleReasonCode(StaleReasonCode.FILE_ADDED_OR_REPLACED);
+            application.setStaleReasonCode(reason);
             application.setStaleReasonDetail(staleDetail);
             application.setStaleAt(now);
             application.setAffectedDocumentTypes(
@@ -308,6 +330,7 @@ public class DossierPersistenceService {
         dossierVersion.setVersionNumber(nextVersion);
         dossierVersion.setCreatedAt(now);
         dossierVersion.setIntakeInventory(inventory);
+        dossierVersion.setManifestPolicyVersionHash(declaredPolicyHash);
         dossierVersion.setUploadRequestId(requestId);
         if (EvidencePolicy.read(evidencePolicy, application).version() != null) {
             dossierVersion.setEvidencePolicy(evidencePolicy);
@@ -837,9 +860,7 @@ public class DossierPersistenceService {
         Map<DocType, DocStatus> statusByType = new LinkedHashMap<>();
 
         for (DocumentFile doc : documents) {
-            DocType effectiveType = doc.getReviewerOverrideDocType() != null
-                    ? doc.getReviewerOverrideDocType()
-                    : doc.getDocType();
+            DocType effectiveType = SalariedLoanChecklist.effectiveType(doc);
 
             if (effectiveType == null || effectiveType == DocType.UNKNOWN) {
                 continue;
@@ -857,12 +878,7 @@ public class DossierPersistenceService {
             }
         }
 
-        for (DocType req : Set.of(
-                DocType.NATIONAL_ID,
-                DocType.LABOR_CONTRACT,
-                DocType.BANK_STATEMENT,
-                DocType.LOAN_APPLICATION
-        )) {
+        for (DocType req : SalariedLoanChecklist.REQUIRED) {
             if (!statusByType.containsKey(req)) {
                 return CompletenessStatus.INCOMPLETE;
             }
@@ -1068,6 +1084,24 @@ public class DossierPersistenceService {
         );
     }
 
+    private static StaleReasonCode staleReasonForUpload(DossierVersion previous, List<StoredFile> files,
+                                                        String declaredPolicyHash, boolean contextChanged) {
+        if (declaredPolicyHash == null || previous == null) {
+            return StaleReasonCode.FILE_ADDED_OR_REPLACED;
+        }
+        // A policy or context change requires a full review even when files also changed.
+        String priorPolicy = previous.getManifestPolicyVersionHash();
+        if (priorPolicy != null && !priorPolicy.equals(declaredPolicyHash)) {
+            return StaleReasonCode.POLICY_VERSION_CHANGED;
+        }
+        if (contextChanged) return StaleReasonCode.CONTEXT_CHANGED;
+        // Ignore multipart order and generated IDs, but retain repeated file hashes.
+        var oldHashes = previous.getDocuments().stream().map(DocumentFile::getFileHashSha256)
+                .sorted(Comparator.nullsLast(String::compareTo)).toList();
+        var newHashes = files.stream().map(StoredFile::sha256).sorted().toList();
+        return oldHashes.equals(newHashes) ? StaleReasonCode.MANIFEST_CHANGED : StaleReasonCode.FILE_ADDED_OR_REPLACED;
+    }
+
     private void recordAutoStaleOnUpload(
             Application application,
             int nextVersion,
@@ -1083,7 +1117,7 @@ public class DossierPersistenceService {
                 : null;
 
         if (staleService != null) {
-            staleService.triggerFileAddedOrReplacedOnLockedApplication(
+            staleService.recordStaleUploadOnLockedApplication(
                     application,
                     nextVersion,
                     affectedDocs,
@@ -1127,7 +1161,7 @@ public class DossierPersistenceService {
                 );
                 preservedReady.setNote(
                         "Bản ghi bất biến của quyết định READY_FOR_CREDIT_REVIEW "
-                                + "trước khi khách hàng nộp thay thế chứng từ."
+                                + "trước khi tiếp nhận phiên bản hồ sơ mới."
                 );
                 preservedReady.setDecidedAt(now.minusSeconds(1));
 
@@ -1145,7 +1179,7 @@ public class DossierPersistenceService {
             staleRecord.setDecisionStatus(CompletenessStatus.STALE);
             staleRecord.setDecidedBy("system");
             staleRecord.setReviewerName("Hệ thống kiểm soát thay đổi");
-            staleRecord.setStaleReasonCode(StaleReasonCode.FILE_ADDED_OR_REPLACED);
+            staleRecord.setStaleReasonCode(application.getStaleReasonCode());
             staleRecord.setAffectedDocumentTypes(affectedCsv);
             staleRecord.setNote(staleDetail);
             staleRecord.setPreviousDecisionId(previousDecisionId);
@@ -1165,7 +1199,7 @@ public class DossierPersistenceService {
                         + " | before=" + previousStatus
                         + " | after=STALE"
                         + " | staleReasonCode="
-                        + StaleReasonCode.FILE_ADDED_OR_REPLACED.name()
+                        + application.getStaleReasonCode().name()
                         + " | affectedDocumentTypes="
                         + (affectedCsv == null ? "ALL" : affectedCsv)
                         + " | staleAt=" + now

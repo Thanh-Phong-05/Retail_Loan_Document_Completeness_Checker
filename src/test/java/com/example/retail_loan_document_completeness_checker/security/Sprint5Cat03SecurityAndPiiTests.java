@@ -702,7 +702,7 @@ class Sprint5Cat03SecurityAndPiiTests {
 
         DossierResponse response = mock(DossierResponse.class);
         when(response.applicationId()).thenReturn("APP-PII-29");
-        when(dossierService.upload(any(), any())).thenReturn(response);
+        when(dossierService.upload(any(), any(), org.mockito.ArgumentMatchers.eq("v1.0"))).thenReturn(response);
         when(appRepo.findById("APP-PII-29"))
                 .thenReturn(Optional.of(app("APP-PII-29", "LENDER_DEFAULT", CompletenessStatus.REVIEW_NEEDED, "079099001234")));
 
