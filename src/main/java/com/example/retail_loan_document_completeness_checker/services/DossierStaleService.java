@@ -329,7 +329,7 @@ public class DossierStaleService {
     }
 
     @Transactional
-    public void triggerFileAddedOrReplacedOnLockedApplication(
+    public void recordStaleUploadOnLockedApplication(
             Application application,
             int nextVersion,
             List<String> affectedDocumentTypes,
@@ -365,7 +365,7 @@ public class DossierStaleService {
         staleRecord.setDecisionStatus(CompletenessStatus.STALE);
         staleRecord.setDecidedBy("system");
         staleRecord.setReviewerName("Hệ thống kiểm soát thay đổi");
-        staleRecord.setStaleReasonCode(StaleReasonCode.FILE_ADDED_OR_REPLACED);
+        staleRecord.setStaleReasonCode(application.getStaleReasonCode());
         staleRecord.setAffectedDocumentTypes(affectedCsv);
         staleRecord.setNote(staleDetail);
         staleRecord.setPreviousDecisionId(previousDecisionId);
@@ -379,7 +379,7 @@ public class DossierStaleService {
                 "MARKED_STALE",
                 "system",
                 "ROLE_SYSTEM",
-                StaleReasonCode.FILE_ADDED_OR_REPLACED.name(),
+                application.getStaleReasonCode().name(),
                 staleDetail,
                 now
         );
@@ -392,7 +392,7 @@ public class DossierStaleService {
                 application.getApplicationId(),
                 nextVersion,
                 previousStatus,
-                StaleReasonCode.FILE_ADDED_OR_REPLACED,
+                application.getStaleReasonCode(),
                 affectedCsv,
                 "system",
                 staleDetail,
@@ -404,7 +404,7 @@ public class DossierStaleService {
         publishCamundaStaleReopenMessageSafely(
                 application.getApplicationId(),
                 nextVersion,
-                StaleReasonCode.FILE_ADDED_OR_REPLACED,
+                application.getStaleReasonCode(),
                 affectedDocs,
                 resolvedLenderId
         );

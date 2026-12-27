@@ -139,7 +139,15 @@ public final class ConfirmEligibilityService {
                     continue;
                 }
                 if (fact.evidenceState() == EvidenceState.MISSING) {
-                    reqReasons.add("Thiếu chứng từ (" + id + ")");
+                    reqReasons.add(switch (id) {
+                        case "CONTEXT_PRODUCT_TYPE" -> "Chưa xác định được bộ chứng từ áp dụng cho sản phẩm vay";
+                        case "CONTEXT_APPLICANT_NAME" -> "Cần làm rõ họ tên người nộp hồ sơ";
+                        case "LABOR_CONTRACT" -> "Thiếu hợp đồng lao động (LABOR_CONTRACT)";
+                        case "BANK_STATEMENT" -> "Thiếu sao kê lương (BANK_STATEMENT)";
+                        case "NATIONAL_ID" -> "Thiếu CCCD/CMND (NATIONAL_ID)";
+                        case "LOAN_APPLICATION" -> "Thiếu đơn đăng ký vay (LOAN_APPLICATION)";
+                        default -> "Thiếu chứng từ (" + id + ")";
+                    });
                 } else if (fact.evidenceState() == EvidenceState.PENDING) {
                     reqReasons.add("File " + id + " đang PENDING chưa phân loại/duyệt");
                 } else if (fact.evidenceState() == EvidenceState.UNVERIFIED) {

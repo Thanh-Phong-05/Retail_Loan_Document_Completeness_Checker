@@ -390,6 +390,9 @@ public class DossierSnapshotService {
         if (version.getEvidencePolicy() != null) {
             masterPayload += ";evidencePolicyHash=" + sha256(version.getEvidencePolicy());
         }
+        if (version.getManifestPolicyVersionHash() != null) {
+            masterPayload += ";manifestPolicyVersionHash=" + version.getManifestPolicyVersionHash();
+        }
         String snapshotHash = sha256(masterPayload);
 
         return new SnapshotComputation(snapshotHash, filesHash, fieldsHash, masterPayload);

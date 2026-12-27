@@ -39,7 +39,7 @@ Sao chép từ `.env.release-v1.example` sang `.env.release-v1` tại máy tri�
 | `VITE_API_BASE_URL` | `http://localhost:8080` | Có | URL Backend cho Frontend |
 | `VITE_USE_MOCK_API` | `false` | Khuyến nghị | Đảm bảo Frontend gọi API thật, không chạy mock |
 
-> **Chính sách `JPA_DDL_AUTO`:** Giá trị `update` **chỉ** dùng khi khởi tạo DB lab sạch lần đầu. Sau khi đã chạy đầy đủ migration SQL (`V1_Create_WorkerExecutionLogs.sql` → `V6_EvidenceTraceability.sql`, `docs/db/*.sql`) và seed chuẩn trên `release/v1.0`, **bắt buộc** chuyển về `JPA_DDL_AUTO=validate` để ngăn Hibernate tự ý thay đổi schema ngoài ý muốn.
+> **Chính sách `JPA_DDL_AUTO`:** Giá trị `update` **chỉ** dùng khi khởi tạo DB lab sạch lần đầu. Sau khi đã chạy đầy đủ migration SQL (`V1_Create_WorkerExecutionLogs.sql` → `V7_ManifestPolicyVersion.sql`, `docs/db/*.sql`) và seed chuẩn trên `release/v1.0`, **bắt buộc** chuyển về `JPA_DDL_AUTO=validate` để ngăn Hibernate tự ý thay đổi schema ngoài ý muốn.
 
 ---
 
@@ -47,7 +47,7 @@ Sao chép từ `.env.release-v1.example` sang `.env.release-v1` tại máy tri�
 
 File `docker-compose.release-v1.yml` khai báo `depends_on: condition: service_healthy` theo đúng thứ tự:
 
-1. **Tầng 1 — SQL Server (`rl-v1-sqlserver`):** Khởi động trước, tạo DB `RetailLoanDB` trên volume sạch và chạy đủ migration `V1_Create_WorkerExecutionLogs.sql`, `V2_EvidenceRetention.sql`, `V3_IntakeInventory.sql`, `V4_UploadRequestId.sql`, `V5_FieldRevision.sql`, `V6_EvidenceTraceability.sql`.
+1. **Tầng 1 — SQL Server (`rl-v1-sqlserver`):** Khởi động trước, tạo DB `RetailLoanDB` trên volume sạch và chạy đủ migration `V1_Create_WorkerExecutionLogs.sql`, `V2_EvidenceRetention.sql`, `V3_IntakeInventory.sql`, `V4_UploadRequestId.sql`, `V5_FieldRevision.sql`, `V6_EvidenceTraceability.sql`, `V7_ManifestPolicyVersion.sql`.
 2. **Tầng 2 — Camunda 8.5.0:** `rl-v1-elasticsearch` → `rl-v1-zeebe` → `rl-v1-operate` & `rl-v1-tasklist`.
 3. **Tầng 3 — AI/OCR (`rl-v1-ai-service`) & ClamAV (`rl-v1-clamav`):**
    - `rl-v1-clamav` giữ volume định nghĩa virus `clamav-data` và chia sẻ network namespace với `rl-v1-backend` (`network_mode: "service:clamav"`) để `ClamAvDocumentScanner` kết nối đúng qua loopback `127.0.0.1:3310` theo đặc tả PR #51.
@@ -56,7 +56,7 @@ File `docker-compose.release-v1.yml` khai báo `depends_on: condition: service_h
 
 > **Lưu ý `dbo.WorkerExecutionLogs` (`TABLE_NOT_FOUND`):** Bảng `dbo.WorkerExecutionLogs` sử dụng tên PascalCase có dấu ngoặc kép từ `database/scripts/V1_Create_WorkerExecutionLogs.sql`. Nếu chưa chạy script này trên DB sạch trước khi diễn tập `NFR-05`, `scripts/backup_restore_reconcile.sh` sẽ báo `worker_execution_logs = TABLE_NOT_FOUND (-1 / -1 MATCH)` thay vì đếm số bản ghi thực.
 
-### [PowerShell — Windows] Khởi tạo Tầng 1, chạy migration V1→V6 & bật toàn bộ stack
+### [PowerShell — Windows] Khởi tạo Tầng 1, chạy migration V1→V7 & bật toàn bộ stack
 ```powershell
 docker compose --env-file .env.release-v1 -f docker-compose.release-v1.yml up -d sqlserver
 $env:DB_PASSWORD = "<MAT_KHAU_SA_TRONG_ENV>"
@@ -68,16 +68,18 @@ Get-Content database/scripts/V4_UploadRequestId.sql | docker exec -i rl-v1-sqlse
 Get-Content database/scripts/V5_FieldRevision.sql | docker exec -i rl-v1-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$env:DB_PASSWORD" -d RetailLoanDB -C -b
 Get-Content database/scripts/V6_EvidenceTraceability.sql | docker exec -i rl-v1-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$env:DB_PASSWORD" -d RetailLoanDB -C -b
 if ($LASTEXITCODE -ne 0) { throw "V6 migration failed" }
+Get-Content database/scripts/V7_ManifestPolicyVersion.sql | docker exec -i rl-v1-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$env:DB_PASSWORD" -d RetailLoanDB -C -b
+if ($LASTEXITCODE -ne 0) { throw "V7 migration failed" }
 docker compose --env-file .env.release-v1 -f docker-compose.release-v1.yml up -d
 ```
 
-### [Bash — Git Bash / WSL / Linux] Khởi tạo Tầng 1, chạy migration V1→V6 & bật toàn bộ stack
+### [Bash — Git Bash / WSL / Linux] Khởi tạo Tầng 1, chạy migration V1→V7 & bật toàn bộ stack
 ```bash
 export MSYS_NO_PATHCONV=1
 export DB_PASSWORD='<MAT_KHAU_SA_TRONG_ENV>'
 docker compose --env-file .env.release-v1 -f docker-compose.release-v1.yml up -d sqlserver
 docker exec -i rl-v1-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$DB_PASSWORD" -C -Q "IF DB_ID(N'RetailLoanDB') IS NULL CREATE DATABASE RetailLoanDB;"
-for f in V1_Create_WorkerExecutionLogs.sql V2_EvidenceRetention.sql V3_IntakeInventory.sql V4_UploadRequestId.sql V5_FieldRevision.sql V6_EvidenceTraceability.sql; do
+for f in V1_Create_WorkerExecutionLogs.sql V2_EvidenceRetention.sql V3_IntakeInventory.sql V4_UploadRequestId.sql V5_FieldRevision.sql V6_EvidenceTraceability.sql V7_ManifestPolicyVersion.sql; do
   docker exec -i rl-v1-sqlserver /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P "$DB_PASSWORD" -d RetailLoanDB -C -b < "database/scripts/$f" || exit 1
 done
 docker compose --env-file .env.release-v1 -f docker-compose.release-v1.yml up -d

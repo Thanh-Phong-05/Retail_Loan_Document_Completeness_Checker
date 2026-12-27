@@ -999,7 +999,7 @@ class Cat03SecurityAndPiiMaskingTest {
         DossierResponse dr = mock(DossierResponse.class);
         when(dr.applicationId()).thenReturn("APP-M1");
         when(appRepo.findById("APP-M1")).thenReturn(Optional.of(a));
-        when(dossierService.upload(any(), any())).thenReturn(dr);
+        when(dossierService.upload(any(), any(), any())).thenReturn(dr);
 
         ManifestImportController manifestController = new ManifestImportController(
                 dossierService, appRepo, auditRepo, new LenderContextResolver()

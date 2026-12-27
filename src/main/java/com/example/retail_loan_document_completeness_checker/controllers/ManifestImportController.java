@@ -141,7 +141,7 @@ public class ManifestImportController {
                 manifest.productType(),
                 manifest.applicantName()
         );
-        DossierResponse dossier = dossierService.upload(uploadRequest, files);
+        DossierResponse dossier = dossierService.upload(uploadRequest, files, manifest.policyVersion());
 
         Application app = applicationRepository.findById(dossier.applicationId()).orElse(null);
         if (app != null) {

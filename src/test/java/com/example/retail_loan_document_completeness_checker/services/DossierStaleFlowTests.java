@@ -23,6 +23,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
 import org.springframework.boot.jdbc.test.autoconfigure.AutoConfigureTestDatabase;
@@ -323,6 +324,54 @@ class DossierStaleFlowTests {
         assertThat(triggered.get().staleReasonCode()).isEqualTo(StaleReasonCode.FILE_ADDED_OR_REPLACED);
         assertThat(triggered.get().decisionHistory().get(0).lenderId()).isEqualTo(DossierStaleService.DEFAULT_LENDER_ID);
         assertThat(triggered.get().decisionHistory().get(0).decisionType()).isEqualTo(DecisionType.MARKED_STALE);
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "P1, P2, false, false, POLICY_VERSION_CHANGED",
+            "P1, P2, true,  false, POLICY_VERSION_CHANGED",
+            "P1, P1, false, true,  CONTEXT_CHANGED",
+            "P1, P1, true,  false, FILE_ADDED_OR_REPLACED",
+            "P1, P1, false, false, MANIFEST_CHANGED",
+            ",   P2, false, false, MANIFEST_CHANGED"
+    })
+    void importAfterReadyBindsReasonToVersionHistoryAndAudit(
+            String oldPolicy, String newPolicy, boolean replace, boolean changeName, StaleReasonCode expected) {
+        String id = "APP-POLICY";
+        String product = "UNSECURED_SALARIED_LOAN";
+        persistenceService.saveUpload(new UploadDossierRequest(id, product, "A"),
+                List.of(storedFile("FIRST", "1_CCCD.pdf"), statement("SECOND", "b")), null, oldPolicy);
+        Application app = applicationRepository.findById(id).orElseThrow();
+        app.setCompletenessStatus(CompletenessStatus.READY_FOR_CREDIT_REVIEW);
+        applicationRepository.saveAndFlush(app);
+        entityManager.clear();
+
+        // Reverse multipart order. Replacing B by another A must still change the inventory.
+        var result = persistenceService.saveUpload(new UploadDossierRequest(id, product, changeName ? "B" : "A"),
+                List.of(statement("THIRD", replace ? "a" : "b"), storedFile("FOURTH", "1_CCCD.pdf")), null, newPolicy);
+        entityManager.flush();
+        entityManager.clear();
+        assertThat(result.completenessStatus()).isEqualTo(CompletenessStatus.STALE);
+        assertThat(result.staleReasonCode()).isEqualTo(expected);
+        assertThat(result.reopenRequiredConfirmation()).isTrue();
+        if (expected == StaleReasonCode.POLICY_VERSION_CHANGED) {
+            assertThat(result.affectedDocumentTypes()).isEmpty();
+        }
+        var first = dossierVersionRepository.findByApplicationApplicationIdAndVersionNumber(id, 1).orElseThrow();
+        var second = dossierVersionRepository.findByApplicationApplicationIdAndVersionNumber(id, 2).orElseThrow();
+        assertThat(first.getManifestPolicyVersionHash()).isEqualTo(
+                oldPolicy == null ? null : DossierSnapshotService.sha256(oldPolicy));
+        assertThat(second.getManifestPolicyVersionHash()).isEqualTo(DossierSnapshotService.sha256(newPolicy));
+        assertThat(second.getEvidencePolicy()).isNull();
+        assertThat(staleService.getDecisionHistory(id).get(0).staleReasonCode()).isEqualTo(expected);
+        assertThat(auditLogRepository.findByApplicationApplicationIdOrderByCreatedAtAsc(id))
+                .filteredOn(a -> "DOSSIER_MARKED_STALE".equals(a.getAction()))
+                .singleElement().satisfies(a -> assertThat(a.getDetails()).contains("staleReasonCode=" + expected));
+    }
+
+    private StoredFile statement(String id, String digestDigit) {
+        return new StoredFile(id, "3_SaoKe.pdf", id + ".pdf", Path.of("uploads", id + ".pdf"),
+                "application/pdf", 1024, digestDigit.repeat(64));
     }
 
     private StoredFile storedFile(String id, String originalFileName) {

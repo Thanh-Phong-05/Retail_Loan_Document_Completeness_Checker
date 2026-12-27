@@ -1277,7 +1277,7 @@ export default function ReviewWorkspacePage() {
         {/* Main 2-Column Review Workspace (minmax(0,1fr) prevents right-edge overflow on laptops) */}
         <div className="grid grid-cols-1 lg:grid-cols-[400px_minmax(0,1fr)] xl:grid-cols-[440px_minmax(0,1fr)] gap-5 items-stretch min-w-0">
           {/* Left Review Column with 3 Sprint 4 Tabs */}
-          <section className="min-w-0 bg-white border border-[#E2E8F0] rounded-[12px] flex flex-col justify-between overflow-hidden">
+          <section className="min-w-0 bg-white border border-[#E2E8F0] rounded-[12px] flex flex-col justify-between overflow-clip">
             <div>
               {/* Sprint 4 Tab Switcher: Checklist | 3-Layer Table | Maker-Checker Governance */}
               <div className="grid grid-cols-3 border-b border-slate-200 bg-slate-50/80 p-1.5 gap-1">
@@ -1317,7 +1317,7 @@ export default function ReviewWorkspacePage() {
                 </button>
               </div>
 
-              {activeLeftTab === "three-layer" && (
+              <div hidden={activeLeftTab !== "three-layer"}>
                 <ThreeLayerVerificationTable
                   key={JSON.stringify([applicationId, dossier.version])}
                   fields={extractedFields}
@@ -1328,7 +1328,7 @@ export default function ReviewWorkspacePage() {
                   onSaveDecisions={handleSaveThreeLayer}
                   onJumpToField={handleJumpToField}
                 />
-              )}
+              </div>
 
               {activeLeftTab === "governance" && (
                 <GovernanceExceptionPanel
@@ -1703,7 +1703,7 @@ export default function ReviewWorkspacePage() {
               <div className="flex items-center justify-between gap-2">
                 <div>
                   <h3 className="text-[13px] font-semibold text-slate-900">
-                    Ngoại lệ chính sách (Maker-Checker)
+                    Ngoại lệ theo chứng từ (Maker-Checker)
                   </h3>
                   <p className="text-[11px] text-slate-500">
                     Không áp dụng cho CCCD bắt buộc · Người đề xuất không tự duyệt
@@ -1766,7 +1766,9 @@ export default function ReviewWorkspacePage() {
 
               {exceptions.length === 0 ? (
                 <p className="text-[11px] text-slate-500">
-                  Chưa có ngoại lệ nào cho hồ sơ này.
+                  {govExceptions.length > 0
+                    ? `Xem ${govExceptions.length} ngoại lệ trong tab Ngoại lệ ở trên.`
+                    : "Chưa có đề xuất trong danh sách theo chứng từ."}
                 </p>
               ) : (
                 <div className="flex flex-col gap-2">

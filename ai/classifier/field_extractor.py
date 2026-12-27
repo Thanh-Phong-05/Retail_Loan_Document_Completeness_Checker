@@ -10,6 +10,7 @@ Toi thieu hoa du lieu: chi doc dung 15 truong duoi day, KHONG doc lich su giao d
 So CCCD / so tai khoan luon la STRING (giu so 0 dau). So tai khoan bi che chi con 4 so cuoi.
 """
 import re
+from datetime import date, timedelta
 
 try:
     from .normalizers import (fold, clean_spaces, normalize_date, normalize_money,
@@ -37,13 +38,13 @@ CONTRACT_TYPES = [  # thu tu quan trong: 'khong xac dinh thoi han' phai xet truo
 # loan_amount, loan_term_months, loan_purpose  (full_name & signature_hint dung chung nhieu loai)
 FIELD_SPECS = {
     "NATIONAL_ID": [
-        ("id_number", ["so dinh danh ca nhan", "so can cuoc", "so cccd", "so cmnd"], normalize_id_number, "id"),
-        ("full_name", ["ho va ten", "ho ten", "full name"], normalize_name, "line"),
+        ("id_number", ["so dinh danh ca nhan", "so can cuoc", "so cccd", "so cmnd", "so / no", "so/no", "s6/no"], normalize_id_number, "id"),
+        ("full_name", ["full name", "ho va ten", "ho ten"], normalize_name, "line"),
         ("date_of_birth", ["ngay sinh", "date of birth"], normalize_date, "date"),
-        ("date_of_expiry", ["co gia tri den", "gia tri den", "ngay het han"], normalize_date, "date"),
+        ("date_of_expiry", ["co gia tri den", "gia tri den", "ngay het han", "date of expiry"], normalize_date, "date"),
     ],
     "LABOR_CONTRACT": [
-        ("employer_name", ["nguoi su dung lao dong", "ben a"], normalize_text, "line"),
+        ("employer_name", ["ten doanh nghiep", "nguoi su dung lao dong", "ben a"], normalize_text, "line"),
         ("full_name", ["nguoi lao dong", "ben b"], normalize_name, "line"),
         ("contract_type", None, None, "contract_type"),
         ("monthly_salary", ["muc luong", "luong co ban", "tien luong"], normalize_money, "money"),
@@ -56,10 +57,10 @@ FIELD_SPECS = {
         ("period_to", ["den ngay"], normalize_date, "date"),
     ],
     "LOAN_APPLICATION": [
-        ("full_name", ["ho va ten nguoi vay", "ho ten nguoi vay", "ho va ten", "ho ten"], normalize_name, "line"),
+        ("full_name", ["ho va ten khach hang", "ho va ten nguoi vay", "ho ten nguoi vay", "ho va ten", "ho ten"], normalize_name, "line"),
         ("loan_amount", ["so tien vay", "so tien de nghi vay"], normalize_money, "money"),
-        ("loan_term_months", ["thoi han vay"], normalize_term_months, "term"),
-        ("loan_purpose", ["muc dich vay", "muc dich su dung von"], normalize_text, "line"),
+        ("loan_term_months", ["thoi han de nghi vay", "thoi han vay"], normalize_term_months, "term"),
+        ("loan_purpose", ["muc dich su dung von vay", "muc dich vay", "muc dich su dung von"], normalize_text, "line"),
         ("signature_hint", None, None, "signature"),
     ],
 }
@@ -87,10 +88,29 @@ def _find_labeled(lines, folded, labels, kind):
             if not m:
                 continue
             tail_orig, tail_fold = lines[i][m.end():], fl[m.end():]
-            if not tail_fold.strip() and i + 1 < len(lines):        # gia tri o dong ke tiep
+            if kind == "line" and label in ("nguoi lao dong", "nguoi su dung lao dong", "ben a", "ben b"):
+                # A party heading or a clause is not itself a name.
+                if re.fullmatch(r"\s*\(?ben [ab]\)?\s*:\s*", tail_fold):
+                    tail_fold = ""
+                elif tail_fold.strip() and not re.search(r"[:\-–]\s*$", m.group()):
+                    continue
+                elif not tail_fold.strip() and not m.group().strip().endswith(":"):
+                    continue
+            if not tail_fold.strip() and i + 1 >= len(lines):
+                continue
+            if not tail_fold.strip():        # gia tri o dong ke tiep
                 tail_orig, tail_fold = lines[i + 1], folded[i + 1]
             if kind == "line":
-                raw = tail_orig
+                if label in ("nguoi lao dong", "ben b"):
+                    start = re.match(r"\s*[•-]?\s*ho (?:va )?ten\s*:\s*", tail_fold)
+                    if start:
+                        tail_orig, tail_fold = tail_orig[start.end():], tail_fold[start.end():]
+                end = re.search(r"\s+(?:gioi tinh\s*:|quoc tich\s*:|\(?ma so thue\s*:)", tail_fold)
+                raw = tail_orig[:end.start()] if end else tail_orig
+                if re.fullmatch(r"\s*[/\(]?\s*(?:full name|ben [ab])\)?\s*:?\s*", fold(raw)):
+                    continue
+                if re.match(r"\s*(?:ngay sinh|date of birth|dia chi|gioi tinh)\b", fold(raw)):
+                    continue
             else:
                 vm = re.search(_VALUE_RE[kind], tail_fold)
                 if not vm or not vm.group(0).strip():
@@ -150,6 +170,14 @@ def extract_fields(text: str, document_class: str, page_no: int = 1, ocr_used: b
                 out.append(_field(name, page_no, None, None, 0.0, "not_found"))
             continue
         found = _find_labeled(lines, folded, labels, kind)
+        if not found and name in ("period_from", "period_to"):
+            for i, line in enumerate(folded):
+                # Only read explicit statement headers, never infer a range from transactions.
+                match = re.search(r"^\s*ky sao ke\s*:?\s*(?:thang\s+\d{1,2}/\d{4}\s*)?"
+                                  r"\(?(\d{1,2}/\d{1,2}/\d{4})\s*[-–]\s*(\d{1,2}/\d{1,2}/\d{4})\)?\s*$", line)
+                if match:
+                    found = (match.group(1 if name == "period_from" else 2), i, "ky sao ke")
+                    break
         if not found:
             out.append(_field(name, page_no, None, None, 0.0, "not_found"))
             continue
@@ -165,6 +193,28 @@ def extract_fields(text: str, document_class: str, page_no: int = 1, ocr_used: b
     return out
 
 
+def _statement_bounds(fields):
+    """Combine explicit contiguous page ranges, preserving both source pages."""
+    periods = [f for f in fields if f["field"] in ("period_from", "period_to")]
+    if not periods or any(f.get("matchedLabel") != "ky sao ke" or not f.get("normalized_value")
+                          for f in periods):
+        return None
+    pages = {}
+    for f in periods:
+        pages.setdefault(f["pageAnchor"], {})[f["field"]] = f
+    if any(len(pair) != 2 for pair in pages.values()):
+        return None
+    pairs = sorted(pages.values(), key=lambda p: p["period_from"]["normalized_value"])
+    previous = None
+    for pair in pairs:
+        start = date.fromisoformat(pair["period_from"]["normalized_value"])
+        end = date.fromisoformat(pair["period_to"]["normalized_value"])
+        if end < start or (previous and start - previous != timedelta(days=1)):
+            return {}
+        previous = end
+    return {"period_from": pairs[0]["period_from"], "period_to": pairs[-1]["period_to"]}
+
+
 def merge_document_fields(page_fields: list) -> list:
     """Gop truong nhieu trang cung 1 tai lieu: uu tien ban co normalized_value, confidence cao.
     2 trang cho 2 gia tri chuan hoa KHAC nhau -> issue='conflict' + needsReview."""
@@ -175,6 +225,8 @@ def merge_document_fields(page_fields: list) -> list:
             best[f["field"]] = dict(f)
             continue
         if f["normalized_value"] is None:
+            if f["field"] == "signature_hint" and f.get("raw_value") and not cur.get("raw_value"):
+                best[f["field"]] = dict(f)
             continue
         if cur["normalized_value"] is None:
             best[f["field"]] = dict(f)
@@ -182,4 +234,10 @@ def merge_document_fields(page_fields: list) -> list:
             if f["confidence"] > cur["confidence"]:
                 best[f["field"]] = dict(f)
             best[f["field"]].update(issue="conflict", needsReview=True)
+    bounds = _statement_bounds(page_fields)
+    if bounds and best.get("account_number", {}).get("issue") != "conflict":
+        best.update(bounds)
+    elif bounds is not None:
+        for name in ("period_from", "period_to"):
+            best[name].update(normalized_value=None, issue="conflict", needsReview=True)
     return list(best.values())
