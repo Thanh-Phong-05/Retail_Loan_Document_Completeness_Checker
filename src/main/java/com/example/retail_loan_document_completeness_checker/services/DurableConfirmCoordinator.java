@@ -148,6 +148,9 @@ public class DurableConfirmCoordinator {
             if (op.getState() == ConfirmOperation.State.COMPLETED) {
                 throw failure(HttpStatus.CONFLICT, "DOSSIER_ALREADY_CONFIRMED", "Dossier is already confirmed");
             }
+            if (op.getState() == ConfirmOperation.State.PENDING) {
+                throw failure(HttpStatus.CONFLICT, "CONFIRM_IN_PROGRESS", "Confirmation already exists for this version");
+            }
             if (op.getState() == ConfirmOperation.State.REQUIRES_INTERVENTION) {
                 op.setState(ConfirmOperation.State.PENDING);
                 op.setLastError(null);

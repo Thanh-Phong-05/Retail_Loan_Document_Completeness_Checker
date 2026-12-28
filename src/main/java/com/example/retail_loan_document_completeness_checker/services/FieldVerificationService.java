@@ -460,13 +460,12 @@ public class FieldVerificationService {
         }
         boolean allowed = PersistedDossierFileScope.hasRole(actor, "REVIEWER")
                 || PersistedDossierFileScope.hasRole(actor, "OFFICER")
-                || PersistedDossierFileScope.hasRole(actor, "CHECKER")
-                || PersistedDossierFileScope.hasRole(actor, "ADMIN");
+                || PersistedDossierFileScope.hasRole(actor, "CHECKER");
         if (!allowed) {
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "STAFF_ROLE_REQUIRED",
-                    "Only OFFICER, REVIEWER, CHECKER, or ADMIN can view extracted fields"
+                    "Only OFFICER, REVIEWER, or CHECKER can view extracted fields"
             );
         }
     }
@@ -480,13 +479,12 @@ public class FieldVerificationService {
             );
         }
         boolean allowed = PersistedDossierFileScope.hasRole(actor, "REVIEWER")
-                || PersistedDossierFileScope.hasRole(actor, "OFFICER")
-                || PersistedDossierFileScope.hasRole(actor, "ADMIN");
+                || PersistedDossierFileScope.hasRole(actor, "OFFICER");
         if (!allowed) {
             throw new DossierFileAccessException(
                     HttpStatus.FORBIDDEN,
                     "REVIEWER_ROLE_REQUIRED",
-                    "Only OFFICER, REVIEWER, or ADMIN can verify extracted fields"
+                    "Only OFFICER or REVIEWER can verify extracted fields"
             );
         }
     }
