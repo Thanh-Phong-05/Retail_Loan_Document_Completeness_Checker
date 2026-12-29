@@ -154,11 +154,11 @@ PR delivery validation on November 26: a fresh source export containing only the
   git clone -b release/v1.0 https://github.com/Thanh-Phong-05/Retail_Loan_Document_Completeness_Checker.git
   cd Retail_Loan_Document_Completeness_Checker
   ```
-- Hoặc khóa cứng theo Tag nghiệm thu `<TAG_RELEASE_V1>` (ví dụ `v1.0.0`):
+- Hoặc khóa cứng theo Tag nghiệm thu `v1.0.0` (commit `2637297`):
   ```powershell
   git clone https://github.com/Thanh-Phong-05/Retail_Loan_Document_Completeness_Checker.git
   cd Retail_Loan_Document_Completeness_Checker
-  git checkout tags/<TAG_RELEASE_V1>
+  git checkout tags/v1.0.0
   ```
 
 ### 2. Tạo file biến môi trường local (không commit secret)

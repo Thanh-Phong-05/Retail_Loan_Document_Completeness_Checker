@@ -1,13 +1,13 @@
 # RUNBOOK VẬN HÀNH, TRIỂN KHAI SẠCH & DỰ PHÒNG DEMO (`release/v1.0`)
 
 - **Dự án:** Retail Loan Document Completeness Checker (BANK-AI-07)
-- **Quy ước Git phát hành:** Nhánh phát hành `release/v1.0` | Tag nghiệm thu `<TAG_RELEASE_V1>` *(ví dụ `v1.0.0`)* | Commit SHA `<COMMIT_SHA_RELEASE_V1>`
+- **Quy ước Git phát hành:** Nhánh phát hành `release/v1.0` | Tag nghiệm thu `v1.0.0` | Commit SHA `2637297`
 - **Người thực hiện:** Đặng Khánh Hợp (Điều phối Quy trình & Scrum Master)
 - **Người kiểm duyệt:** Nguyễn Thanh Phong (Product Owner)
 - **Mốc báo cáo / Demo chính thức:** `10/01/2027`
 - **Tham chiếu RFP:** `ARC-07`, `DEL-05`, `OPS-02`, `OPS-03`
 
-> **Lưu ý:** Các placeholder `<COMMIT_SHA_RELEASE_V1>` và `<TAG_RELEASE_V1>` sẽ được điền SHA/tag thật ngay sau khi hoàn tất Feature Freeze và cắt chính thức `release/v1.0`.
+> **Trạng thái đóng băng:** Đã cắt nhánh `release/v1.0` và gắn tag nghiệm thu `v1.0.0` tại commit `2637297` (PO Nguyễn Thanh Phong xác nhận đóng băng ngày `29/12/2026`).
 
 ---
 
@@ -121,7 +121,7 @@ curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:5173
 ## 4. Checklist dự phòng sự cố Demo (`10/01/2027`)
 
 ### 4.1. Chuẩn bị trước giờ Demo (T-24h và T-2h)
-- [ ] **Máy chính + Máy phụ (Hot Standby):** Cả 2 máy cùng checkout đúng nhánh `release/v1.0` (hoặc tag `<TAG_RELEASE_V1>`), chạy khởi động 1 lần để pre-warm toàn bộ volume cache (`maven-repo`, `frontend-node-modules`, `clamav-data`, gói Python `ai/requirements.txt`).
+- [ ] **Máy chính + Máy phụ (Hot Standby):** Cả 2 máy cùng checkout đúng nhánh `release/v1.0` (hoặc tag `v1.0.0`), chạy khởi động 1 lần để pre-warm toàn bộ volume cache (`maven-repo`, `frontend-node-modules`, `clamav-data`, gói Python `ai/requirements.txt`).
 - [ ] **Dự phòng Docker Images Offline ra USB** *(không chạy `docker compose down -v` khi hội trường mất mạng)*:
   ```powershell
   docker save -o rl-v1-images.tar mcr.microsoft.com/mssql/server:2022-latest docker.elastic.co/elasticsearch/elasticsearch:8.13.0 camunda/zeebe:8.5.0 camunda/operate:8.5.0 camunda/tasklist:8.5.0 clamav/clamav:latest python:3.11-slim eclipse-temurin:17-jdk node:20-alpine
